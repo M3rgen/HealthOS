@@ -7,6 +7,7 @@ import json
 import typer
 
 from app.cli._context import context
+from app.runtime import configure_sync_completions
 from app.services.synchronization.sync_reporting import failed_backfills, sync_status
 
 
@@ -33,6 +34,7 @@ def backfill(
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             if reset_abandoned:
                 reset = await runtime.backfill.reset_abandoned([data_type] if data_type else None)
                 typer.echo(f"Requeued {reset} abandoned backfill window(s)")
@@ -61,6 +63,7 @@ def sync(data_type: str | None = typer.Argument(None)) -> None:
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             if data_type:
                 return await runtime.incremental.run(data_type)
             return await runtime.incremental.run_all()
@@ -79,6 +82,7 @@ def reconcile(days: int = typer.Option(7, min=1, max=3_650)) -> None:
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             return await runtime.reconciliation.run(days)
         finally:
             await runtime.shutdown()

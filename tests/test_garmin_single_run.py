@@ -7,7 +7,7 @@ import asyncio
 import pytest
 from support.waits import until
 
-from app.sync import ownership
+from app.db import ownership
 from app.sync.ownership import GARMIN_NAMESPACE, RUN_NAMESPACE, run_ownership
 
 

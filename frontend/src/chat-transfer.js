@@ -59,13 +59,21 @@ export function createTransfer(container) {
     title.textContent = t.transfer.title(/** @type {Record<string, string>} */ (states)[event.status] ?? states.failed);
     totals.textContent = countText(event.counts);
     const healthSent = Object.keys(counts).some(key => key !== 'metadata_items' && event.counts[key] > 0);
-    notice.textContent = healthSent ? t.transfer.healthSent :
+    const pluginSent = event.calls.some(call => call.action === 'plugin_tool');
+    notice.textContent = pluginSent ? [healthSent && t.transfer.healthSent, t.transfer.pluginSent].filter(Boolean).join(' ') :
+      healthSent ? t.transfer.healthSent :
       event.calls.length ? t.transfer.metadataOnly : t.transfer.nothingSent;
     failure.hidden = !event.failed_sends;
     failure.textContent = t.transfer.failedSends(num(event.failed_sends));
     event.calls.slice(shownCalls).forEach((/** @type {import('./ui-types').TransferCall} */ call, /** @type {number} */ offset) => {
       const index = shownCalls + offset;
       node('h3', `${index + 1}. ${/** @type {Record<string, string>} */ (actions)[call.action] ?? actions.invalid}${call.outcome === 'refused' ? t.transfer.refused : ''}`, body);
+      if (call.action === 'plugin_tool') {
+        node('p', String(call.tool ?? ''), body);
+        node('p', t.umay.destination + ' · ' + String(call.destination ?? ''), body);
+        node('p', t.transfer.payloadBytes(num(call.response_bytes ?? 0)), body);
+        return;
+      }
       node('p', countText(call.counts), body);
       node('p', t.transfer.window(range(call.requested), call.timezone), body);
       node('p', t.transfer.dataDates(range(call.data_dates)), body);

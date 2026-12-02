@@ -4,8 +4,12 @@ The Windows counterpart of scripts/restore.sh, with the same behaviour.
 
   powershell -ExecutionPolicy Bypass -File .\scripts\restore.ps1 backups\health-YYYYmmddTHHMMSSZ.dump.age [target_db]
 
-The target (default health_restore) is dropped and recreated; the live `health` database is
-never touched. Decryption keys:
+The script checks that the data volume can hold another copy of the live database before it
+drops and recreates the target (default health_restore). It reads the live database for
+comparison, and the scratch copy must have the same Alembic revisions to pass.
+Use only backups you made. The archive's SQL runs in the live PostgreSQL service as the
+database owner, a superuser in the bundled setup. Do not restore archives of unknown origin.
+Decryption keys:
   *.age  BACKUP_AGE_IDENTITY, else BACKUP_KEY_FILE (default %APPDATA%\HealthOS\backup.key, or
          the old %APPDATA%\HealtOS\backup.key while only that exists)
   *.gpg  BACKUP_KEY_FILE passphrase file
@@ -88,7 +92,7 @@ function Invoke-Docker {
     if ($process.ExitCode -ne 0) { Stop-Restore "docker $($Arguments -join ' ') failed" }
 }
 
-function Get-RowCounts {
+function Get-PostgresQuery {
     param([string]$Database, [string]$Sql)
     $result = Invoke-HealthOSCapture -FilePath $docker -WorkingDirectory $Root -ArgumentList @(
         'compose', 'exec', '-T', 'postgres', 'psql', '-U', 'health', '-d', $Database, '-v', 'ON_ERROR_STOP=1',
@@ -97,6 +101,40 @@ function Get-RowCounts {
     return $result.Output
 }
 
+function Get-RestoreFreeKiB {
+    $result = Invoke-HealthOSCapture -FilePath $docker -WorkingDirectory $Root -ArgumentList @(
+        'compose', 'exec', '-T', 'postgres', 'df', '-Pk', '/var/lib/postgresql/data')
+    if ($result.ExitCode -ne 0) { return $null }
+    $lines = $result.Output.Trim() -split '\r?\n'
+    $fields = $lines[-1].Trim() -split '\s+'
+    if ($lines.Count -ge 2 -and $fields.Count -ge 4) { return $fields[3] }
+}
+
+function Format-RestoreSize {
+    param($Bytes)
+    if ($null -eq $Bytes) { return 'unknown GiB' }
+    return (($Bytes / 1GB).ToString('F2', [Globalization.CultureInfo]::InvariantCulture) + ' GiB')
+}
+
+function Assert-RestoreSpace {
+    # The scratch database shares the live cluster's volume. POSIX df reports 1024-byte blocks.
+    $live = Get-PostgresQuery -Database 'health' -Sql "SELECT pg_database_size('health')"
+    if ($null -ne $live) { $live = $live.TrimEnd([char[]]"`r`n") }
+    $available = Get-RestoreFreeKiB
+    $kib = $size = 0L
+    $freeBytes = $liveBytes = $null
+    if ($available -cmatch '\A[0-9]+\z' -and [long]::TryParse($available, [ref]$kib)) {
+        $freeBytes = [decimal]$kib * 1024
+    }
+    if ($live -cmatch '\A[0-9]+\z' -and [long]::TryParse($live, [ref]$size)) { $liveBytes = $size }
+    if ($null -eq $freeBytes) { $reason = 'cannot measure free space' }
+    elseif ($null -eq $liveBytes) { $reason = 'cannot measure live database size' }
+    elseif ($freeBytes -lt $liveBytes) { $reason = 'insufficient free space' }
+    else { return }
+    Stop-Restore "${reason}; refusing restore; free: $(Format-RestoreSize $freeBytes), live database: $(Format-RestoreSize $liveBytes). See docs/RUNBOOK.md#watch-the-disk"
+}
+
+Assert-RestoreSpace
 Invoke-Docker @('compose', 'exec', '-T', 'postgres', 'dropdb', '-U', 'health', '--if-exists', $target)
 Invoke-Docker @('compose', 'exec', '-T', 'postgres', 'createdb', '-U', 'health', $target)
 
@@ -107,7 +145,7 @@ $sink = $null
 try {
     $sink = Start-HealthOSProcess -FilePath $docker -WorkingDirectory $Root -RedirectInput -ArgumentList @(
         'compose', 'exec', '-T', 'postgres', 'pg_restore', '-U', 'health', "--dbname=$target", '--no-owner',
-        '--exit-on-error')
+        '--no-privileges', '--single-transaction', '--exit-on-error')
     if ($decryptTool) {
         $decrypt = Start-HealthOSProcess -FilePath $decryptTool -ArgumentList $decryptArgs -RedirectInput -RedirectOutput
         $decrypt.StandardInput.Close()
@@ -131,6 +169,21 @@ try {
     Stop-HealthOSProcess $sink
 }
 if (-not $restoreOk) { Stop-Restore 'decryption or pg_restore failed' }
+
+# Follow restore.sh: inspect the scratch copy and compare the complete sorted revision sets.
+$revisionSql = 'SELECT version_num FROM alembic_version ORDER BY version_num'
+$revision = Get-PostgresQuery -Database $target -Sql $revisionSql
+if ($null -eq $revision) { Stop-Restore 'restored revision query failed; schema compatibility cannot be verified' }
+$liveRevision = Get-PostgresQuery -Database 'health' -Sql $revisionSql
+if ($null -eq $liveRevision) { Stop-Restore 'live revision query failed; schema compatibility cannot be verified' }
+$revision = $revision.Replace("`r`n", "`n").TrimEnd([char]"`n")
+$liveRevision = $liveRevision.Replace("`r`n", "`n").TrimEnd([char]"`n")
+if (-not $revision -or -not $liveRevision) {
+    Stop-Restore 'missing Alembic revision; refusing to validate a dump with an unknown schema version'
+}
+if (-not $revision.Equals($liveRevision, [System.StringComparison]::Ordinal)) {
+    Stop-Restore "schema version mismatch: restored [$revision], live [$liveRevision]. Refusing to validate this dump for live restore. Scratch database '$target' was kept; live data was not changed. Use matching application/migrations in an isolated environment first."
+}
 
 $countSql = @"
 SELECT table_name, (xpath('/row/c/text()', query_to_xml(format(
@@ -156,11 +209,11 @@ function ConvertFrom-Counts {
     return $counts
 }
 
-$restoredText = Get-RowCounts -Database $target -Sql $countSql
+$restoredText = Get-PostgresQuery -Database $target -Sql $countSql
 if ($null -eq $restoredText) { Stop-Restore 'restored row-count query failed' }
 # A successful query with no rows means the dump restored nothing; never a valid drill.
 if ($restoredText.Trim() -eq '') { Stop-Restore "restored database $target has no tables" }
-$liveText = Get-RowCounts -Database 'health' -Sql $countSql
+$liveText = Get-PostgresQuery -Database 'health' -Sql $countSql
 if ($null -eq $liveText) { Stop-Restore 'live row-count query failed' }
 $restored = ConvertFrom-Counts $restoredText
 $live = ConvertFrom-Counts $liveText
@@ -184,10 +237,6 @@ foreach ($name in $tables) {
     [Console]::Out.WriteLine("$name`t$left`t$right`t$status")
 }
 [Console]::Out.WriteLine('Counts compare a backup snapshot with the current live archive; differences alone do not imply corruption.')
-$revision = Invoke-HealthOSCapture -FilePath $docker -WorkingDirectory $Root -ArgumentList @(
-    'compose', 'exec', '-T', 'postgres', 'psql', '-U', 'health', '-d', $target, '-v', 'ON_ERROR_STOP=1',
-    '--tuples-only', '--no-align', '--command', 'SELECT version_num FROM alembic_version')
-if ($revision.ExitCode -ne 0) { Stop-Restore 'restored revision query failed' }
-[Console]::Out.WriteLine("Alembic revision: $($revision.Output.Trim())")
+[Console]::Out.WriteLine("Alembic revision: $revision")
 [Console]::Out.WriteLine("Drop the scratch copy when done: docker compose exec -T postgres dropdb -U health $target")
 exit 0

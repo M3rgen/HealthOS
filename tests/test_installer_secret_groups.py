@@ -8,6 +8,7 @@ is the app container's numeric group; on a real host it may belong to an unrelat
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 
@@ -184,3 +185,21 @@ def test_non_root_shared_group_check_is_unchanged(box):
         box.source(snippet, FAKE_USER="me", GETENT_GROUP="team:x:4242:me,other").stdout.strip()
         == "open"
     )
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root assigns the container group"
+)
+def test_non_root_rerun_keeps_container_group_read_and_removes_other_access(box):
+    box.stub("uname", LINUX_UNAME)
+    key = private_key(box)
+    expected = key.read_bytes()
+    group = key.stat().st_gid
+    key.chmod(0o644)
+    result = box.run(
+        *REAL, "--platform", "linux", "--sources", "garmin", "--garmin-key-file", str(key)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert key.read_bytes() == expected and key.stat().st_gid == group
+    assert mode(key) == 0o640
+    assert parse_env(box.repo / ".env")["GARMIN_API_KEY_HOST_GID"] == str(group)

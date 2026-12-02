@@ -16,6 +16,7 @@ from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.identity_queries import in_force
 from app.models.identity_tables import RawHealthDataSupersession
+from app.models.raw_seen import seen_since as raw_seen_since
 from app.models.state import RawHealthData
 from app.parsers.common import google_name, temporal
 from app.parsers.identity import RecordIdentity, reading, record_identity
@@ -110,7 +111,7 @@ async def _holders(
                 in_force(link),
             )
         )
-        for old, new in rows.tuples():
+        for old, new in rows:
             found[old].add(new)
     return found
 
@@ -159,10 +160,10 @@ async def _seen_candidates(session, spec, candidates, seen_since):
             select(RawHealthData.id, RawHealthData.raw_json, RawHealthData.source_start_time).where(
                 RawHealthData.data_type == spec.name,
                 among(session, RawHealthData.source_start_time, chunk),
-                RawHealthData.last_seen_at >= seen_since,
+                raw_seen_since(RawHealthData, seen_since),
             )
         )
-        for raw_id, raw_json, start in rows.tuples():
+        for raw_id, raw_json, start in rows:
             if start is not None:
                 seen_at.add(start)
             identity = record_identity(spec, raw_json)

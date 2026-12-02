@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import (
     DateTime,
     Integer,
+    Select,
     String,
     exists,
     func,
@@ -83,7 +84,7 @@ async def load_state(
     devices: list[tuple[int, str, str]] = []
     state = SourceState(chains)
     result = await session.execute(union_all(*parts))
-    for kind, first, second, value, number, at in result.tuples():
+    for kind, first, second, value, number, at in result:
         if kind == "c":
             chains.add(first, second, decided_by=value)
         elif kind == "e" and value == REFUTED:
@@ -388,7 +389,7 @@ def _state_queries(data_type, seen):
     )
     zero = literal(0, Integer)
     never = literal(None, DateTime(timezone=True))
-    parts: list[Any] = [
+    parts: list[Select[str, str, str, Any, int, Any]] = [
         select(
             literal("p", String),
             pair.first_fingerprint,

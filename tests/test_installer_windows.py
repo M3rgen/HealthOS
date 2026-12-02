@@ -44,6 +44,9 @@ CONTRACT = {
     "--sources": "Sources",
     "--dir": "Dir",
     "--ref": "Ref",
+    "--expect-commit": "ExpectCommit",
+    "--verify-tag": "VerifyTag",
+    "--signer-key": "SignerKey",
     "--garmin-key-file": "GarminKeyFile",
     "--google-client-id": "GoogleClientId",
     "--google-client-secret": "GoogleClientSecret",
@@ -51,10 +54,12 @@ CONTRACT = {
     "--backups": "Backups",
     "--autostart": "Autostart",
     "--umay": "Umay",
+    "--profile-sex": "ProfileSex",
     "--non-interactive": "NonInteractive",
     "--dry-run": "DryRun",
     "--env-out": "EnvOut",
     "--no-start": "NoStart",
+    "--allow-non-loopback-ports": "AllowNonLoopbackPorts",
     "--help": "Help",
 }
 PLATFORMS = ["linux", "raspberrypi", "nas", "macos", "windows", "vps"]
@@ -189,6 +194,19 @@ def test_nothing_is_deleted_or_wiped():
     for path in PS_FILES:
         if path != BACKUP:
             assert "::Delete(" not in text(path), path.name
+        # Instance deletion is also restricted. The installer owns only its private tag scratch.
+        source = code_only(path)
+        instance_deletes = re.findall(r"(?m)^\s*(\S+\.Delete\([^\n]+)\s*$", source)
+        if path == INSTALLER:
+            assert instance_deletes == ["$scratchDirectory.Delete($true)"]
+            start = source.index("\nfunction Install-VerifiedRelease {")
+            scratch = source[start : source.index("\n}", start)]
+            assert re.findall(r"(?m)^\s*\$scratchDirectory\s*=\s*(.+)$", scratch) == [
+                "New-ReleaseScratch $parent"
+            ]
+            assert scratch.index("} finally {") < scratch.index(instance_deletes[0])
+        else:
+            assert not instance_deletes, path.name
     source = text(BACKUP)
     spans = function_bodies(source)
     allowed = [spans["Remove-PartialFile"], spans["Invoke-OptInRetention"]]
@@ -297,10 +315,27 @@ def home(tmp_path: Path) -> dict[str, str]:
     for name in (
         "COMPOSE_FILE",
         "COMPOSE_PATH_SEPARATOR",
+        "COMPOSE_PROFILES",
+        "COMPOSE_ENV_FILES",
+        "COMPOSE_DISABLE_ENV_FILE",
+        "HEALTHOS_EXPECT_COMMIT",
+        "HEALTHOS_SIGNER_KEY",
         "BACKUP_RETENTION_DAYS",
         "GITHUB_ACTIONS",
     ):
         env.pop(name, None)
+    tools = tmp_path / "fake-tools"
+    tools.mkdir()
+    install_fake(
+        tools,
+        "docker",
+        """
+import sys
+assert sys.argv[-3:] == ["config", "--format", "json"], sys.argv[1:]
+print('{"services":{"app":{}}}')
+""",
+    )
+    env["PATH"] = f"{tools}{os.pathsep}{env['PATH']}"
     return env
 
 
@@ -675,7 +710,8 @@ def test_bridge_dependencies_match_install_sh():
 
 def test_bridge_python_range_is_shared_and_matches_the_lock():
     # uv would otherwise pick the newest host Python (Homebrew 3.15), for which uv.lock has no
-    # psycopg-binary wheel. One range: install.sh, common.ps1 and the CI installer job.
+    # psycopg-binary wheel. Both installers use the same bridge range, and CI uses a pinned
+    # patch within it.
     match = re.search(r"^BRIDGE_PYTHON='([^']+)'$", text(ROOT / "install.sh"), re.M)
     assert match
     spec = match.group(1)
@@ -687,11 +723,16 @@ def test_bridge_python_range_is_shared_and_matches_the_lock():
     assert "& $uv sync --frozen --no-dev | Out-Host" in source
     bridge_task = text(WINDOWS_DIR / "start-umay-bridge.ps1")
     assert "'--no-dev', '--python', (Get-HealthOSBridgePython)," in bridge_task
-    ci = yaml.safe_load(text(ROOT / ".github" / "workflows" / "ci.yml"))
-    steps = ci["jobs"]["installer_hosts"]["steps"]
-    assert any(f"--python '{spec}'" in step.get("run", "") for step in steps)
-    # Every minor the range allows must have a psycopg-binary wheel in uv.lock.
     low, high = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", spec).groups()
+    ci = yaml.safe_load(text(ROOT / ".github" / "workflows" / "ci.yml"))["jobs"]
+    entries = ci["verify"]["strategy"]["matrix"]["include"]
+    (pinned,) = [entry["python"] for entry in entries if not entry["experimental"]]
+    major, minor, _patch = map(int, pinned.split("."))
+    assert major == 3 and int(low) <= minor < int(high)
+    assert any(
+        f"--python {pinned} " in step.get("run", "") for step in ci["installer_hosts"]["steps"]
+    )
+    # Every minor the range allows must have a psycopg-binary wheel in uv.lock.
     lock = text(ROOT / "uv.lock")
     block = lock[lock.index('[[package]]\nname = "psycopg-binary"') + 1 :]
     block = block[: block.index("[[package]]")]
@@ -1099,6 +1140,7 @@ def test_enable_flags_follow_one_rule(tmp_path: Path, current: str, expected: st
     result = run_installer_functions(
         tmp_path,
         f"$script:RepoDir = '{repo}'\nRead-EnvLines\n$script:InstallMode = 'full'\n"
+        "$script:SourcesSetting = 'apple'\n"
         "Set-EnvEnable 'APPLE_RECEIVER_ENABLED'\n"
         "Write-Output ('VALUE=' + (Get-EnvValue 'APPLE_RECEIVER_ENABLED'))\n"
         "Write-Output ('FILES=' + (Get-ComposeFiles))\n",
@@ -1152,6 +1194,7 @@ def test_off_flags_keep_the_mount_out(tmp_path: Path, current: str):
     result = run_installer_functions(
         tmp_path,
         f"$script:RepoDir = '{repo}'\nRead-EnvLines\n$script:InstallMode = 'full'\n"
+        "$script:SourcesSetting = 'apple'\n"
         "Write-Output ('FILES=' + (Get-ComposeFiles))\n",
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1249,11 +1292,21 @@ if "--profile backup run --rm -T backup" in args:
     if os.environ.get("FAKE_DOCKER_FAIL"):
         sys.exit(1)
     sys.stdout.buffer.write(bytes(range(256)) * 300 + b"\r\n\x00\x1a\xff end")
+elif "pg_database_size" in args:
+    print("1073741824")
+elif "df -Pk /var/lib/postgresql/data" in args:
+    print("Filesystem 1024-blocks Used Available Capacity Mounted on")
+    print("fixture 4194304 1048576 3145728 25% /")
 elif "pg_restore" in args:
     with open(os.environ["FAKE_RESTORE_SINK"], "wb") as sink:
         sink.write(sys.stdin.buffer.read())
 elif "alembic_version" in args:
-    print("20261017_0007")
+    database = sys.argv[sys.argv.index("-d") + 1]
+    side = "LIVE" if database == "health" else "SCRATCH"
+    if os.environ.get(f"FAKE_{side}_REVISION_ERROR"):
+        sys.exit(1)
+    assert "ORDER BY version_num" in args
+    print(os.environ.get(f"FAKE_{side}_REVISION", "fixture_head_a"))
 elif "psql" in args:
     sys.stdout.write("manual_measurements\t1\nraw_health_data\t0\n")
 """
@@ -1347,7 +1400,7 @@ def test_backup_streams_bytes_exactly_and_restore_round_trips(sandbox):
         "last_attempt": {"result": "success", "timestamp": status["timestamp"]},
         "last_success_at": status["timestamp"],
     }
-    from app.services.operations.backup_status import read_backup_status
+    from scripts.write_backup_status import read_backup_status
 
     assert (
         read_backup_status(Path(sandbox["BACKUP_STATUS_HOST_DIR"]) / "status.json")["status"]
@@ -1362,9 +1415,53 @@ def test_backup_streams_bytes_exactly_and_restore_round_trips(sandbox):
     assert restored.returncode == 0, restored.stderr
     assert Path(sandbox["FAKE_RESTORE_SINK"]).read_bytes() == DUMP
     assert "manual_measurements\t1\t1\tequal" in restored.stdout
-    assert "Alembic revision: 20261017_0007" in restored.stdout
+    assert "Alembic revision: fixture_head_a" in restored.stdout
     log = Path(sandbox["FAKE_DOCKER_LOG"]).read_text()
     assert "createdb -U health health_restore" in log and "--dbname=health_restore" in log
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    "revision_env, message",
+    [
+        ({"FAKE_LIVE_REVISION": "fixture_head_b"}, "schema version mismatch"),
+        ({"FAKE_LIVE_REVISION": "FIXTURE_HEAD_A"}, "schema version mismatch"),
+        ({"FAKE_SCRATCH_REVISION": "", "FAKE_LIVE_REVISION": ""}, "missing Alembic revision"),
+        ({"FAKE_SCRATCH_REVISION_ERROR": "1"}, "restored revision query failed"),
+        ({"FAKE_LIVE_REVISION_ERROR": "1"}, "live revision query failed"),
+    ],
+)
+def test_restore_rejects_an_unverified_schema_without_reporting_success(
+    sandbox, tmp_path, revision_env, message
+):
+    dump = tmp_path / "synthetic.dump"
+    dump.write_bytes(DUMP)
+    result = pwsh(
+        "-File", str(RESTORE), str(dump), "fixture_scratch", env={**sandbox, **revision_env}
+    )
+    assert result.returncode == 1, result.stderr
+    assert message in result.stderr
+    if message == "schema version mismatch":
+        assert "restored [fixture_head_a]" in result.stderr
+        assert f"live [{revision_env['FAKE_LIVE_REVISION']}]" in result.stderr
+        assert "Scratch database 'fixture_scratch' was kept" in result.stderr
+        assert "live data was not changed" in result.stderr
+    assert result.stdout == ""
+    assert Path(sandbox["FAKE_RESTORE_SINK"]).read_bytes() == DUMP
+    commands = Path(sandbox["FAKE_DOCKER_LOG"]).read_text().splitlines()
+    size, space, drop, create, restore, *revisions = commands
+    assert size.endswith("SELECT pg_database_size('health')")
+    assert space.endswith("df -Pk /var/lib/postgresql/data")
+    assert drop.endswith("dropdb -U health --if-exists fixture_scratch")
+    assert create.endswith("createdb -U health fixture_scratch")
+    assert restore.endswith(
+        "pg_restore -U health --dbname=fixture_scratch --no-owner --no-privileges "
+        "--single-transaction --exit-on-error"
+    )
+    assert all(
+        "SELECT version_num FROM alembic_version ORDER BY version_num" in c for c in revisions
+    )
+    assert len(revisions) == (1 if "FAKE_SCRATCH_REVISION_ERROR" in revision_env else 2)
 
 
 @needs_pwsh

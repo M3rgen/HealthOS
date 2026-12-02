@@ -13,32 +13,46 @@ import json
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import httpx
 import pytest
+from apple_norm_records import quantity
 from fastapi import FastAPI
+from identity_records import STEPS, steps, store
+from pydantic import TypeAdapter
 from sqlalchemy import update
 from support.api_shape import drift, merged, shape
 from support.clock import freeze_app_clock
 from support.garmin import unlocked
+from test_apple_import_api import TOKEN
+from test_apple_import_api import make_client as make_client
+from test_apple_readers import ingest
 from test_dashboard_characterization import seed
+from test_plugin_composition import serving_sessions as serving_sessions
 
-from app.api import dashboard, devices, health, settings, sync, webhooks
+from app.api import dashboard, devices, health, profile, settings, sync, webhooks
 from app.api import garmin as garmin_api
+from app.api import plugins as plugin_api
 from app.api.deps import runtime as runtime_dep
 from app.api.deps import settings as settings_dep
+from app.api.plugin_assets import ActiveFrontend
 from app.core.config import Settings
+from app.core.plugin_types import CandidateKey, DeviceCandidate
 from app.core.request_limits import WriteLimits
 from app.db.session import get_session
+from app.models.apple import AppleImport, AppleSource
 from app.models.garmin import GarminRawRecord
 from app.models.manual import ManualMeasurement, ManualWorkout
 from app.models.state import JobStatus, RawHealthData, SyncState
 from app.runtime import build_runtime
+from app.schemas.plugin_extensions import ProgressView, ReceiverSnapshot
+from app.schemas.plugins import DevelopmentStatus, PluginOperationStatus, PluginSettingsResponse
 from app.services.dashboard_views.dashboard_workouts import place_workouts
+from app.services.dashboard_views.plugin_devices import plugin_device_row
 
 ROOT = Path(__file__).resolve().parents[1]
 AT = datetime(2026, 9, 29, 12, tzinfo=UTC)
@@ -64,6 +78,7 @@ ROUTES = {
     "webhookStatus": ("/api/webhooks/status", None),
     "devices": ("/api/devices", None),
     "appearanceSettings": ("/api/settings/appearance", None),
+    "userProfile": ("/api/profile", None),
 }
 
 # Objects keyed by data, not by schema: metric names, device names, counter names.
@@ -127,6 +142,12 @@ def read_fixtures() -> dict:
           const value = fx[name];
           out[name] = typeof value === 'function' ? value(q(query)) : value;
         }
+        out.plugin = fx.plugins;
+        out.activePlugin = fx.scenario('active-plugin');
+        out.development = fx.scenario('development-plugin').pluginInventory;
+        out.apple = fx.scenario('apple');
+        out.appleBusy = fx.appleBusy;
+        out.sdnn = fx.scenario('sdnn').dashboard(q({ days: '3' }));
         out.scenarios = {};
         for (const scenario of ['kaynaklar', 'sync-error', 'empty']) {
           const overrides = fx.scenario(scenario);
@@ -149,6 +170,24 @@ def read_fixtures() -> dict:
     return json.loads(result.stdout)
 
 
+async def sdnn_dashboard(client, sessions, app, config):
+    await ingest(
+        sessions,
+        quantity("HeartRateVariabilitySDNN", 81.625, "ms", AT),
+        quantity("HeartRateVariabilitySDNN", 63.875, "ms", AT - timedelta(days=1)),
+    )
+    app.state.settings = config.model_copy(update={"healthos_sources": "google,garmin,apple"})
+    response = await client.get(ROUTES["dashboard"][0])
+    assert response.status_code == 200, response.text
+    data = response.json()
+    selected_rmssd, selected_sdnn, _ = data["days"]
+    assert selected_rmssd["hrv_definition"] == "RMSSD"
+    (alternative,) = selected_rmssd["sources"]["hrv_ms"]["alternatives"]
+    assert alternative["hrv_definition"] == "SDNN"
+    assert selected_sdnn["hrv_definition"] == "SDNN"
+    return data
+
+
 async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
     """The real routes over a synthetic archive; a list because a route may need several samples."""
     config = Settings(
@@ -168,7 +207,7 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
     app = FastAPI()
     app.state.settings, app.state.runtime = config, runtime
     app.state.write_limits = WriteLimits(config)
-    for module in (dashboard, devices, garmin_api, health, settings, sync, webhooks):
+    for module in (dashboard, devices, garmin_api, health, profile, settings, sync, webhooks):
         app.include_router(module.router)
     app.include_router(sync.coverage_router)
     app.openapi()  # builds response models from the real date type, before the clock is frozen
@@ -238,6 +277,7 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
             assert flag.status_code in (200, 201), flag.text
             flagged = await client.get(ROUTES["measurements"][0])
             real["measurements"].append(flagged.json())
+            real["sdnn"] = [await sdnn_dashboard(client, sessions, app, config)]
     finally:
         await runtime.shutdown()
     # Overlapping sessions from two sources need provider data the archive above does not hold;
@@ -265,6 +305,7 @@ async def test_each_fixture_has_the_shape_of_its_real_response(sessions, monkeyp
     assert {
         name: expected_drift(name, real[name], fixture[name]) for name in ROUTES
     } == dict.fromkeys(ROUTES, [])
+    assert expected_drift("dashboard", real["sdnn"], fixture["sdnn"]) == []
     # The edge-case data sets may leave fields out; they may not invent one or change its type.
     for scenario, overrides in fixture["scenarios"].items():
         invented = {
@@ -276,6 +317,195 @@ async def test_each_fixture_has_the_shape_of_its_real_response(sessions, monkeyp
             for name, value in overrides.items()
         }
         assert invented == dict.fromkeys(overrides, []), scenario
+
+
+def test_plugin_preview_fixtures_match_the_authenticated_api():
+    data = read_fixtures()
+    plugin = data["plugin"]
+    contracts = {
+        "inventory": plugin_api.Inventory,
+        "emptyInventory": plugin_api.Inventory,
+        "catalog": plugin_api.Catalog,
+        "preview": plugin_api.CandidateView,
+        "updatePreview": plugin_api.CandidateView,
+        "descriptor": ActiveFrontend,
+        "development": DevelopmentStatus,
+        "release": plugin_api.ReleaseView,
+        "settings": PluginSettingsResponse,
+        "operation": PluginOperationStatus,
+        "importProgress": ProgressView,
+        "receiver": ReceiverSnapshot,
+        "emptyReceiver": ReceiverSnapshot,
+    }
+    for name, contract in contracts.items():
+        actual = TypeAdapter(contract)
+        value = actual.validate_json(json.dumps(plugin[name]), strict=True)
+        emitted = actual.dump_python(
+            value, mode="json", exclude_unset=contract is plugin_api.Inventory
+        )
+        assert drift(shape(emitted), shape(plugin[name])) == [], name
+    assert "plugin_frontends" not in data["health"]
+    active = data["activePlugin"]
+    assert active["health"]["plugin_frontends"] is True
+    assert active["pluginInventory"] == plugin["inventory"]
+    assert active["pluginReceiver"] == plugin["receiver"]
+    assert data["development"] == plugin["emptyInventory"] | {"development": plugin["development"]}
+    assert set(plugin["development"]["share"]) == {"version", "tag", "repository"}
+    assert plugin["emptyInventory"]["plugins"] == []
+    assert plugin["emptyReceiver"]["sources"] == []
+    assert plugin["inventory"]["plugins"][0]["source_status"] == "ok"
+    assert plugin["receiver"]["sources"][0]["record_counts"] == {"steps": 5}
+    assert plugin["receiver"]["current_import"] == plugin["importProgress"]
+    device = active["devices"]["devices"][-1]
+    source = plugin["receiver"]["sources"][0]
+    candidate = DeviceCandidate(
+        CandidateKey(source["source_code"], source["provider"], device["id"]),
+        device["name"],
+        form_factor="watch",
+        first_import=AT,
+        last_import=AT,
+        last_data=AT,
+        record_counts={"steps": 5},
+        channels=("steps",),
+    )
+    actual_row = plugin_device_row(candidate) | {
+        "status": "bagli",
+        "precedence": device["precedence"],
+    }
+    assert drift(shape(actual_row), shape(device)) == []
+    assert device["record_counts"] == actual_row["record_counts"]
+
+
+async def test_apple_preview_matches_the_core_api(make_client, sessions):
+    fixtures = read_fixtures()
+    preview = fixtures["apple"]
+    source_type = "HKQuantityTypeIdentifierStepCount"
+    phone = {"platform": "HEALTH_KIT", "device": {"displayName": "iPhone"}}
+    await store(sessions, STEPS, steps(73, AT, source=phone))
+    async with sessions.begin() as session:
+        session.add_all(
+            AppleSource(
+                source_name=name,
+                device=name,
+                first_seen_at=AT,
+                last_seen_at=AT,
+                last_data_at=AT,
+                data_types=[source_type],
+                channels=["export"],
+                records=3,
+            )
+            for name in ("iPhone", "iPhone SE")
+        )
+        session.add(
+            AppleImport(
+                channel="export",
+                origin="upload",
+                status="done",
+                filename="fixture.zip",
+                started_at=AT,
+                finished_at=AT,
+                summary={"format": "zip"},
+            )
+        )
+
+    async with make_client() as (app, client):
+
+        async def device_session():
+            async with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = device_session
+        client.headers["Authorization"] = f"Bearer {TOKEN}"
+        health = await client.get("/health")
+        assert health.status_code == 200, health.text
+        assert drift(shape(health.json()["apple"]), shape(preview["health"]["apple"])) == []
+        devices_report = await client.get("/api/devices")
+        assert devices_report.status_code == 200, devices_report.text
+        report = devices_report.json()
+        assert report["apple"] == preview["devices"]["apple"] == "ok"
+        for provider in ("APPLE", "GOOGLE"):
+            expected = next(
+                row
+                for row in preview["devices"]["devices"]
+                if row["provider"] == provider and "APPLE" in row.get("providers", [])
+            )
+            actual = next(row for row in report["devices"] if row["provider"] == provider)
+            assert drift(shape(actual), shape(expected)) == [], provider
+        status = await client.get("/api/apple/status")
+        assert status.status_code == 200, status.text
+        assert drift(shape(status.json()), shape(preview["appleStatus"])) == []
+
+        async with sessions.begin() as session:
+            session.add(
+                AppleImport(
+                    channel="export",
+                    origin="upload",
+                    status="running",
+                    filename="fixture.xml",
+                    started_at=AT,
+                    summary={"format": "xml", "xml_bytes": 13},
+                )
+            )
+        running = await client.get("/api/apple/status")
+        assert running.status_code == 200, running.text
+        assert drift(shape(running.json()), shape(fixtures["appleBusy"])) == []
+
+
+async def test_preview_matches_live_inventory_receiver_and_owned_import(
+    serving_sessions, tmp_path, monkeypatch
+):
+    from scripts.plugin_migration_worker import unseal_directories
+    from tests.test_plugin_composition import PLUGIN, SOURCE, UI_TOKEN, application, prepare
+
+    fixture = read_fixtures()["plugin"]
+    assert PLUGIN == fixture["id"]
+    app = application(monkeypatch, serving_sessions, tmp_path, ui=UI_TOKEN)
+    host = app.state.runtime.plugins
+    api = "/api/plugins"
+    owner = f"{api}/{PLUGIN}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://localhost",
+        headers={"Authorization": f"Bearer {UI_TOKEN}"},
+    ) as client:
+
+        async def get(path):
+            response = await client.get(path)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        try:
+            assert await get(api) == fixture["emptyInventory"]
+            assert await get(owner + "/receiver-status") == fixture["emptyReceiver"]
+            await prepare(
+                app,
+                tmp_path,
+                "https://sensor.example/webhooks/example-daily",
+                source=SOURCE
+                + """
+    from app.core.plugin_sdk import ArchiveBounds, SourceAvailability
+    async def availability(call, window):
+        return SourceAvailability(ctx.plugin_id, "PLUGIN:" + ctx.plugin_id, True,
+                                  ArchiveBounds(None, None), None)
+    ctx.readers.add("daily", source_code=ctx.plugin_id, label={"en":"Watch","tr":"Saat"},
+                    availability=availability)
+""",
+                additional_extensions=("sources",),
+            )
+            await host.boot()
+            assert drift(shape(await get(api)), shape(fixture["inventory"])) == []
+            work = await host.imports.acquire(PLUGIN, "file", 64, 128)
+            snapshot = await get(owner + "/receiver-status")
+            assert snapshot["active"] and snapshot["current_import"]["operation_id"] == work.id
+            assert (
+                snapshot["sources"][0]["provider"] == fixture["receiver"]["sources"][0]["provider"]
+            )
+            assert drift(shape(snapshot), shape(fixture["receiver"])) == []
+            progress = await get(owner + "/operations/" + work.id)
+            assert drift(shape(progress), shape(fixture["importProgress"])) == []
+        finally:
+            await app.state.runtime.shutdown()
+            unseal_directories(tmp_path / "code")
 
 
 def test_unread_fields_are_really_unread():

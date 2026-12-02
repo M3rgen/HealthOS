@@ -6,12 +6,15 @@ device payload was available.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 
 import pytest
 from apple_fixtures import (
     PHONE,
+    PHONE_CASES,
+    PHONE_FIRST,
     WATCH,
     hae_blood_pressure,
     hae_body,
@@ -22,6 +25,7 @@ from apple_fixtures import (
     hae_steps,
     hae_workout_v1,
     hae_workout_v2,
+    phone_headers,
 )
 
 from app.apple.hae import HaeFormatError, HaeResult, parse_hae
@@ -192,3 +196,60 @@ def test_non_ascii_and_a_top_level_error_field_are_accepted():
         ensure_ascii=False,
     ).encode()
     assert parse_hae(body).records[0].source_name == "Test Saati Ü"
+
+
+@pytest.mark.parametrize("name", PHONE_CASES)
+@pytest.mark.parametrize("content_type, metadata", [(True, True), (False, True), (False, False)])
+def test_unmodified_phone_wire_bytes_match_the_pinned_receiver(name, content_type, metadata):
+    case = PHONE_CASES[name]
+    headers = phone_headers("synthetic-test-only", content_type=content_type, metadata=metadata)
+    assert headers["Authorization"] == "Bearer synthetic-test-only"
+    assert ("Content-Type" in headers) is content_type
+    assert ("automation-name" in headers) is metadata and ("session-id" in headers) is metadata
+    assert hashlib.sha256(case.body).hexdigest() == case.sha256
+    result = parse_hae(case.body, headers)
+    assert (
+        tuple((r.type, r.key, r.digest, r.body.get("version")) for r in result.records)
+        == case.records
+    )
+    assert len(result.records) == PHONE_FIRST["records"]
+    assert sum(result.skipped.values()) == PHONE_FIRST["skipped"]
+    assert result.invalid == PHONE_FIRST["invalid"]
+
+
+@pytest.mark.parametrize("number", [b"1e400", b"-1e400"])
+def test_nonfinite_exponent_is_refused_before_non_json_can_be_hashed(number):
+    # The historical SQLite receiver hashed Infinity, archived the bytes and skipped its projection.
+    body = PHONE_CASES["receiver"].body.replace(b"1234", number)
+    with pytest.raises(HaeFormatError, match="constant"):
+        parse_hae(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        rb'{"data":{"metrics":[{"name":"step_count","data":[{"source":"\ud800"}]}]}}',
+        rb'{"data":{"\udfff":[]}}',
+        rb'{"data":{"unsupported":[["\ud800"]]}}',
+    ],
+)
+def test_unpaired_surrogates_are_refused_before_hashing_or_counting(body):
+    with pytest.raises(HaeFormatError, match=r"valid JSON \(unicode\)"):
+        parse_hae(body)
+
+
+def test_utf8_and_escaped_valid_unicode_pairs_hash_identically():
+    escaped = rb'{"data":{"metrics":[{"name":"step_count","data":[{"source":"\ud83d\ude00"}]}]}}'
+    utf8 = escaped.replace(rb"\ud83d\ude00", chr(0x1F600).encode("utf-8"))
+    a, b = parse_hae(escaped).records[0], parse_hae(utf8).records[0]
+    assert a.key == b.key and a.digest == b.digest and a.source_name == b.source_name
+
+
+def test_utf8_bom_is_accepted():
+    body = b'{"data":{"synthetic_section":[]}}'
+    assert parse_hae(b"\xef\xbb\xbf" + body) == parse_hae(body)
+
+
+def test_invalid_utf8_after_bom_is_rejected():
+    with pytest.raises(HaeFormatError, match="not UTF-8 JSON"):
+        parse_hae(b'\xef\xbb\xbf{"data":{"synthetic_section":"\xff"}}')

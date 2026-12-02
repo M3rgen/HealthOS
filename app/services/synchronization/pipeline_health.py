@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.core.timeutil import as_utc
 from app.core.webhook_types import NotificationStatus
 from app.models.identity_tables import IdentityReconcileState
+from app.models.retrieval import RetrievalEvent
 from app.models.state import (
     RawHealthData,
     ReliabilityState,
@@ -23,10 +24,10 @@ from app.models.state import (
     WebhookNotification,
 )
 from app.schemas.status import PipelineHealth
-from app.services.archive.raw_rejections import summary as rejection_summary
-from app.services.identities.identity_reconcile_window import lock_contention
-from app.services.providers.garmin_health import GarminHealthSnapshot
-from app.services.providers.garmin_health import read_health as read_garmin_health
+from app.services.archive import summary as rejection_summary
+from app.services.identities import lock_contention
+from app.services.providers import GarminHealthSnapshot
+from app.services.providers import read_health as read_garmin_health
 from app.services.synchronization.webhook_status import webhook_silent
 
 _NOTIFICATION_ACTIVE = (NotificationStatus.pending, NotificationStatus.running)
@@ -189,7 +190,27 @@ class PipelineHealthService:
                 for name, value in zip(names, row, strict=True)
                 if value is not None
             }
-        latest_health_write = await session.scalar(select(func.max(RawHealthData.updated_at)))
+        # When Google records were last written or returned. A record returned unchanged no
+        # longer rewrites its raw row (app/models/raw_seen.py); every Google page is stored in
+        # one transaction with its retrieval event (app/sync/page_cycle.py), so the newest
+        # page event that returned records stands for it (backwards along its primary key).
+        returned_page = (
+            select(RetrievalEvent.occurred_at)
+            .where(RetrievalEvent.kind == "page", RetrievalEvent.returned_count > 0)
+            .order_by(RetrievalEvent.id.desc())
+            .limit(1)
+        )
+        written, returned = (
+            await session.execute(
+                select(
+                    select(func.max(RawHealthData.updated_at)).scalar_subquery(),
+                    returned_page.scalar_subquery(),
+                )
+            )
+        ).one()
+        latest_health_write = max(
+            (as_utc(value) for value in (written, returned) if value is not None), default=None
+        )
         summary = FreshnessSummary(
             data_freshness=data_freshness,
             latest_health_write=as_utc(latest_health_write),

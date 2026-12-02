@@ -353,6 +353,8 @@ for _table, (_columns, _pg_extra) in PAYLOAD_TABLES.items():
         "healthos_refuse_change",
     )
 
+# Migration 20261020_0011's view; 20261128_0051 shows a current row's last sighting as the
+# later of the row's own value and raw_health_data_seen (app/models/raw_seen.py).
 VIEW_SQL = f"""CREATE VIEW {HISTORY_VIEW} AS
 SELECT v.data_type, v.google_data_point_id, v.raw_id, v.version, (1 = 0) AS is_current,
        v.raw_json, v.payload_hash, v.source,
@@ -371,7 +373,10 @@ SELECT r.data_type, r.google_data_point_id, r.id,
            (SELECT max(h.superseded_at) FROM raw_health_data_versions h WHERE h.raw_id = r.id),
            CASE WHEN NOT EXISTS (SELECT 1 FROM raw_health_data_versions h WHERE h.raw_id = r.id)
                 THEN r.first_seen_at END),
-       NULL, r.last_seen_at, r.source_start_time, r.source_end_time, r.source_deleted_at, NULL,
+       NULL,
+       coalesce((SELECT s.last_seen_at FROM raw_health_data_seen s
+                 WHERE s.raw_id = r.id AND s.last_seen_at > r.last_seen_at), r.last_seen_at),
+       r.source_start_time, r.source_end_time, r.source_deleted_at, NULL,
        r.response_id
 FROM raw_health_data r"""
 

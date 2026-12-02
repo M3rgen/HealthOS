@@ -24,7 +24,7 @@ export interface Object3D {
   position: Vector3; scale: Vector3; rotation: {x: number; y: number; z: number};
   matrix: unknown; matrixWorld: unknown; visible: boolean; userData: Record<string, unknown>;
   traverse(callback: (node: ModelNode) => void): void;
-  add(...nodes: Object3D[]): void; updateMatrixWorld(force: boolean): void; updateMatrix(): void;
+  add(...nodes: Object3D[]): void; remove(...nodes: Object3D[]): void; updateMatrixWorld(force: boolean): void; updateMatrix(): void;
 }
 export interface Mesh extends Object3D {
   isMesh: true; geometry: Geometry; material: Material | Material[];

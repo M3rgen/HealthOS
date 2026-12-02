@@ -10,12 +10,24 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, false, func, literal_column, true
+from sqlalchemy import (
+    ColumnElement,
+    TextClause,
+    and_,
+    case,
+    false,
+    func,
+    literal_column,
+    text,
+    true,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.dialect import database_operation
 from app.models.health import SleepSession
 
-from .current_sleep import current_sleep, sleep_wake_window
-from .current_steps import current_steps
+from .current_sleep import read_current_sleep, sleep_wake_window
+from .current_steps import read_current_steps
 
 
 def interval_window(kind: str, left: Any, right: Any, start: datetime, stop: datetime):
@@ -43,6 +55,13 @@ def raw_interval_window(kind: str, raw: Any, start: datetime, stop: datetime):
 # ``step_is_long`` word for word (``LONG_STEP_SQL``).
 LONG_STEP = timedelta(days=1)
 LONG_STEPS_INDEX = "ix_raw_health_data_long_steps"
+# Whether the long steps' index is valid, as a condition the planner evaluates once per part
+# (an uncorrelated EXISTS: a one-time filter, so a part it rules out is never executed).
+LONG_STEPS_VALID = (
+    "EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() "
+    f"AND c.relname = '{LONG_STEPS_INDEX}' AND i.indisvalid)"
+)
 # Bounds within the years the application can hold (1-9999): only there are they subtracted.
 _FIRST = "'0001-01-01 00:00:00+00'::timestamptz"
 _PAST_LAST = "'10000-01-01 00:00:00+00'::timestamptz"
@@ -99,6 +118,24 @@ def raw_step_window_parts(raw: Any, start: datetime, stop: datetime):
         (*window, ~longer, *bounded),
         (*interval_window("steps", left, right, start, stop), longer),
     )
+
+
+@database_operation
+def step_window_parts(
+    session: AsyncSession, raw: Any, start: datetime, stop: datetime
+) -> tuple[tuple[ColumnElement[bool] | TextClause, ...], ...]:
+    """The step window in two disjoint parts, each a closed range of an index, while the
+    long steps' index is valid; otherwise the window as one part, as before migration
+    20261116_0041 (the same rows, bounded from below only).
+
+    The long part has no other bound: without its index (left for later by an upgrade, or
+    invalid after an interrupted build) it would read every step row. The choice is made in
+    the statement itself, so a read sends no extra query.
+    """
+    valid = text(LONG_STEPS_VALID)
+    short, long = raw_step_window_parts(raw, start, stop)
+    whole = raw_interval_window("steps", raw, start, stop)
+    return ((*short, valid), (*long, valid), (*whole, text(f"NOT {LONG_STEPS_VALID}")))
 
 
 @dataclass(frozen=True)
@@ -170,7 +207,7 @@ def step_window(
     *,
     missing_bounds: tuple[datetime | None, datetime | None] | None = None,
 ) -> StepWindow | None:
-    measurement = current_steps(record)
+    measurement = read_current_steps(record)
     if measurement is None:
         if missing_bounds is None:
             return None
@@ -188,7 +225,7 @@ def step_window(
 def sleep_window(
     record: dict[str, Any], start: datetime, stop: datetime, *, identifier: str | None = None
 ):
-    measurement = current_sleep(record)
+    measurement = read_current_sleep(record)
     if measurement is None:
         return None
     left, right, payload = measurement

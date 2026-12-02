@@ -423,7 +423,12 @@ async def _history(sessions) -> dict:
             async with sessions() as session:
                 await session.execute(text(f"SET LOCAL plan_cache_mode = {mode}"))
                 found[mode, "miss"] = await dashboard_history.history_data(
-                    session, "steps", 1, "UTC", today, use_bounds_cache=False
+                    session,
+                    "steps",
+                    1,
+                    "UTC",
+                    today,
+                    reading=dashboard_history.HistoryReading(use_bounds_cache=False),
                 )
             async with sessions() as session:
                 bounds = await original(

@@ -47,7 +47,7 @@ async def aliases(
                 table.data_type == data_type, among(session, table.identity_key, chunk)
             )
         )
-        found.update(rows.tuples().all())
+        found.update(rows.all())
     return found
 
 
@@ -62,7 +62,7 @@ async def rows_by_key(
                 among(session, RawHealthData.google_data_point_id, chunk),
             )
         )
-        found.update(rows.tuples().all())
+        found.update(rows.all())
     return found
 
 

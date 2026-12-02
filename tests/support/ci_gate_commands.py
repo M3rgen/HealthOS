@@ -1,6 +1,6 @@
 """Required CI commands, shared by the gate policy and its mutations."""
 
-# The guided installer's gates (installer extension only): required by `summary` like the others,
+# The guided installer's gates: required by `summary` like the others,
 # and, with codeql and smoke, the only jobs that skip their real work under `act`.
 INSTALLER_GATES = (
     "installer_lint",
@@ -33,13 +33,13 @@ REQUIRED_COMMANDS = {
         r"pytest -q tests/test_codex_probe_decisions\.py tests/test_codex_runtime_rpc\.py$",
     ),
     "installer": (r"pytest -q tests/test_installer\*\.py$",),
-    # The guided installer's gates (installer extension).
+    # The guided installer's gates.
     "installer_lint": (
         r"shellcheck install\.sh$",
         r"shellcheck --severity=warning scripts/\*\.sh$",
     ),
     "installer_hosts": (
-        r"--python '>=3\.12,<3\.14' pytest -q tests/test_installer_unix\.py "
+        r"--python 3\.12\.16 pytest -q tests/test_installer_unix\.py "
         r"tests/test_installer_windows\.py ",
     ),
     "installer_linux_docker": (

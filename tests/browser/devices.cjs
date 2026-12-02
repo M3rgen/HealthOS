@@ -1,6 +1,7 @@
-// Cihazlarım on the System page: status rows, the details dialog, the empty, Google-unavailable
-// and failure states, keyboard access and page containment at four viewport sizes. Synthetic
-// fixtures only; no live account records.
+// Cihazlarım on the System page: one card per physical device, the details dialog with the card's
+// source records, the empty, Google-unavailable and failure states, an older service without
+// cards, keyboard access and page containment at four viewport sizes. Synthetic fixtures only;
+// no live account records.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { BASE, launch, run, until, shot, showSystemGroup } = require('./lib.cjs');
@@ -38,7 +39,10 @@ run(async () => {
       await page.route('**/api/devices', route => {
         state.requests++;
         if (state.mode === 'fail') return route.fulfill({status:503,json:{detail:'private upstream error'}});
-        if (state.mode === 'empty') return route.fulfill({json:{...fx.devices, devices:[]}});
+        if (state.mode === 'empty') return route.fulfill({json:{...fx.devices, devices:[], groups:[]}});
+        if (state.mode === 'seven') return route.fulfill({json:fx.sevenRecords});
+        if (state.mode === 'legacy') { const { groups, ...report } = fx.devices; return route.fulfill({json:report}); }
+        if (state.mode === 'apple-archive') return route.fulfill({json:fx.appleDevices});
         if (state.mode === 'google-down') return route.fulfill({json:{...fx.devices, google:'unavailable',
           devices:fx.devices.devices.map(({google_last_sync, google_device_type, ...device}) => device)}});
         return route.fulfill({json:fx.devices});
@@ -51,25 +55,32 @@ run(async () => {
       await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length === 4);
       await showSystemGroup(page, 'devices');
 
-      // One row per device, the renamed watch merged; status text next to its colour.
+      // One card per device, the renamed watch merged; status text next to its colour.
       const rows = page.locator('#devices-list .device-row');
-      assert.deepEqual(await rows.locator('.device-name').allTextContents(), ['Fitbit Air', 'iPhone', 'Aria Example', 'Garmin']);
-      assert.deepEqual(await rows.locator('.dot').allTextContents(), ['Bağlı', 'Gecikmeli', 'Kopuk', 'Bağlı']);
-      assert.deepEqual(await rows.locator('.dot').evaluateAll(els => els.map(el => el.className)), ['dot good', 'dot warning', 'dot bad', 'dot good']);
+      assert.deepEqual(await rows.locator('.device-name').allTextContents(), ['Fitbit Air', 'Garmin', 'iPhone', 'Aria Example']);
+      assert.deepEqual(await rows.locator('.dot').allTextContents(), ['Bağlı', 'Bağlı', 'Gecikmeli', 'Kopuk']);
+      assert.deepEqual(await rows.locator('.dot').evaluateAll(els => els.map(el => el.className)), ['dot good', 'dot good', 'dot warning', 'dot bad']);
       assert.doesNotMatch(await page.locator('#devices-list').textContent(), /Google Fitbit Air/);
       assert.match(await page.locator('#devices-summary').textContent(), /^4 cihaz · 2 bağlı · 1 gecikmeli · 1 kopuk$/);
-      assert.match(await page.locator('#devices-thresholds').textContent(), /48 saat.*7 gün/);
+      const thresholds = page.locator('#devices-thresholds');
+      const statusNote = page.locator('.device-status-note summary');
+      assert(await thresholds.isHidden());
+      await statusNote.press('Space');
+      assert(await thresholds.isVisible());
+      assert.match(await thresholds.textContent(), /48 saat.*7 gün/);
+      await statusNote.press('Space');
+      assert(await thresholds.isHidden());
       // Relative age from the frozen clock, exact Brussels time in the tooltip (CEST = UTC+2).
       const watch = rows.nth(0);
       assert.match(await watch.locator('.device-meta').textContent(), /Son veri: 25 dk önce/);
       assert.match(await watch.locator('.device-meta time').first().getAttribute('title'), /16 Ekim 2026 16:05/);
       assert.match(await watch.locator('.device-meta').textContent(), /5 veri türü/);
       assert.match(await watch.locator('.device-meta').textContent(), /Google son eşitleme: 18 dk önce/);
-      assert.doesNotMatch(await rows.nth(1).locator('.device-meta').textContent(), /Google son eşitleme/);
-      assert.match(await rows.nth(1).locator('.device-meta').textContent(), /Son veri: 2 gün önce/);
-      assert.match(await rows.nth(2).locator('.device-meta').textContent(), /Son veri: 1 ay önce/);
-      assert.match(await rows.nth(0).locator('.device-kind').textContent(), /Fitbit · Saat/);
-      assert.match(await rows.nth(1).locator('.device-kind').textContent(), /Apple Sağlık · Telefon/);
+      assert.doesNotMatch(await rows.nth(2).locator('.device-meta').textContent(), /Google son eşitleme/);
+      assert.match(await rows.nth(2).locator('.device-meta').textContent(), /Son veri: 2 gün önce/);
+      assert.match(await rows.nth(3).locator('.device-meta').textContent(), /Son veri: 1 ay önce/);
+      assert.deepEqual(await rows.locator('.device-kind').allTextContents(),
+        ['Google Health üzerinden', 'Garmin Connect', 'Google Health üzerinden', 'Google Health üzerinden']);
       assert.equal(await page.locator('#devices-google-note').isHidden(), true);
       await contained(page);
       await page.screenshot({path:shot(`devices-${viewport.width}.png`)});
@@ -87,6 +98,9 @@ run(async () => {
       assert.match(details, /Son veri.*16 Ekim 2026 16:05 · 25 dk önce/);
       assert.match(details, /Google son eşitleme.*16 Ekim 2026 16:12/);
       assert.match(details, /Durum\s*Bağlı/);
+      assert.match(details, /Bağlantı\s*Google Health üzerinden/);
+      assert.match(details, /Platform\s*Fitbit.*Cihaz türü\s*Saat/);
+      assert.match(details, /Kaynak kayıtları \(1\)\s*Fitbit AirVeri türleri \(5\): /);
       assert.doesNotMatch(details, /A4B5C6D7E8F9|\.json|fingerprint/i);
       await inside(page, '#devices-dialog', viewport);
       await contained(page);
@@ -124,6 +138,65 @@ run(async () => {
       await retry.focus(); await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length === 4);
       assert.equal(await retry.isHidden(), true);
+
+      // Seven source records of one account: three cards, each naming its connection; the
+      // record without a dataSource and the one named only "FITBIT" sit inside the watch's card.
+      state.mode = 'seven';
+      await page.getByRole('button', {name:'Durumu yenile', exact:true}).click();
+      await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length === 3);
+      assert.deepEqual(await rows.locator('.device-name').allTextContents(), ['Fitbit Charge 7', 'Venu 3', 'Apple Sağlık']);
+      assert.deepEqual(await rows.locator('.device-kind').allTextContents(), ['Google Health üzerinden', 'Garmin Connect', 'Google Health üzerinden']);
+      assert.deepEqual(await rows.locator('.dot').allTextContents(), ['Bağlı', 'Bağlı', 'Gecikmeli']);
+      assert.match(await page.locator('#devices-summary').textContent(), /^3 cihaz · 2 bağlı · 1 gecikmeli$/);
+      assert.doesNotMatch(await page.locator('#devices-list').textContent(), /no dataSource|FITBIT|com\.apple/);
+      await contained(page);
+      await page.screenshot({path:shot(`devices-seven-${viewport.width}.png`)});
+      await page.getByRole('button', {name:'Fitbit Charge 7 ayrıntıları', exact:true}).click();
+      const watchCard = await page.locator('#devices-details').textContent();
+      assert.match(watchCard, /Kaynak kayıtları \(4\)/);
+      assert.deepEqual(await page.locator('#devices-details .device-member-name').allTextContents(),
+        ['Fitbit Charge 7', 'Fitbit Charge 7', '(no dataSource)', 'FITBIT']);
+      assert.match(watchCard, /Kaynak kimlikleri\s*7a0000000001, 7a0000000002, 7a0000000003, 7a0000000004/);
+      await inside(page, '#devices-dialog', viewport);
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', {name:'Apple Sağlık ayrıntıları', exact:true}).click();
+      assert.equal(await page.locator('#devices-dialog-title').textContent(), 'Apple Sağlık');
+      assert.deepEqual(await page.locator('#devices-details .device-member-name').allTextContents(),
+        ['com.apple.workout', 'com.apple.mindfulsession']);
+      await page.keyboard.press('Escape');
+
+      // An older service sends no cards: one row per record, as before.
+      state.mode = 'legacy';
+      await page.getByRole('button', {name:'Durumu yenile', exact:true}).click();
+      await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length === 4);
+      assert.deepEqual(await rows.locator('.device-name').allTextContents(), ['Fitbit Air', 'iPhone', 'Aria Example', 'Garmin']);
+      assert.match(await rows.nth(0).locator('.device-kind').textContent(), /Fitbit · Saat/);
+      assert.match(await rows.nth(1).locator('.device-kind').textContent(), /Apple Sağlık · Telefon/);
+      await page.getByRole('button', {name:'iPhone ayrıntıları', exact:true}).click();
+      assert.match(await page.locator('#devices-details').textContent(), /Üretici\s*Example Inc\./);
+      assert.doesNotMatch(await page.locator('#devices-details').textContent(), /Kaynak kayıtları/);
+      await page.keyboard.press('Escape');
+
+      // Apple remains in the archive when deselected. The relayed phone has only one card.
+      state.mode = 'apple-archive';
+      await page.getByRole('button', {name:'Durumu yenile', exact:true}).click();
+      const directApple = rows.filter({ hasText: 'iPhone SE' });
+      await directApple.waitFor();
+      const phone = rows.filter({ has: page.locator('.device-name', { hasText: /^iPhone$/ }) });
+      assert.equal(await phone.count(), 1);
+      assert.deepEqual(await phone.locator('.device-kind').allTextContents(), ['Google', 'Apple Sağlık']);
+      assert.match(await directApple.locator('.device-kind').textContent(), /Apple Sağlık · Telefon/);
+      assert.equal(await page.locator('#apple-import-panel').isHidden(), true);
+      await phone.getByRole('button').click();
+      const appleDetails = await page.locator('#devices-details').textContent();
+      assert.match(appleDetails, /Apple Sağlık son içe aktarma\s*16 Ekim 2026 16:21/);
+      assert.match(appleDetails, /Apple Sağlık kanalları\s*Sağlık dışa aktarması · Health Auto Export/);
+      assert.match(appleDetails, /Apple Sağlık veri türleri\s*AdımNabız değişkenliği \(HRV\) · SDNN/);
+      await page.keyboard.press('Escape');
+      await directApple.getByRole('button').click();
+      assert.match(await page.locator('#devices-details').textContent(), /Sağlayıcılar\s*Apple Sağlık/);
+      await inside(page, '#devices-dialog', viewport);
+      await page.keyboard.press('Escape');
       await contained(page);
       assert.deepEqual(errors, []);
       await context.close();

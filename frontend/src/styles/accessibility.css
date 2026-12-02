@@ -67,7 +67,7 @@ summary {
 #measurements .table-scroll,
 .system-group,
 #sports .workouts-panel {
-  scroll-padding-bottom: 72px;
+  scroll-padding-bottom: var(--panel-scroll-end, 72px);
 }
 /* Fade masks also faded/clipped focus at the bottom edge. Keep all rows and
    their focus indicators readable; native scrollbars show the scroll affordance. */

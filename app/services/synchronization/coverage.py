@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.dashboard import DashboardDay
-from app.services.dashboard_views.dashboard import dashboard_data
+from app.services.dashboard_views import dashboard_data
 from app.services.readers import DashboardQuery
 
 from .coverage_reading import (

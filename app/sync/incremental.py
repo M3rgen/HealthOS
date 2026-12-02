@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -13,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.ingestion_stats import StoreStats
 from app.core.logging import event
+from app.core.plugin_types import SyncEvent
 from app.core.provenance import current_context_id, new_context_id, provenance
+from app.core.sync_completion import RecordCompletion, completion
 from app.core.timeutil import as_utc
 from app.db.contracts import TransactionSessions
 from app.google_health.client import Page
@@ -30,10 +33,14 @@ from app.sync.errors import error_code, error_summary, is_transient
 from app.sync.ownership import CheckedSessions, OwnershipLost, run_ownership
 from app.sync.page_cycle import PageCycle
 from app.sync.rounds import FetchTiming, SyncRun
+from app.sync.window_split import SplitAllowance, halves
 
 logger = logging.getLogger(__name__)
 
 INTERRUPTED_ERROR = "process restarted"
+# The outcome of a round whose last page Google cut at its response maximum: the records are
+# stored, but the receipt proves no window (coverage, catch-up evidence) and nothing is marked.
+CUT_SHORT = "ResponseCutShort"
 # Heartbeat age selects recovery candidates; ownership decides whether they are abandoned.
 STALE_RUNNING_AFTER = timedelta(minutes=15)
 
@@ -50,9 +57,12 @@ class IncrementalSync:
         sessions: async_sessionmaker,
         source: PageSource,
         specs: dict[str, DataTypeSpec],
+        *,
+        record_completion: RecordCompletion | None = None,
     ):
         self.settings = settings
         self.sessions = sessions
+        self.record_completion = record_completion
         self.source = source
         self.specs = specs
         # In-memory per-run outcomes so clients can tell when a run they started has finished.
@@ -213,18 +223,25 @@ class IncrementalSync:
         )
         total = StoreStats()
         budget = PageBudget()
+        summary = None
         try:
             for round_start, round_end, page_token in rounds:
-                # Finish a foreign checkpoint without attributing its differences to
-                # this reconciliation's requested range. Keep the public stats contract.
-                scope = nullcontext() if (round_start, round_end) == requested else reporting(None)
-                with scope:
-                    await self._fetch_round(
-                        spec,
-                        window=FetchWindow(round_start, round_end, page_token),
-                        run=SyncRun(data_type, sessions, total, budget),
-                    )
-            await self._set_outcome(sessions, data_type, JobStatus.completed)
+                # A resumed checkpoint can be disjoint from the caller's range. Return
+                # all committed counters, but report only this caller's window to subscribers.
+                requested_round = (round_start, round_end) == requested
+                round_total = StoreStats()
+                with nullcontext() if requested_round else reporting(None):
+                    try:
+                        await self._fetch_window(
+                            spec,
+                            window=FetchWindow(round_start, round_end, page_token),
+                            run=SyncRun(data_type, sessions, round_total, budget),
+                        )
+                    finally:
+                        total.add(round_total)
+                if requested_round and self.record_completion is not None:
+                    summary = completion("google", *requested, asdict(round_total))
+            await self._set_outcome(sessions, data_type, JobStatus.completed, summary=summary)
             self._finish(data_type, total, failed=False)
             event(
                 logger,
@@ -304,12 +321,14 @@ class IncrementalSync:
         )
         return rounds, requested
 
-    @staticmethod
     async def _set_outcome(
+        self,
         sessions: TransactionSessions,
         data_type: str,
         status: JobStatus,
         failure: Exception | None = None,
+        *,
+        summary: SyncEvent | None = None,
     ) -> None:
         async with sessions.begin() as session:
             state = await session.get(SyncState, data_type)
@@ -317,8 +336,39 @@ class IncrementalSync:
                 raise RuntimeError("Incremental sync state is missing") from None
             state.status = status
             state.last_error = error_summary(failure) if failure is not None else None
+            if self.record_completion is not None and summary is not None:
+                await self.record_completion(session, summary)
 
-    async def _fetch_round(self, spec: DataTypeSpec, *, window: FetchWindow, run: SyncRun) -> None:
+    async def _fetch_window(
+        self,
+        spec: DataTypeSpec,
+        *,
+        window: FetchWindow,
+        run: SyncRun,
+        allowance: SplitAllowance | None = None,
+    ) -> None:
+        """One round; when Google cut its answer short, its halves (app/sync/window_split.py).
+
+        The older half first: a cut answer kept the newest records and left out the oldest."""
+        if not await self._fetch_round(spec, window=window, run=run):
+            return
+        # The cap counts from the first cut answer of a top-level round.
+        allowance = allowance or SplitAllowance.starting(run.budget)
+        parts = halves(window.start, window.end) if allowance.allows(run.budget, 2) else None
+        if parts is None:
+            event(logger, "SOURCE_DELETIONS_UNVERIFIABLE", data_type=run.data_type)
+            return
+        event(logger, "SYNC_WINDOW_SPLIT", data_type=run.data_type)
+        for start, end in parts:
+            if not allowance.allows(run.budget, 1):
+                event(logger, "SOURCE_DELETIONS_UNVERIFIABLE", data_type=run.data_type)
+                return
+            await self._fetch_window(
+                spec, window=FetchWindow(start, end, None), run=run, allowance=allowance
+            )
+
+    async def _fetch_round(self, spec: DataTypeSpec, *, window: FetchWindow, run: SyncRun) -> bool:
+        """Fetch and store one round; ``True`` when Google cut its answer short."""
         async with run.sessions.begin() as session:
             state = await session.get(SyncState, run.data_type)
             if state is None:
@@ -356,7 +406,7 @@ class IncrementalSync:
         )
         await receipt.begin()
         try:
-            await self._store_round(
+            return await self._store_round(
                 spec,
                 FetchTiming(round_started, fetched_since),
                 receipt,
@@ -375,7 +425,7 @@ class IncrementalSync:
         *,
         window: FetchWindow,
         run: SyncRun,
-    ) -> None:
+    ) -> bool:
         async def checkpoint(session: AsyncSession, page: Page) -> None:
             state = await session.get(SyncState, run.data_type)
             if state is None:
@@ -407,13 +457,20 @@ class IncrementalSync:
             # A rejected record may be an archived one, sent again: it was returned, but
             # this round cannot show it. The round still advances; marking waits for a
             # round without rejections (a record missing meanwhile is marked then).
-            if timing.fetched_since is not None and not rejected:
-                deleted = await self.source.mark_missing(
-                    session, spec, window.start, window.end, timing.fetched_since
-                )
+            # A last page cut at Google's response maximum left records out that Google
+            # still holds: marking them flapped until a narrower fetch
+            # returned them. Its receipt never proves the window.
+            if timing.cut_short:
+                receipt.event(session, "failed", error_type=CUT_SHORT)
+            else:
+                if timing.fetched_since is not None and not rejected:
+                    deleted = await self.source.mark_missing(
+                        session, spec, window.start, window.end, timing.fetched_since
+                    )
+                receipt.event(session, "completed")
             await record_changes(session, run.data_type, StoreStats(source_deleted=deleted))
-            receipt.event(session, "completed")
         run.total.source_deleted += deleted
+        return timing.cut_short
 
     async def run_all(self) -> dict[str, StoreStats | Exception]:
         semaphore = asyncio.Semaphore(self.settings.sync_concurrency)

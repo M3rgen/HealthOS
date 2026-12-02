@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import select, tuple_, update
+from sqlalchemy import Select, String, Table, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql.expression import Exists
 
-from app.apple.records import AppleRecord, clip
+from app.apple.records import HAE, HAE_METRIC, HAE_WORKOUT, WORKOUT, AppleRecord, clip, device_name
 from app.core.timeutil import as_utc
+from app.db.dialect import dialect_insert
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord, AppleSource
 
 BATCH = 500
@@ -41,6 +45,27 @@ def kept_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {name: lowered[name][:255] for name in KEPT_HEADERS if name in lowered}
 
 
+def has_receiver_receipt(payload_id: int | InstrumentedAttribute[int]) -> Exists:
+    key = str(payload_id) if isinstance(payload_id, int) else payload_id.cast(String)
+    return (
+        select(AppleImport.id)
+        .where(
+            AppleImport.channel == HAE,
+            AppleImport.origin == "receiver",
+            AppleImport.status.in_((DONE, FAILED)),
+            AppleImport.summary["payload_id"].as_string().cast(String) == key,
+        )
+        .correlate(ApplePayload)
+        .exists()
+    )
+
+
+def pending_receiver_payloads() -> Select[int]:
+    return select(ApplePayload.id).where(
+        ApplePayload.channel == HAE, ~has_receiver_receipt(ApplePayload.id)
+    )
+
+
 async def store_payload(
     session: AsyncSession,
     body: bytes,
@@ -56,8 +81,6 @@ async def store_payload(
     two transactions insert the same body at once, PostgreSQL makes the second wait for the
     first; if the first commits, the second inserts nothing and reports a duplicate (the
     first one's row is left as it is); if it rolls back, the second stores the body."""
-    from app.db.dialect import dialect_insert
-
     digest = hashlib.sha256(body).hexdigest()
     found = await session.scalar(select(ApplePayload.id).where(ApplePayload.body_sha256 == digest))
     if found is not None:
@@ -88,26 +111,6 @@ async def store_payload(
     return existing, False
 
 
-async def _existing(session: AsyncSession, records: Sequence[AppleRecord]) -> set[tuple]:
-    """The (channel, kind, key, body_sha256) of the given records already archived."""
-    found: set[tuple] = set()
-    wanted = sorted({(item.channel, item.kind, item.key) for item in records})
-    for offset in range(0, len(wanted), BATCH):
-        chunk = wanted[offset : offset + BATCH]
-        rows = await session.execute(
-            select(
-                AppleRawRecord.channel,
-                AppleRawRecord.kind,
-                AppleRawRecord.key,
-                AppleRawRecord.body_sha256,
-            ).where(
-                tuple_(AppleRawRecord.channel, AppleRawRecord.kind, AppleRawRecord.key).in_(chunk)
-            )
-        )
-        found.update(tuple(row) for row in rows.tuples())
-    return found
-
-
 async def write_records(
     session: AsyncSession,
     records: Iterable[AppleRecord],
@@ -116,126 +119,180 @@ async def write_records(
     import_id: int | None = None,
     now: datetime | None = None,
 ) -> list[AppleRecord]:
-    """Archive every record version not archived yet; returns the new ones in input order
-    (a version repeated inside ``records`` counts once). ``apple_sources`` is updated from
-    the new versions."""
-    from app.db.dialect import dialect_insert
+    """Return versions inserted by this transaction in input order, once per version.
 
+    The same returned versions advance the source counters. The caller commits the
+    raw rows and counters together and retries the whole transaction on a database
+    deadlock or serialization failure.
+    """
     now = now or datetime.now(UTC)
-    unique: dict[tuple, AppleRecord] = {}
+    unique: dict[tuple[str, str, str, str], AppleRecord] = {}
     for item in records:
         unique.setdefault((item.channel, item.kind, item.key, item.digest), item)
     if not unique:
         return []
-    existing = await _existing(session, list(unique.values()))
-    new = [item for identity, item in unique.items() if identity not in existing]
-    if not new:
-        return []
-    statement = dialect_insert(session, AppleRawRecord.__table__).on_conflict_do_nothing(
-        index_elements=["channel", "kind", "key", "body_sha256"]
+    table = AppleRawRecord.__table__
+    identity_columns = [table.c[name] for name in ("channel", "kind", "key", "body_sha256")]
+    statement = (
+        dialect_insert(session, table)
+        .on_conflict_do_nothing(index_elements=identity_columns)
+        .returning(*identity_columns)
     )
-    rows = [
-        {
-            "channel": item.channel,
-            "kind": item.kind,
-            "type": item.type[:128],
-            "key": item.key,
-            "body": item.body,
-            "body_sha256": item.digest,
-            "source_name": clip(item.source_name),
-            "device": clip(item.device),
-            "start_time": item.start,
-            "end_time": item.end,
-            "payload_id": payload_id,
-            "import_id": import_id,
-            "first_seen_at": now,
-        }
-        for item in new
-    ]
-    for offset in range(0, len(rows), BATCH):
-        await session.execute(statement, rows[offset : offset + BATCH])
+    items = list(unique.values())
+    inserted = set()
+    for offset in range(0, len(items), BATCH):
+        rows = [
+            _archive_values(item, payload_id, import_id, now)
+            for item in items[offset : offset + BATCH]
+        ]
+        for row in await session.execute(statement, rows):
+            inserted.add((row.channel, row.kind, row.key, row.body_sha256))
+    new = [item for identity, item in unique.items() if identity in inserted]
     await note_sources(session, new, now)
     return new
+
+
+def _archive_values(
+    item: AppleRecord, payload_id: int | None, import_id: int | None, now: datetime
+) -> dict[str, Any]:
+    return {
+        "channel": item.channel,
+        "kind": item.kind,
+        "type": item.type[:128],
+        "key": item.key,
+        "body": item.body,
+        "body_sha256": item.digest,
+        "source_name": clip(item.source_name),
+        "device": clip(item.device),
+        "start_time": item.start,
+        "end_time": item.end,
+        "payload_id": payload_id,
+        "import_id": import_id,
+        "first_seen_at": now,
+    }
+
+
+@dataclass
+class _SourceBatch:
+    device: str | None = None
+    last_data_at: datetime | None = None
+    data_types: set[str] = field(default_factory=set)
+    channels: set[str] = field(default_factory=set)
+    records: int = 0
 
 
 async def note_sources(
     session: AsyncSession, records: Sequence[AppleRecord], now: datetime
 ) -> None:
-    """Merge the records' sources into ``apple_sources`` (device, newest data, types)."""
-    seen: dict[str, dict[str, Any]] = {}
+    """Count each supplied new version once and merge metadata under a row lock.
+
+    A concurrent first insert waits on the source key. Under READ COMMITTED the
+    next statement then reads and locks the committed row before merging. The
+    caller keeps this in the archive transaction and retries the whole transaction
+    on a database deadlock or serialization failure.
+    """
+    seen: dict[str, _SourceBatch] = {}
     for item in records:
         name = clip(item.source_name)
         if name is None:
             continue
-        entry = seen.setdefault(
-            name, {"device": None, "last": None, "types": set(), "channels": set(), "count": 0}
-        )
-        entry["device"] = clip(item.device) or entry["device"]
+        entry = seen.setdefault(name, _SourceBatch())
+        entry.device = clip(item.device) or entry.device
         moment = item.end or item.start
-        if moment is not None and (entry["last"] is None or moment > entry["last"]):
-            entry["last"] = moment
-        entry["types"].add(item.type[:128])
-        entry["channels"].add(item.channel)
-        entry["count"] += 1
-    if not seen:
-        return
-    current = {
-        row.source_name: row
-        for row in (
-            await session.scalars(
-                select(AppleSource).where(AppleSource.source_name.in_(sorted(seen)))
-            )
-        ).all()
-    }
+        if moment is not None and (entry.last_data_at is None or moment > entry.last_data_at):
+            entry.last_data_at = moment
+        entry.data_types.add(item.type[:128])
+        entry.channels.add(item.channel)
+        entry.records += 1
     for name, entry in sorted(seen.items()):
-        row = current.get(name)
-        if row is None:
-            session.add(
-                AppleSource(
-                    source_name=name,
-                    device=entry["device"],
-                    first_seen_at=now,
-                    last_seen_at=now,
-                    last_data_at=entry["last"],
-                    data_types=sorted(entry["types"]),
-                    channels=sorted(entry["channels"]),
-                    records=entry["count"],
-                )
-            )
-            continue
-        last = row.last_data_at
-        if entry["last"] is not None and (last is None or entry["last"] > as_utc(last)):
-            last = entry["last"]
-        await session.execute(
-            update(AppleSource)
-            .where(AppleSource.source_name == name)
-            .values(
-                device=entry["device"] or row.device,
-                last_seen_at=now,
-                last_data_at=last,
-                data_types=sorted({*row.data_types, *entry["types"]}),
-                channels=sorted({*row.channels, *entry["channels"]}),
-                records=row.records + entry["count"],
-            )
-            .execution_options(synchronize_session=False)
+        await _merge_source(session, name, entry, now)
+
+
+async def _merge_source(
+    session: AsyncSession, name: str, entry: _SourceBatch, now: datetime
+) -> None:
+    table = cast(Table, AppleSource.__table__)
+    inserted = await session.scalar(
+        dialect_insert(session, table)
+        .values(
+            source_name=name,
+            device=entry.device,
+            first_seen_at=now,
+            last_seen_at=now,
+            last_data_at=entry.last_data_at,
+            data_types=sorted(entry.data_types),
+            channels=sorted(entry.channels),
+            records=entry.records,
         )
-    await session.flush()
+        .on_conflict_do_nothing(index_elements=[table.c.source_name])
+        .returning(table.c.source_name)
+    )
+    if inserted is not None:
+        return
+    source = table.c.source_name == name
+    row = (await session.execute(select(table).where(source).with_for_update())).one()
+    last_seen = as_utc(row.last_seen_at)
+    last_data = as_utc(row.last_data_at) if row.last_data_at is not None else None
+    if entry.last_data_at is not None and (last_data is None or entry.last_data_at > last_data):
+        last_data = entry.last_data_at
+    device = entry.device if entry.device and (not row.device or now >= last_seen) else row.device
+    await session.execute(
+        update(table)
+        .where(source)
+        .values(
+            device=device,
+            first_seen_at=min(now, as_utc(row.first_seen_at)),
+            last_seen_at=max(now, last_seen),
+            last_data_at=last_data,
+            data_types=sorted(entry.data_types.union(row.data_types)),
+            channels=sorted(entry.channels.union(row.channels)),
+            records=row.records + entry.records,
+        )
+    )
 
 
 def record_from_row(row: AppleRawRecord) -> AppleRecord:
     """The archived version as an ``AppleRecord`` (for normalizing the archive again)."""
+    body = row.body if isinstance(row.body, dict) else {"value": row.body}
+    record_type, source, device = _raw_descriptors(row.kind, body)
     return AppleRecord(
         channel=row.channel,
         kind=row.kind,
-        type=row.type,
+        type=record_type
+        if isinstance(record_type, str) and record_type[:128] == row.type
+        else row.type,
         key=row.key,
-        body=row.body if isinstance(row.body, dict) else {"value": row.body},
+        body=body,
         start=as_utc(row.start_time) if row.start_time is not None else None,
         end=as_utc(row.end_time) if row.end_time is not None else None,
-        source_name=row.source_name,
-        device=row.device,
+        source_name=_restore_text(row.source_name, source),
+        device=_restore_text(row.device, device),
         digest=row.body_sha256,
     )
+
+
+def _restore_text(indexed: str | None, raw: object) -> str | None:
+    # The body retains the complete parser input; the indexed column is clipped.
+    return raw if isinstance(raw, str) and clip(raw) == indexed else indexed
+
+
+def _raw_descriptors(kind: str, body: dict) -> tuple[object, object, object]:
+    if kind == HAE_METRIC:
+        point = body.get("point")
+        source = point.get("source") if isinstance(point, dict) else None
+        return body.get("metric"), source, None
+    if kind == HAE_WORKOUT:
+        workout = body.get("workout")
+        if isinstance(workout, dict):
+            source = workout.get("source")
+            return (
+                workout.get("name"),
+                source.get("name") if isinstance(source, dict) else source,
+                None,
+            )
+        return None, None, None
+    type_field = "workoutActivityType" if kind == WORKOUT else "type"
+    return body.get(type_field), body.get("sourceName"), device_name(body.get("device"))
 
 
 # -- import bookkeeping ---------------------------------------------------------------------

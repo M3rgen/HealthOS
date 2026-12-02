@@ -110,7 +110,7 @@ async def record_history(
         )
         .order_by(RawHealthDataEvent.id)
     )
-    for google_id, kind, occurred, previous in events.tuples():
+    for google_id, kind, occurred, previous in events:
         if google_id in records:
             item = {"event": kind, "at": _iso(occurred)}
             if previous is not None:

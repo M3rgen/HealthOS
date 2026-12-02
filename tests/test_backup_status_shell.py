@@ -1,16 +1,18 @@
 """Host Python failures must replace stale public backup evidence without leaking paths."""
 
 import json
+import os
 import shutil
 import stat
 import sys
 from pathlib import Path
 
 import pytest
-from support.backup_scripts import FAKE_DOCKER, run, status
+from support.backup_scripts import FAKE_DOCKER, backup_process, run, status, wait_for
 from test_health_backup_reason import report_for
 
-from app.services.operations.backup_status import backup_reasons, read_backup_status
+from app.services.operations.backup_status import backup_reasons
+from scripts.write_backup_status import read_backup_status, writer_lock
 
 
 def executable(path, body):
@@ -40,6 +42,9 @@ def shell_env(tmp_path):
         "rm",
         "wc",
         "cat",
+        "stat",
+        "uname",
+        "ls",
     ):
         (binaries / name).symlink_to(shutil.which(name))
     (binaries / "python3").symlink_to(sys.executable)
@@ -152,8 +157,9 @@ def test_shell_publication_error_is_nonfatal_and_sanitized(shell_env, tool):
         binary.unlink()
     executable(
         binary,
-        'case "$*" in *metadata*) echo "/private/status secret" >&2; exit 1 ;; esac\n'
-        + ("exit 1\n" if tool == "flock" else f'exec "{shutil.which(tool)}" "$@"\n'),
+        'if [ "$PWD" = "$BACKUP_STATUS_HOST_DIR" ]; then\n'
+        '  echo "/private/status secret" >&2; exit 1\n'
+        "fi\n" + ("exit 1\n" if tool == "flock" else f'exec "{shutil.which(tool)}" "$@"\n'),
     )
     result = run("backup.sh", shell_env)
     assert result.returncode == 0, result.stderr
@@ -161,3 +167,81 @@ def test_shell_publication_error_is_nonfatal_and_sanitized(shell_env, tool):
     assert "/private/status secret" not in result.stderr
     assert status(shell_env)["result"] == "success"
     assert not list(Path(shell_env["BACKUP_STATUS_HOST_DIR"]).glob(".status-*"))
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link", "fifo"])
+@pytest.mark.parametrize("writer", ["python", "shell", "shell without flock"])
+def test_unsafe_writer_lock_preserves_target_and_public_metadata(shell_env, tmp_path, kind, writer):
+    assert run("backup.sh", shell_env).returncode == 0
+    directory = Path(shell_env["BACKUP_STATUS_HOST_DIR"])
+    metadata = directory / "status.json"
+    previous = metadata.stat().st_ino, metadata.read_bytes()
+    lock = directory / ".writer.lock"
+    lock.unlink()
+    target = tmp_path / "synthetic-artifact"
+    target.write_bytes(b"keep existing ciphertext")
+    if kind == "symlink":
+        lock.symlink_to(target)
+    elif kind == "hard link":
+        lock.hardlink_to(target)
+    else:
+        os.mkfifo(lock)
+    if writer != "python":
+        break_python(shell_env, "writer")
+    if writer != "shell without flock":
+        executable(Path(shell_env["PATH"]) / "flock", "echo unexpected >&2; exit 1\n")
+
+    result = run("backup.sh", shell_env)
+    assert result.returncode == 0, result.stderr
+    suffix = " (writer lock refused)" if writer == "python" else ""
+    assert f"backup: could not publish status metadata{suffix}\n" in result.stderr
+    assert target.read_bytes() == b"keep existing ciphertext"
+    assert (metadata.stat().st_ino, metadata.read_bytes()) == previous
+
+
+@pytest.mark.parametrize("writer", ["python", "shell"])
+def test_existing_regular_writer_lock_is_not_truncated(shell_env, writer):
+    directory = Path(shell_env["BACKUP_STATUS_HOST_DIR"])
+    directory.mkdir()
+    lock = directory / ".writer.lock"
+    lock.write_bytes(b"existing lock bytes")
+    if writer == "shell":
+        break_python(shell_env, "writer")
+        executable(Path(shell_env["PATH"]) / "flock", '[ "$*" = "-x 9" ] && [ -e /dev/fd/9 ]\n')
+    result = run("backup.sh", shell_env)
+    assert result.returncode == 0, result.stderr
+    assert "could not publish status metadata" not in result.stderr
+    assert lock.read_bytes() == b"existing lock bytes"
+    assert read_backup_status(directory / "status.json")["status"] == "available"
+
+
+def test_shell_fallback_waits_for_the_python_writer_lock(shell_env):
+    directory = Path(shell_env["BACKUP_STATUS_HOST_DIR"])
+    directory.mkdir()
+    waiting = directory / "lock-busy"
+    flock = Path(shell_env["PATH"]) / "flock"
+    flock.write_text(
+        f"""#!{sys.executable}
+import fcntl
+import sys
+from pathlib import Path
+
+assert sys.argv[1:] == ["-x", "9"]
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    Path({str(waiting)!r}).touch()
+    fcntl.flock(9, fcntl.LOCK_EX)
+"""
+    )
+    flock.chmod(0o755)
+    break_python(shell_env, "writer")
+    with backup_process(shell_env) as process:
+        with writer_lock(directory / ".writer.lock"):
+            wait_for(waiting)
+            assert process.poll() is None
+            assert not (directory / "status.json").exists()
+        stdout, stderr = process.communicate(timeout=15)
+    assert process.returncode == 0, stderr
+    assert Path(stdout.strip()).is_file()
+    assert read_backup_status(directory / "status.json")["last_attempt"]["result"] == "success"

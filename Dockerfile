@@ -1,4 +1,4 @@
-FROM node:24.22.2-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9 AS frontend
+FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS frontend
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ COPY frontend ./
 COPY THIRD_PARTY_LICENSES.md /THIRD_PARTY_LICENSES.md
 RUN npm run build
 
-FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
 
 FROM python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df AS builder
 
@@ -19,6 +19,8 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project --no-editable
 
 COPY app ./app
+COPY scripts/backup_files.py scripts/write_backup_status.py ./scripts/
+COPY docs/plugins/manifest.schema.json docs/plugins/registry-index.schema.json ./docs/plugins/
 RUN uv sync --frozen --no-dev --no-editable \
     && chmod -R go-w /app/.venv
 
@@ -28,8 +30,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ENV PATH="/app/.venv/bin:$PATH"
 WORKDIR /app
 
+# The offline plugin authoring CLI creates and verifies local Git release tags.
+# Debian security updates published after the pinned base image are applied at build time.
+# apt, dpkg and ldconfig write timestamped logs and caches; they are removed so that two builds
+# of the same commit yield the same file tree.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+
 COPY --from=builder /app/.venv /app/.venv
 COPY app ./app
+# The runtime source package precedes the wheel on sys.path. Include its API-1 schemas here too.
+COPY docs/plugins/manifest.schema.json docs/plugins/registry-index.schema.json ./app/core/
 COPY --from=frontend /app/static ./app/static
 COPY migrations ./migrations
 COPY alembic.ini ./
@@ -39,7 +52,11 @@ COPY scripts ./scripts
 # volume, so the account's name is free to change without touching an existing install.
 RUN chmod -R go-w /app/app /app/migrations /app/alembic.ini /app/scripts \
     && chmod +x /app/scripts/*.sh \
-    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin healthos
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin healthos \
+    && useradd --no-create-home --uid 10002 --shell /usr/sbin/nologin healthos-migrations \
+    && install -d -o 10002 -g 10001 -m 0750 /var/lib/healthos/plugins/code /run/healthos-plugins \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/healthos/plugins/state /var/lib/healthos/plugins/secrets \
+    && install -d -o 10002 -g 10002 -m 0700 /var/lib/healthos/plugin-helper
 
 USER healthos
 

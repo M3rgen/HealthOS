@@ -33,6 +33,5 @@
 @import "./styles/coverage.css" layer(components);
 @import "./styles/webhook-status.css" layer(components);
 @import "./styles/devices.css" layer(components);
-@import "./styles/apple-import.css" layer(components);
 @import "./styles/login-warning.css" layer(components);
 @import "./styles/accessibility.css" layer(overrides);

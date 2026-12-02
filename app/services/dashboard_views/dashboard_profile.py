@@ -1,4 +1,4 @@
-"""Latest Google, manual and sample-data body measurements for the dashboard profile."""
+"""Latest body measurements for the dashboard profile."""
 
 from datetime import datetime
 from typing import NamedTuple
@@ -7,18 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.normalization import first_number
-from app.core.providers import DEMO
+from app.core.providers import APPLE, DEMO, HEALTH_KIT
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.health import Weight
 from app.models.state import RawHealthData
 from app.parsers.common import number, payload_for
 from app.schemas.dashboard import ProfileMeasurement
-from app.services.identities.source_precedence import label
-from app.services.readers import DashboardSources
-from app.services.readers.current_weight import latest_weight
-from app.services.readers.dashboard_manual import latest_measurement_value
-from app.services.shared.finite_math import finite_number, finite_scale
+from app.services.identities import label
+from app.services.readers import DashboardSources, latest_measurement_value, latest_weight
+from app.services.shared import finite_number, finite_scale
 
 
 class _GoogleScalar(NamedTuple):
@@ -143,39 +141,47 @@ async def _manual_measurements(session: AsyncSession, stop: datetime) -> list[Pr
     return measurements
 
 
-async def _sample_weight(session: AsyncSession, stop: datetime) -> list[ProfileMeasurement]:
-    """The synthetic sample data's latest weight (``healthos demo``); it has no raw row, so
-    the Google reader above never sees it."""
-    item = await session.scalar(
+async def _projected_weight(
+    session: AsyncSession, stop: datetime, provider: str, source: str
+) -> ProfileMeasurement | None:
+    """Read weight from a provider with its own archive or sample-data rows."""
+    query = (
         select(Weight)
-        .where(Weight.provider == DEMO, Weight.timestamp < stop, Weight.is_quarantined.is_(False))
+        .where(
+            Weight.provider == provider, Weight.timestamp < stop, Weight.is_quarantined.is_(False)
+        )
         .order_by(Weight.timestamp.desc())
-        .limit(1)
     )
+    if provider == APPLE:
+        query = query.order_by(Weight.google_data_point_id.desc())
+    item = await session.scalar(query.limit(1))
     if item is None:
-        return []
+        return None
     value = finite_number(item.kilograms)
     if value is None:
-        return []
-    return [
-        {
-            "metric": "weight",
-            "value": value,
-            "measured_at": as_utc(item.timestamp),
-            "source": label(DEMO) or DEMO,
-        }
-    ]
+        return None
+    return {
+        "metric": "weight",
+        "value": value,
+        "measured_at": as_utc(item.timestamp),
+        "source": label(source) or source,
+    }
 
 
 async def dashboard_profile(
-    session: AsyncSession, stop: datetime, sources: DashboardSources
+    session: AsyncSession, stop: datetime, sources: DashboardSources, *, apple_enabled: bool = False
 ) -> dict[str, ProfileMeasurement]:
     measurements = await _google_measurements(session, stop, sources)
-    measurements.extend(await _sample_weight(session, stop))
+    if (sample := await _projected_weight(session, stop, DEMO, DEMO)) is not None:
+        measurements.append(sample)
     measurements.extend(await _manual_measurements(session, stop))
     profile = {}
     for item in measurements:
         current = profile.get(item["metric"])
         if current is None or item["measured_at"] >= current["measured_at"]:
             profile[item["metric"]] = item
+    if apple_enabled and (apple := await _projected_weight(session, stop, APPLE, HEALTH_KIT)):
+        weight = profile.get("weight")
+        if weight is None or apple["measured_at"] > weight["measured_at"]:
+            profile["weight"] = apple
     return profile

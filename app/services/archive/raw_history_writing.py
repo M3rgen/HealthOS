@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import as_utc
 from app.db.dialect import database, database_operation, dialect_insert
+from app.models.raw_seen import fold_sightings
+from app.models.raw_seen import last_seen as record_last_seen
 from app.models.raw_versions import RENUMBER_SETTING, RawHealthDataVersion
 from app.models.state import RawHealthData
 from app.parsers.common import payload_hash
@@ -36,7 +38,7 @@ async def jsonb_rejects(session: AsyncSession, candidates: list[Candidate]) -> s
 
     async def round_trip(texts: list[str]) -> list[str]:
         rows = await session.execute(_ROUND_TRIP_SQL, {"texts": texts})
-        return [stored for _, stored in sorted(rows.tuples().all())]
+        return [stored for _, stored in sorted(rows.all())]
 
     def changed(candidate: Candidate, stored: str) -> bool:
         return payload_hash(json.loads(stored)) != candidate.payload_hash
@@ -77,7 +79,7 @@ async def lock_current(
                 RawHealthData.google_data_point_id,
                 RawHealthData.id,
                 RawHealthData.payload_hash,
-                RawHealthData.last_seen_at,
+                record_last_seen(RawHealthData),
                 RawHealthData.payload_source,
             )
             .where(
@@ -87,7 +89,7 @@ async def lock_current(
             .order_by(RawHealthData.google_data_point_id)
             .with_for_update()
         )
-        for google_id, raw_id, digest, last_seen, origin in rows.tuples():
+        for google_id, raw_id, digest, last_seen, origin in rows:
             current[(data_type, google_id)] = Current(raw_id, digest, as_utc(last_seen), origin)
     return current
 
@@ -132,6 +134,9 @@ async def restore_record(session: AsyncSession, latest: Candidate) -> Current | 
 
 async def promote(session: AsyncSession, raw_id: Any, newest: Candidate) -> None:
     """Make a newer dump sighting the current payload of an import-restored record."""
+    # The version trigger keeps the replaced payload with the row's own last_seen_at: bring
+    # it up to a later live sighting first (app/models/raw_seen.py).
+    await session.execute(fold_sightings(RawHealthData.id == raw_id))
     await session.execute(
         update(RawHealthData)
         .where(RawHealthData.id == raw_id)
@@ -162,7 +167,7 @@ async def load_history(session: AsyncSession, raw_ids: list[Any]) -> dict[Any, l
                 RawHealthDataVersion.last_seen_at,
             ).where(RawHealthDataVersion.raw_id.in_(raw_ids[offset : offset + 5_000]))
         )
-        for raw_id, row_id, version, digest, last_seen in rows.tuples():
+        for raw_id, row_id, version, digest, last_seen in rows:
             history[raw_id].append(Old(version, row_id, digest, as_utc(last_seen)))
     for items in history.values():
         items.sort(key=lambda item: item.version)
@@ -230,7 +235,7 @@ async def write_timelines(
             table.c.raw_json, table.c.payload_hash, table.c.data_type, table.c.google_data_point_id
         ).where(table.c.raw_id.in_(list(plans)), table.c.source == IMPORT_SOURCE)
     )
-    for raw_json, digest, data_type, google_id in rows.tuples():
+    for raw_json, digest, data_type, google_id in rows:
         if payload_hash(raw_json) != digest:
             raise RuntimeError(
                 f"imported payload would not read back unchanged: {data_type}/{google_id}"

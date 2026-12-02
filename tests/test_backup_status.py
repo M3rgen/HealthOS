@@ -1,6 +1,7 @@
 """Backup evidence is durable, bounded, explicit, and safe to return over HTTP."""
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -8,8 +9,8 @@ import httpx
 import pytest
 from support.auth import BASE, TOKEN, build
 
-from app.services.operations.backup_status import read_backup_status
 from scripts import write_backup_status as writer
+from scripts.write_backup_status import read_backup_status
 
 FIRST = "2026-10-24T01:02:03Z"
 SECOND = "2026-10-25T01:02:03Z"
@@ -149,6 +150,17 @@ def test_writer_atomic_replacement_keeps_old_inode_and_publishes_only_metadata(t
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
     assert stat.S_IMODE(directory.stat().st_mode) == 0o755
     assert {p.name for p in directory.iterdir()} == {"status.json", ".writer.lock"}
+
+
+def test_writer_refuses_a_lock_owned_by_another_user(tmp_path, monkeypatch):
+    lock = tmp_path / ".writer.lock"
+    lock.write_bytes(b"keep lock bytes")
+    other_uid = os.geteuid() + 1
+    monkeypatch.setattr(writer.os, "geteuid", lambda: other_uid)
+    with pytest.raises(writer.WriterLockError):
+        writer.record(tmp_path, tmp_path / "absent.json", "success", FIRST)
+    assert lock.read_bytes() == b"keep lock bytes"
+    assert not (tmp_path / "status.json").exists()
 
 
 @pytest.mark.parametrize("failure", ["replace", "fsync"])

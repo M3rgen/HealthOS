@@ -53,7 +53,7 @@ async def _links_of(session: AsyncSession, ids: Sequence[uuid.UUID]) -> list[_Li
                     link.created_at,
                 ).where(among(session, column, chunk))
             )
-            for old, new, old_source, new_source, created in rows.tuples():
+            for old, new, old_source, new_source, created in rows:
                 found[(old, new)] = _Link(old, new, old_source, new_source, created)
     return list(found.values())
 

@@ -33,10 +33,18 @@ CLI and hand-written SQL alike (`healthos verify` checks that the guards are in 
 | Every distinct payload of a Garmin record (per kind and calendar day or activity) | `garmin_raw_records` | append-only (trigger); a changed payload is a new row, the earlier row stays; readers take the newest |
 | Original Garmin activity FIT versions and completed download/404/410/invalid evidence (a refused body keeps only a reason code, digest and size) | `garmin_activity_files`, `garmin_activity_file_results` | append-only (trigger); identical content reuses a version, changed content appends; included byte for byte in whole-database backup/restore; location traces are private |
 | Garmin rows of the normalized tables (`provider = 'GARMIN'`, key `garmin:<kind>:<key>`) | `steps`, `heart_rate`, `sleep_sessions`, `exercise_sessions`, … | rebuilt from `garmin_raw_records` by comparison (unchanged rows untouched, changed rows updated in place); the raw archive stays the truth |
-| Health Auto Export request bodies ([Apple Health](apple.md#apple-health-github-version)) | `apple_payloads` | append-only (trigger); one row per distinct body (SHA-256), never `Authorization` |
-| Every distinct version of an Apple Health record (export.xml or Health Auto Export) | `apple_raw_records` | append-only (trigger); a changed payload of the same record is a new row; readers take the newest |
-| Apple rows of the normalized tables (`provider = 'APPLE'`, key `apple:<channel>:<kind>:<key>`) | `steps`, `heart_rate`, `sleep_sessions`, … | rebuilt from `apple_raw_records` by comparison; the raw archive stays the truth |
+| Parsed Apple Health record versions and original phone payloads | `apple_raw_records`, `apple_payloads` | append-only (SQLite refuses UPDATE and DELETE, PostgreSQL also refuses TRUNCATE). File import stores parsed record bodies with their hashes and provenance. Phone delivery commits the exact bytes once per SHA-256 before processing. [Apple phone receiver](apple.md#phone-receiver) |
+| Apple import receipts and source inventory | `apple_imports`, `apple_sources` | mutable bookkeeping for import progress and outcome, and for the source's channels, data types and sightings |
+| Apple normalized rows (`provider = 'APPLE'`, key `apple:<channel>:<kind>:<key>[:<part>…]`) | shared health tables | projections can be replayed from `apple_raw_records`. Comparisons leave unchanged rows in place, and updates are scoped to Apple rows |
 | Test-entry flags on manual measurements (`mark` / `unmark`) | `manual_measurement_flag_events` | append-only (trigger); the latest per measurement is current, the measurement is unchanged |
+
+Migration `20261125_0048_apple_core` refuses downgrade if any of the four Apple tables
+contains rows. It also refuses offline downgrade SQL. [Migration notes](../MIGRATIONS.md#apple-archive--20261125_0048_apple_core)
+
+With phone deliveries, `apple_payloads` retains `Automation-Name`, `Automation-Id`,
+`Automation-Aggregation`, `Automation-Period`, `Session-Id`, `Content-Type` and
+`User-Agent` when supplied. Each is truncated to 255 characters and the bearer
+header is excluded. [Privacy](../PRIVACY.md)
 
 ### Verbatim Google responses
 
@@ -147,7 +155,7 @@ above, and why it is allowed:
 
 | Write | Table | Verdict |
 |---|---|---|
-| `store_records` UPSERT (`app/services/archive/storage.py`) | `raw_health_data` | onto the row that holds the record's identity (never re-keyed); payload change → kept as a version by trigger first; `last_seen_at`, `source_deleted_at` → `NULL` (logged as an event), `payload_received_at`/`payload_source`/`response_id` change only with the payload; derived `source_*_time`/`source_timezone` |
+| `store_records` UPSERT (`app/services/archive/storage.py`) | `raw_health_data`, `raw_health_data_seen` | onto the row that holds the record's identity (never re-keyed), and only when it changes; payload change → kept as a version by trigger first (with its last sighting); `last_seen_at`, `source_deleted_at` → `NULL` (logged as an event), `payload_received_at`/`payload_source`/`response_id` change only with the payload; derived `source_*_time`/`source_timezone`. A record returned unchanged is not rewritten: its sighting goes to `raw_health_data_seen` (bookkeeping, never a payload) |
 | `store_records` aliases, evidence and links of its new rows (`app/services/identities/identity.py`, `source_chains.py`) | `raw_health_data_identity`, `raw_source_pairs`, `raw_health_data_supersessions`, `raw_health_data_events` (`identity-merged`) | `INSERT ... ON CONFLICT DO NOTHING` / inserts only |
 | `store_records` sightings (`app/services/identities/source_chains.py`) | `raw_source_sightings` | first/last sighting widened in place (bookkeeping, no received data) |
 | `identity-backfill`, the nightly `identity-reconcile` job and `identity-decide` (`app/services/identities/identity_backfill.py`, `identity_decisions.py`) | `raw_health_data_identity`, `raw_health_data_supersessions`, `raw_source_chains`, `raw_source_chain_events`, `raw_source_pairs`, `raw_source_decisions`, `raw_source_devices`, `raw_health_data_events`, `raw_source_sightings`, `identity_reconcile_state` | inserts only (sightings widened, marked complete); `raw_health_data` and its versions are only read |
@@ -169,29 +177,31 @@ Outside the database: `scripts/restore.sh` drops and recreates only its scratch 
 
 ### Derived tables
 
-Normalized tables (`heart_rate`, `steps`, `sleep_sessions`, `scalar_metrics`, …) and the
-`analytics_*` views are **derived** from the current raw payloads and can be rebuilt from
-`raw_health_data` at any time, so their UPSERTs overwrite in place and that is acceptable: no
-received data lives only there.
+Normalized tables (`heart_rate`, `steps`, `sleep_sessions`, `scalar_metrics`, …) hold
+**derived** projections. Each provider's raw archive retains the original data for rebuilding
+its projections, so their UPSERTs overwrite in place and that is acceptable: no received data
+lives only there. The `analytics_*` views select projections backed by `raw_health_data`.
+[Analytics compatibility](analytics.md#analytics-compatibility)
 `garmin_tracks` (FIT track packages, [Garmin FIT tracks](garmin-tracks.md)) and
 `garmin_track_sessions` (which upload produced which FIT workout) are derived in the same sense
 from `garmin_activity_files` and manual FIT rows: they carry no guard and a downgrade may drop
 them. The packages hold location traces, so they are as private as the originals.
 
-A normalized row carries the key of its raw row, so a duplicate raw row has a duplicate normalized
-row. Those rows are not deleted, flagged or rewritten: whether a row counts is decided in one
-place, `raw_health_data_supersessions`, and every reader applies it through one definition
+A normalized Google row carries the key of its raw row, so a duplicate raw row has a duplicate
+normalized row. Linking those rows preserves them. Readers apply Google supersession links
+in `raw_health_data_supersessions` through shared eligibility rules
 (`app/models/eligibility.py`: `raw_counted`, `normalized_counted` and its SQL text for the views). A
 record counts when its raw row is live (not marked deleted at the source), neither its raw row nor
 its normalized row is quarantined, and it is not superseded, through a link in force, by a row that
-is neither marked deleted nor quarantined. A normalized row without a raw row never counts, and a
-quarantine on either side hides the record from every reader. The dashboard (UI, CSV and history),
-the workout list, Umay's archive tool (`daily`, `inventory`, `records`) and, on PostgreSQL, the
-`analytics_*` views (since `20261024_0013`) all count the same records; the dashboard's
-`valid_sources_only` flag, kept for older callers, is the default and changes nothing. A
-rebuild of the normalized tables from `raw_health_data` therefore gives the same counts, and
-nothing has to be kept in sync. A renamed record written after `20261021_0012` updates its existing normalized row (same
-key), so no new duplicate appears.
+is neither marked deleted nor quarantined. A normalized Google row without a raw row never
+counts, and a quarantine on either side hides the record from every reader of Google data. The
+dashboard, workout list, Umay's archive tool and, on PostgreSQL, the `analytics_*` views (since
+`20261024_0013`) share the underlying Google eligibility rules; the dashboard's
+`valid_sources_only` flag, kept for older callers, is the default and changes nothing. A rebuild
+of the Google normalized tables from `raw_health_data` therefore gives the same counts. The
+dashboard and Umay's top-level daily values also have readers for direct Garmin and Apple
+data. A renamed Google record written after `20261021_0012` updates
+its existing normalized row using the same key, so no new duplicate appears.
 
 ## Database backup and restore
 
@@ -255,14 +265,18 @@ An `.age` file needs `BACKUP_AGE_IDENTITY` or a key file holding the identity; a
 the public key (the recommended setup) must be given the identity for the drill. When `backups/` is
 root-only the script reruns itself with `sudo`.
 
+Use the restore scripts only with backups you made. The archive's SQL runs in the live PostgreSQL
+service as the database owner, a superuser in the bundled setup. Do not restore archives of
+unknown origin.
+
 [`scripts/restore.sh`](../../scripts/restore.sh) decrypts the file (age: `BACKUP_AGE_IDENTITY` or the
 key file; gpg: the key file), drops and recreates a scratch database (default `health_restore`,
 never `health`), restores into it with `pg_restore --exit-on-error --no-privileges`, and prints per-table row
 counts next to the live database's counts plus the restored Alembic revision. Restore uses
 `--single-transaction --exit-on-error`: any SQL error rolls back the entire restore.
 Before reporting success it compares the restored and live Alembic revisions. A mismatch, missing
-revision or failed revision query exits nonzero; the scratch copy remains for inspection and the
-live database is untouched. Do not use a mismatched dump for live restore: first validate it with
+revision or failed revision query exits nonzero and keeps the scratch copy for inspection.
+The scripts read the live database for comparison. Validate a mismatched dump with
 matching application code and migrations in an isolated environment. Drop the scratch database
 afterwards.
 

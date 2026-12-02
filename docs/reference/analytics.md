@@ -6,10 +6,19 @@ Part of the [technical reference](../REFERENCE.md).
 
 Connect read-only analytics tools to the `analytics_*` views, such as
 `analytics_heart_rate`, `analytics_sleep_sessions`, `analytics_energy_expenditure`, and
-`analytics_scalar_metrics`. These views expose the normalized tables with what every reader
-counts ([Derived tables](data-safety.md#derived-tables)): since `20261024_0013` (PostgreSQL) a row needs a live,
-unquarantined raw row with its key, is not quarantined itself and is not a
-[superseded duplicate](identity-and-versions.md#record-identity). Before, `20261021_0012` left out only quarantined rows
+`analytics_scalar_metrics`. These views expose projections backed by the Google archive.
+Since `20261024_0013` (PostgreSQL), a projection needs a live, unquarantined
+`raw_health_data` row with its key, must be unquarantined itself and must pass Google
+supersession checks. [Derived tables](data-safety.md#derived-tables) ·
+[Record identity](identity-and-versions.md#record-identity)
+
+The current scope includes Apple and Garmin readings relayed by Google through that archive.
+Direct [Apple Health](apple.md#apple-health) and [Garmin](garmin.md#garmin-connect-personal-api)
+records have separate archives. The dashboard can count their projections, so its value for a
+day can differ from a query of these views. The views deliberately retain their Google archive
+scope for now.
+
+Before, `20261021_0012` left out only quarantined rows
 and rows whose raw record was marked deleted or superseded, so a normalized row without a raw row,
 or one whose raw row alone was quarantined, still counted in the views (and on the dashboard,
 though not in its history). The underlying normalized tables keep every row for auditing, and the

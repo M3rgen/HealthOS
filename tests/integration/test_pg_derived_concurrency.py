@@ -58,7 +58,7 @@ async def _register(sessions, days: int = DAYS) -> None:
 async def _revisions(sessions) -> dict[date, int]:
     async with sessions() as session:
         rows = await session.execute(select(DerivedDay.day, DerivedDay.revision))
-        return dict(rows.tuples().all())
+        return dict(rows.all())
 
 
 async def test_writers_touching_days_in_opposite_order_do_not_deadlock(pg_sessions):

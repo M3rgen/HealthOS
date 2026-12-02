@@ -92,7 +92,7 @@
   height: 280px;
   width: 140px;
 }
-/* Loading state: the static silhouette until body.glb has rendered, then it fades out under
+/* Loading state: the static silhouette until the body model has rendered, then it fades out under
   the canvas. */
 #body-model .model-loading {
   position: absolute;
@@ -418,5 +418,120 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   }
   #overview .overview-grid[data-tabbed] .profile-values #add-measurement {
     margin-top: 6px;
+  }
+}
+/* The profile's sex under the figure: one quiet line, the choices in a popover (profile-sex.js).
+   The line takes its height from the figure, which shrinks; the popover sits in the top layer
+   and never adds to the panel. */
+.profile-sex {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding-top: 4px;
+}
+#profile-sex {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
+  transition:
+    color var(--dur-fast),
+    background var(--dur-fast);
+}
+#profile-sex:hover,
+#profile-sex[aria-expanded="true"] {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+#profile-sex .profile-sex-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+#profile-sex .profile-sex-label::after {
+  content: ":";
+}
+#profile-sex[data-not-set] #profile-sex-value {
+  color: var(--muted);
+  font-weight: 500;
+}
+#profile-sex .profile-sex-icon svg {
+  width: 14px;
+  height: 14px;
+}
+#profile-sex-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 24px));
+  padding: 14px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+}
+#profile-sex-menu:popover-open {
+  animation: dialog-in var(--dur) var(--ease-out);
+}
+.profile-sex-title {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.profile-sex-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.profile-sex-options button {
+  flex: 1 1 auto;
+  min-height: 2.75rem;
+  padding: 6px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.profile-sex-options button:hover {
+  background: var(--amber-soft);
+}
+/* The current answer is filled, so it never looks like the focus ring around another choice. */
+.profile-sex-options button[aria-pressed="true"] {
+  border-color: var(--amber);
+  color: var(--button-ink);
+  background: var(--amber);
+}
+.profile-sex-hint {
+  margin-top: 10px;
+  max-width: 18rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+/* Phones: a 44 px touch target; the figure's column is narrow, so the answer may take a second
+   line and the chevron goes. */
+@media (max-width: bp(w900)), (max-height: 30em) {
+  #overview .overview-grid[data-tabbed] #profile-sex {
+    min-height: 2.75rem;
+    padding: 3px 10px;
+    border-radius: 14px;
+  }
+  #overview .overview-grid[data-tabbed] #profile-sex .profile-sex-icon {
+    display: none;
   }
 }

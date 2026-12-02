@@ -32,17 +32,59 @@ as root it installs system units, as a normal user it installs user units, and a
 `sudo` is printed for you to run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
 ```
 
 **Windows 10/11** (PowerShell, as your normal user):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 ```
 
-Both commands install a release (here v0.2.5): the installer clones its own tag
+Both commands install a release (here v0.3.0): the installer clones its own tag
 (`HEALTHOS_INSTALLER_VERSION`), never the moving `main` branch, unless you ask for it.
+
+**Verified installation.** Choose a [release](https://github.com/M3rgen/HealthOS/releases)
+that lists SHA-256 digests for both installers and the full commit ID. Save the bootstrap
+file for that tag and compare its digest with the corresponding value in the release notes.
+
+```sh
+curl -fsSL '<release URL for install.sh>' -o install.sh
+sha256sum install.sh             # Linux
+shasum -a 256 install.sh         # macOS
+```
+
+```powershell
+Invoke-WebRequest -UseBasicParsing '<release URL for install.ps1>' -OutFile install.ps1
+Get-FileHash -Algorithm SHA256 .\install.ps1
+```
+
+If the digest matches, run `bash install.sh --expect-commit '<release commit ID>'` or
+`.\install.ps1 -ExpectCommit '<release commit ID>'`. Use all 40 hex digits from the release
+notes. Both scripts also accept `HEALTHOS_EXPECT_COMMIT`. They check the checkout's Git HEAD
+before configuring the installation. For an upgrade, update the checkout yourself and then
+verify the updated HEAD when re-running the installer.
+
+Starting with the first signed release, use `bash install.sh --verify-tag` or
+`.\install.ps1 -VerifyTag` after checking the bootstrap digest. If choosing a tag explicitly,
+pass its name with `--ref` or `-Ref`. The installer checks the tag's SSH signature and that
+it points to HEAD. You can also pass the expected commit ID to check both. Earlier unsigned
+releases use the commit ID check, and signature verification is opt-in.
+
+Both verification options require a clean checkout, including during a dry run in an
+existing checkout. After verifying the commit or tag, the installer refuses modified or
+deleted tracked files, staged changes and files marked `assume-unchanged` or
+`skip-worktree`. It lists affected paths and stops before using the checkout. Untracked
+files such as `.env`, local data and backups are allowed. If the check fails, use a clean
+clone or run without verification options, subject to the usual unverified-source warning.
+
+Compare the release signing key fingerprint
+`SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ` with the release notes outside the
+checkout. To use an independently obtained public key, pass `--signer-key 'ssh-ed25519 BASE64'`
+or `-SignerKey 'ssh-ed25519 BASE64'`, or set `HEALTHOS_SIGNER_KEY`. Use the two fields on one line.
+This replaces the built-in key and enables verification. Use Git 2.34 or newer and an SSH
+signature-capable `ssh-keygen` (OpenSSH 8.8 or later recommended). On Windows, use the OpenSSH
+tools included in Git for Windows or a compatible `ssh-keygen` on PATH.
 
 **The development version** (`main`, not a release):
 
@@ -58,14 +100,14 @@ curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/main/install.sh | b
 then run it from the checkout; it then uses that checkout and clones nothing:
 
 ```sh
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 less install.sh
 ./install.sh            # or: ./install.sh --dry-run   to see every action first
 ```
 
 ```powershell
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1     # or add -DryRun
@@ -77,14 +119,14 @@ A coding agent with shell access (Claude Code, OpenAI Codex CLI or similar) can 
 installation for you by following [AI_INSTALL.md](AI_INSTALL.md). Give it this prompt:
 
 ```text
-Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data.
+Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data.
 ```
 
 Ready to run in a terminal:
 
 ```sh
-claude "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
-codex "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
+claude "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
+codex "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
 ```
 
 Or paste the prompt into Claude Code, Codex or any other agent that can run commands. The agent
@@ -95,9 +137,8 @@ installer non-interactively with your answers.
 
 In order:
 
-1. Checks the host: Git, Docker with Compose v2 and a running Docker engine. If something is
-   missing it says how to install it on your OS and stops (exit code 2); it installs no system
-   packages by itself.
+1. Checks the host and prerequisites. Starting the stack requires Docker with Compose v2 and
+   a running Docker engine. The installer prints installation hints for missing tools.
 2. If it is not running inside a HealthOS checkout, clones `https://github.com/M3rgen/HealthOS.git`
    at `--ref` (default: the installer's own release tag; `main` only with `--ref main`) into the
    checkout directory.
@@ -106,11 +147,11 @@ In order:
    `~/.local/state/healthos/env-backups/` (Windows: `%LOCALAPPDATA%\HealthOS\env-backups\`) first; a re-run may change only the few values listed in
    [What the installer changes](#what-the-installer-changes-and-what-it-never-does).
    Secrets are never replaced.
-5. Optionally creates the backup key and schedules the daily backup, autostart and the Umay bridge
-   with the host's own scheduler (systemd, launchd or Task Scheduler).
-6. Builds and starts the stack (`docker compose up -d --build`) unless you passed `--no-start` or
-   full-mode values are still missing, waits for `/health/live`, then prints the dashboard URL, the access token (once) and the next
-   steps.
+5. Checks the effective Compose port bindings, then builds and starts the stack
+   (`docker compose up -d --build`) unless you passed `--no-start` or required values are missing.
+   Both modes require `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD` before migration.
+6. Configures the selected host jobs (backup, autostart and Umay), then prints the dashboard URL,
+   the access token (once) and the next steps.
 
 Then open **<http://localhost:8000>** on the machine (through an SSH tunnel for a server, see
 [below](#open-the-dashboard-from-another-computer)) and enter the token. The first build downloads
@@ -155,8 +196,14 @@ Every question has a preselected answer; Enter accepts it. The questions are in 
    it offers to create one; see [Backups](#backups).
 7. **Start after reboot.** Default yes.
 8. **Umay bridge as a service.** Default no; see [Umay](../README.md#optional-umay).
+9. **Profile sex.** Skip (the default), male or female. It only picks the body figure shown on
+   the overview and can be changed later in the dashboard (overview, under the figure); skip
+   leaves it not set, and nothing is guessed. An answer is written to `.env` as
+   `HEALTHOS_PROFILE_SEX`, which the app applies once, at its next start, while the profile has
+   never been answered ([configuration](reference/config.md)); skip writes nothing. When `.env`
+   already has an answer the question is not asked and the answer is kept.
 
-Finally it shows the plan (platform, mode, sources, directory, host jobs, `COMPOSE_FILE`) and asks
+Finally it shows the plan (platform, mode, sources, directory, host jobs, profile sex, `COMPOSE_FILE`) and asks
 for confirmation; answering no changes nothing.
 
 ### Trial and full mode
@@ -203,6 +250,9 @@ are still missing. Your data stays in the same database volume.
 | `--sources google,garmin,apple` or `none` | `-Sources …` | Comma-separated data sources (default `none`). Written to `.env` as `HEALTHOS_SOURCES`, together with any source the existing `.env` still has on. |
 | `--dir PATH` | `-Dir PATH` | Checkout directory. Default: the current checkout if run inside one; otherwise Linux `/opt/healthos` (root) or `~/healthos`, macOS `~/healthos`, Windows `%USERPROFILE%\healthos`. |
 | `--ref REF` | `-Ref REF` | Git branch or tag to clone when bootstrapping. Default: the release tag of the installer itself (`v` + `HEALTHOS_INSTALLER_VERSION`, e.g. `v0.2.2`); `main` only with `--ref main`. |
+| `--expect-commit ID` | `-ExpectCommit ID` | Verify the full 40-hex-digit commit ID of Git HEAD. Also available as `HEALTHOS_EXPECT_COMMIT`. |
+| `--verify-tag` | `-VerifyTag` | Verify the SSH signature on the selected release tag and match the tag commit to Git HEAD. |
+| `--signer-key 'TYPE BASE64'` | `-SignerKey 'TYPE BASE64'` | Enable tag verification with this `ssh-ed25519` public key in place of the built-in key. Also available as `HEALTHOS_SIGNER_KEY`. |
 | `--garmin-key-file PATH` | `-GarminKeyFile PATH` | Garmin Personal API key file on the host. An explicit path that does not exist is an error (exit code 2). Without the flag, a missing default key file leaves Garmin off with a note and exit code 0. |
 | `--google-client-id ID` | `-GoogleClientId ID` | Google OAuth client ID. |
 | `--google-client-secret S` | `-GoogleClientSecret S` | Google OAuth client secret. |
@@ -210,14 +260,24 @@ are still missing. Your data stays in the same database volume.
 | `--backups yes\|no` | `-Backups yes\|no` | Schedule the daily encrypted backup (default yes in full mode, no in trial mode). |
 | `--autostart yes\|no` | `-Autostart yes\|no` | Bring HealthOS back after a reboot (default yes). |
 | `--umay yes\|no` | `-Umay yes\|no` | Install the Umay bridge as a service (default no). |
+| `--profile-sex male\|female\|skip` | `-ProfileSex male\|female\|skip` | The profile's sex, which only picks the body figure (default `skip`: not set, nothing written; any case). Written to `.env` as `HEALTHOS_PROFILE_SEX` only while that key is empty; an existing answer is kept, with a note when the flag differs. Any other value is exit code 2. |
 | `--yes`, `--non-interactive` | `-NonInteractive` | Never prompt; take the flags and the defaults. |
-| `--dry-run` | `-DryRun` | Print every action without doing it: no clone, no Docker, no service. The `.env` it would write goes to `--env-out` (default `<dir>/.env.dry-run`); it never overwrites a real file. |
+| `--dry-run` | `-DryRun` | Preview installation without cloning or starting services. With Docker and a checkout, report on Compose ports using the preview `.env` at `--env-out` (default `<dir>/.env.dry-run`). |
 | `--env-out PATH` | `-EnvOut PATH` | Where `--dry-run` writes the `.env` it would write. Only valid together with `--dry-run` (otherwise exit code 2); refuses the checkout's `.env`, any `.env.bak-*` and any existing file that is not an earlier preview. |
-| `--no-start` | `-NoStart` | Configure only; do not build or start the stack. |
+| `--no-start` | `-NoStart` | Configure and report on Compose ports when Docker is available. Generate any new Apple receiver token locally. |
+| `--allow-non-loopback-ports` | `-AllowNonLoopbackPorts` | Turn non-loopback port and unsupported network findings into warnings for this run. An unreadable or unresolved Compose model still stops installation. |
 | `--help` | `-Help` | Usage in English and Turkish. |
 
 Exit codes: `0` success, `1` a step failed, `2` bad arguments or an unsupported environment
 (for example Git or Docker missing, a 32-bit OS).
+
+Before startup, the installer checks the resolved Compose model, including custom overrides
+and active profiles. Published ports must bind to `127.0.0.1` or `::1`. A service may omit
+`network_mode`, use `bridge` or `none`, or use `service:<name>` for a service in the same
+model. Other modes such as `host` and `container:…` stop startup. Project networks with a
+non-bridge driver (such as `macvlan` or `ipvlan`), `external: true`, or the name `host` also
+stop startup. The bundled Caddy `webhook` profile is flagged for its published ports 80/443.
+The check reads the Compose model. It does not inspect the running Docker Engine or host firewall.
 
 Command-line values such as `--google-client-secret` can end up in your shell history; leave them
 out and let the installer ask, or edit `.env` afterwards.
@@ -256,7 +316,9 @@ HealthOS keeps every record and every backup; the installer follows the same rul
   `GARMIN_ENABLED` switch is on and a key file is set), `APPLE_RECEIVER_ENABLED` from `false` to
   `true` when you turn the receiver on, and the Garmin key
   file path when you pass `--garmin-key-file` / `-GarminKeyFile` explicitly. Each change is
-  reported. A flag is switched to `true` only when its value is empty or one of `false`, `0`, `no`,
+  reported. `HEALTHOS_PROFILE_SEX` is only filled while it is empty: an existing answer is never
+  replaced (change the profile in the dashboard), and a value the app would refuse (anything but
+  `male`, `female` or empty) is listed as missing, so the stack is not started with it. A flag is switched to `true` only when its value is empty or one of `false`, `0`, `no`,
   `off` (any case). It never turns a source off (set `…_ENABLED=false` yourself), and every other existing
   value stays as it is. An existing secret is never replaced: a new `POSTGRES_PASSWORD` would lock
   you out of the existing database. `APP_ENV` is not written; the Compose files set it.
@@ -304,14 +366,17 @@ Proxmox: a VM, or an LXC container with nesting enabled for Docker.
 sudo apt install git age python3      # Fedora: sudo dnf install git age python3
 sudo systemctl enable --now docker
 docker compose version
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
 ```
 
 **Root or your own user.**
 
 - **As root** (`sudo bash` instead of `bash` in the one-liner, or `sudo bash install.sh`): checkout
   in `/opt/healthos`, units in `/etc/systemd/system/`, backup key `/etc/healthos/backup.key`.
-  This matches the [deployment guide](DEPLOYMENT.md).
+  This matches the [deployment guide](DEPLOYMENT.md). The installer refuses system backup
+  units unless the backup scripts and their physical path up to `/` are root-owned and
+  unwritable by the group and other users. The service checks again before every run.
+  Use a root-owned checkout or run without `sudo` to install user units.
 - **As your own user** (the user must be able to run `docker`, i.e. be in the `docker` group):
   checkout in `~/healthos`, backup key `~/.config/healthos/backup.key`. Interactively the installer
   offers to stop here so you can re-run it with `sudo` for system units instead. The units are installed as
@@ -450,7 +515,7 @@ Git (`xcode-select --install` or Homebrew); for backups `brew install age` and P
 (`brew install python`; the `python3` of the Xcode command line tools is too old).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
 ```
 
 The installer detects macOS and preselects it. Checkout: `~/healthos`. Backup key:
@@ -476,7 +541,7 @@ or `winget install Git.Git`; `winget install FiloSottile.age` for backups. Windo
 and PowerShell 7 both work.
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 ```
 
 The installer detects Windows and preselects it. It lists every platform, but installs only the
@@ -600,17 +665,24 @@ The key expires after a limited period; to renew it, replace the file's content.
 
 - **`export.zip` upload needs no setup.** On the iPhone: Health › profile picture › *Export All
   Health Data*; move `export.zip` to the computer you open the dashboard on and upload it on the
-  System page (“Apple Sağlık içe aktar”). A newer export later adds only the new records.
-- **Health Auto Export receiver (optional, off by default).** Choose yes for the receiver (or
-  `--apple-receiver yes`). The installer sets `APPLE_RECEIVER_ENABLED=true`, creates the receiver
-  token in `~/.config/healthos/apple-receiver-token` (Windows:
-  `%USERPROFILE%\.config\healthos\apple-receiver-token`; an existing file is kept, never rotated),
-  mounts it read-only through `docker-compose.apple.yml` and prints the
-  `Authorization: Bearer …` header once for the app's REST API automation. Expose only
-  `POST /webhooks/apple-health` through your own HTTPS tunnel and set
-  `APPLE_RECEIVER_ENDPOINT_URI` to that URL (the installer asks for it). See the
-  [README](../README.md#optional-apple-watch--apple-health) and the
-  [Apple reference](REFERENCE.md#apple-health-github-version).
+  System › My devices (Sistem › Cihazlarım). A newer export later adds only the new records.
+- **Health Auto Export receiver (optional, off by default).** Choose yes in the wizard, or pass
+  `--apple-receiver yes` on Unix or `-AppleReceiver yes` on Windows. The installer selects
+  `apple` in `HEALTHOS_SOURCES`, writes `APPLE_RECEIVER_ENABLED=true` and adds
+  `docker-compose.apple.yml` for the read-only token mount. It uses the app image to run
+  `healthos apple-token` when the token file is missing. With `--no-start`, the host generates
+  the token locally using the same format. The default
+  path is `~/.config/healthos/apple-receiver-token` (Windows:
+  `%USERPROFILE%\.config\healthos\apple-receiver-token`). An existing token is kept. On a
+  terminal, the installer shows a newly created bearer value once.
+  Tools that capture terminal output also record the value, including `script`,
+  PowerShell `Start-Transcript`, in-session redirection, terminal logging and an assistant's
+  transcript. If the installation ran with output recording, rotate the token with
+  `healthos apple-token --file <private-file> --rotate` and update the sender.
+- The route needs the exact public HTTPS URL in `APPLE_RECEIVER_ENDPOINT_URI` and the dedicated
+  token file supplied by the overlay. The wizard asks for the URL and can leave it blank for
+  later. Configure the ingress separately to forward only `POST /webhooks/apple-health` on
+  that host. [Apple phone receiver](reference/apple.md#phone-receiver).
 
 ### None for now
 
@@ -647,24 +719,31 @@ Every platform uses the same backup semantics as [`scripts/backup.sh`](../script
   `/etc/healthos/backup.env`). Then a stolen host cannot read its own backups.
 - **Copy the backups off the host too** with whatever you already use; HealthOS ships no off-site
   copy.
-- **Prove a backup** with the restore drill, which never touches the live database:
+- **Verify a backup you made** with the restore drill. It targets a scratch database and reads
+  the live database for comparison. The archive's SQL runs in the live PostgreSQL service as the
+  database owner, a superuser in the bundled setup. Do not restore archives of unknown origin.
+
   `make restore FILE=backups/health-<stamp>.dump.age` (Windows:
   `powershell -ExecutionPolicy Bypass -File .\scripts\restore.ps1 backups\health-<stamp>.dump.age`). See the
   [runbook](RUNBOOK.md#backup-verify-and-restore-drill).
+  Both scripts require the scratch copy and live database to have the same Alembic revisions.
+  On a mismatch they keep the scratch copy and exit with an error before reporting row counts.
 
 ## Updating
 
 Updating is the same on every platform: take a backup, check out the new release tag, run the
 installer again. A checkout made by the installer sits on a release tag (no branch), so
-`git pull` does not apply; use the tag of the release you want (here the next one, v0.2.5):
+`git pull` does not apply; use the tag of the release you want (here the next one, v0.3.0):
 
 ```sh
 cd ~/healthos                 # or /opt/healthos, or %USERPROFILE%\healthos
 make backup                  # or: bash scripts/backup.sh  (Windows: .\scripts\backup.ps1)
 git fetch --tags
-git checkout v0.2.5          # a checkout on the main branch instead: git pull --ff-only
+git checkout v0.3.0          # a checkout on the main branch instead: git pull --ff-only
 ./install.sh                 # Windows: .\install.ps1
 ```
+
+For a root-owned system installation, run the Git and installer commands with `sudo`.
 
 Give the same answers (mode, sources) as before, or pass the same flags, because `COMPOSE_FILE`
 follows the choices of the latest run.

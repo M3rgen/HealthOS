@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.encoders import jsonable_encoder
 
 import app.api.dashboard as api
+from app.core.config import Settings
 from app.db.session import get_session
 from app.google_health.data_types import REGISTRY
 from app.models.manual import ManualWorkout
@@ -34,7 +35,7 @@ def session(key, source, start, end):
 
 
 def reference(sessions, policy):
-    """Independent copy of the old graph/placement contract; no index helpers."""
+    """All-pairs reference for direct holders, including every observable ordering."""
     items = {item.record_id: item for item in sessions if item.record_id is not None}
     parent = {key: key for key in items}
 
@@ -72,11 +73,18 @@ def reference(sessions, policy):
     }
     for members in groups.values():
         ranks = {key: policy.rank(items[key].source, sp.ACTIVITY) for key in members}
-        best = min(ranks.values())
-        primaries = sorted((key for key in members if ranks[key] == best), key=order)
+        primaries = []
+        holders = {}
+        for rank in sorted(set(ranks.values())):
+            peers = [key for key in members if ranks[key] == rank]
+            for key in peers:
+                holder = next((p for p in sorted(primaries, key=order) if overlaps(p, key)), None)
+                if holder is not None:
+                    holders[key] = holder
+            primaries.extend(key for key in peers if key not in holders)
         held = {key: [] for key in primaries}
-        for key in sorted((key for key in members if ranks[key] != best), key=order):
-            holder = next((p for p in primaries if overlaps(p, key)), primaries[0])
+        for key in sorted(holders, key=order):
+            holder = holders[key]
             held[holder].append(items[key])
             placed[key] = sp.SessionPlacement(sp.SECONDARY, holder)
         for key in primaries:
@@ -228,7 +236,7 @@ async def test_monthly_workout_api_preserves_indexed_placements(sessions, monkey
         session("g2", "GARMIN", 0, 20),
         session("f1", "FITBIT", 5, 15),
         session("f2", "FITBIT", 14, 30),
-        session("h1", "HEALTH_KIT", 29, 40),  # Transitive; no overlapping Garmin.
+        session("h1", "HEALTH_KIT", 29, 40),  # Only overlaps a Fitbit session.
         session("g3", "GARMIN", 40, 50),  # Half-open boundary, its own group.
         session("x", "OTHER", 60, 80),
         session("w", "WHOOP", 60, 90),  # Equal rank, both primary.
@@ -261,12 +269,19 @@ async def test_monthly_workout_api_preserves_indexed_placements(sessions, monkey
     captured = []
     original = dashboard_workouts.place_workouts
 
-    def place(rows):
+    def place(rows, selected):
         captured.extend(deepcopy(rows))
-        return original(rows, policy)
+        return original(rows, selected)
 
     monkeypatch.setattr(dashboard_workouts, "place_workouts", place)
     application = FastAPI()
+    # An absent source in the settings preserves the relative ranks of the empty
+    # Policy used by the resolver reference.
+    application.state.settings = Settings(
+        _env_file=None,
+        healthos_sources="google",
+        source_precedence_activity=",".join(policy.activity or ("SYNTHETIC_UNUSED",)),
+    )
     application.include_router(api.router)
 
     async def override_session():

@@ -2,7 +2,9 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
+
+from .reader_coverage import UnavailableReader
 
 
 class Measurement(TypedDict):
@@ -70,6 +72,9 @@ class WorkoutTrackView(TypedDict):
     track: WorkoutTrackBody | None
 
 
+HrvDefinition = Literal["SDNN", "RMSSD"]
+
+
 class DashboardDay(TypedDict):
     date: str
     steps: int | float | None
@@ -77,6 +82,7 @@ class DashboardDay(TypedDict):
     sleep_assumptions: list[str]
     resting_bpm: float | None
     hrv_ms: float | None
+    hrv_definition: HrvDefinition | None
     spo2: float | None
     partial: bool
     sources: dict[str, Any]
@@ -92,6 +98,7 @@ class ProfileMeasurement(TypedDict):
 
 
 class Dashboard(TypedDict):
+    unavailable_readers: NotRequired[list[UnavailableReader]]
     timezone: str
     start_date: date
     end_date: date

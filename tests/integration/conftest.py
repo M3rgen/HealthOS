@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 
 import pytest
 import pytest_asyncio
@@ -44,24 +45,38 @@ def _render(url: URL, driver: str) -> str:
     return url.set(drivername=f"postgresql+{driver}").render_as_string(hide_password=False)
 
 
-@pytest.fixture
-def database_url(monkeypatch) -> Iterator[str]:
-    """Create a throwaway database; yields its asyncpg URL and points the app at it."""
+@contextmanager
+def _temporary_database() -> Iterator[str]:
     server = _server_url()
     name = f"healthos_it_{uuid.uuid4().hex[:12]}"
     admin = create_engine(_render(server, "psycopg"), isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as connection:
             connection.execute(text(f'CREATE DATABASE "{name}"'))
-        url = _render(server.set(database=name), "asyncpg")
-        monkeypatch.setenv("DATABASE_URL", url)
-        get_settings.cache_clear()
-        yield url
+        yield _render(server.set(database=name), "asyncpg")
     finally:
-        get_settings.cache_clear()
         with admin.connect() as connection:
             connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin.dispose()
+
+
+@pytest.fixture
+def database_url(monkeypatch) -> Iterator[str]:
+    """Create a throwaway database; yields its asyncpg URL and points the app at it."""
+    with _temporary_database() as url:
+        monkeypatch.setenv("DATABASE_URL", url)
+        get_settings.cache_clear()
+        try:
+            yield url
+        finally:
+            get_settings.cache_clear()
+
+
+@pytest.fixture
+def other_database_url(database_url) -> Iterator[str]:
+    """A database on the same server, without changing the app's configured database."""
+    with _temporary_database() as url:
+        yield url
 
 
 @pytest.fixture

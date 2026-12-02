@@ -16,7 +16,7 @@ resolved, a DOCTYPE naming an external DTD is refused); the internal DTD subset 
 ``<!ELEMENT>``/``<!ATTLIST>`` declarations that real exports carry is accepted. Only the
 attributes an element actually specifies are kept (no DTD default values are added).
 
-What becomes a record (``app/apple/records.py``):
+What becomes a record (``app.apple.records``):
 
 * ``<Record>``: kind ``quantity`` (``HKQuantityTypeIdentifier…``), ``category``
   (``HKCategoryTypeIdentifier…``) or ``record`` (any other type). The body is every
@@ -46,7 +46,7 @@ from datetime import datetime
 from typing import Any
 from xml.parsers import expat
 
-from app.apple.records import (
+from .records import (
     ACTIVITY_SUMMARY,
     CATEGORY,
     EXPORT,
@@ -64,6 +64,9 @@ ROOT = "HealthData"
 # Elements of one record are held until it ends; a record with more nested elements than
 # this is not an export record (a crafted file could otherwise grow memory without bound).
 MAX_RECORD_ELEMENTS = 1_000_000
+# Real records nest only a few levels. Bound recursive conversion and JSON serialization.
+MAX_RECORD_DEPTH = 64
+MAX_SKIPPED_TAGS = 128
 _RECORDS = ("Record", "Correlation", "Workout", "ActivitySummary")
 
 
@@ -72,7 +75,7 @@ class ExportFormatError(ValueError):
 
 
 class _Node:
-    __slots__ = ("tag", "attrs", "children")
+    __slots__ = ("attrs", "children", "tag")
 
     def __init__(self, tag: str, attrs: dict[str, str]) -> None:
         self.tag = tag
@@ -159,7 +162,7 @@ class ExportParser:
 
     # -- feeding -------------------------------------------------------------------------
 
-    def feed(self, data: bytes) -> list[AppleRecord]:
+    def feed(self, data: bytes | memoryview) -> list[AppleRecord]:
         """Parse the next chunk; returns the records it completed."""
         if self._closed:
             raise ExportFormatError("export.xml parser is already closed")
@@ -176,7 +179,7 @@ class ExportParser:
             raise ExportFormatError("export.xml is empty")
         return self._take()
 
-    def _parse(self, data: bytes, final: bool) -> None:
+    def _parse(self, data: bytes | memoryview, final: bool) -> None:
         try:
             self._parser.Parse(data, final)
         except expat.ExpatError as error:
@@ -206,6 +209,8 @@ class ExportParser:
         if self._ignore_depth is not None:
             return
         if self._stack:
+            if len(self._stack) >= MAX_RECORD_DEPTH:
+                raise ExportFormatError("export.xml record nesting is too deep")
             self._elements += 1
             if self._elements > MAX_RECORD_ELEMENTS:
                 raise ExportFormatError(
@@ -229,6 +234,9 @@ class ExportParser:
             return
         if tag == "ExportDate":
             self.export_date = parse_apple_date(attrs.get("value"))
+        # Unknown tags are client data. Bound their counter map across the whole file.
+        if len(tag) > 128 or (tag not in self.skipped and len(self.skipped) >= MAX_SKIPPED_TAGS):
+            tag = "(other)"
         self.skipped[tag] = self.skipped.get(tag, 0) + 1
         self._ignore_depth = depth
 
@@ -250,11 +258,14 @@ class ExportParser:
             self._correlation_records = []
             return
         if self._stack:
-            if self._stack[0] is self._correlation and len(self._stack) == 1:
-                if node.tag == "Record":
-                    record = self._record(node)
-                    self._correlation_records.append(record.digest)
-                    self._emit(record)
+            if (
+                self._stack[0] is self._correlation
+                and len(self._stack) == 1
+                and node.tag == "Record"
+            ):
+                record = self._record(node)
+                self._correlation_records.append(record.digest)
+                self._emit(record)
             return  # otherwise a nested element; its record is still open
         if node.tag == "Record":
             self._emit(self._record(node))

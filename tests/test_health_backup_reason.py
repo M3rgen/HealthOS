@@ -13,7 +13,8 @@ from fastapi.testclient import TestClient
 from app.api import health
 from app.core.config import Settings
 from app.runtime import build_runtime
-from app.services.operations.backup_status import backup_reasons, read_backup_status
+from app.services.operations.backup_status import backup_reasons
+from scripts.write_backup_status import read_backup_status
 
 ATTEMPT = "2026-10-16T03:30:00Z"
 EARLIER = "2026-10-15T03:30:00Z"

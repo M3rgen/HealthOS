@@ -20,7 +20,8 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
     from app.models import identity, identity_constants, identity_guards, identity_tables
     from app.models import derived_invalidation, manual_flags, raw_versions, retrieval
     from app.models import apple, garmin, oauth_credentials, raw_rejections, webhook_status
-    from app.models import heart_invalidation, garmin_files
+    from app.models import heart_invalidation, garmin_files, plugins, plugin_archive
+    from app.models import plugin_metric_history, step_invalidation, coverage_invalidation
 
     assert not any(name.startswith('support.') for name in sys.modules)
     from support import sqlite_guards
@@ -36,8 +37,7 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
     tables = dict(Base.metadata.tables)
     for name in ('identity_queries', 'identity_tables', 'identity_constants',
                  'identity_guards', 'raw_versions', 'raw_rejections', 'manual_flags',
-                 'retrieval', 'webhook_status', 'garmin', 'oauth_credentials', 'apple',
-                 'identity'):
+                 'retrieval', 'webhook_status', 'garmin', 'oauth_credentials', 'identity'):
         importlib.import_module('app.models.' + name)
     importlib.reload(identity)
     assert tuple(Base.metadata.dispatch.after_create) == listeners
@@ -63,21 +63,26 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
             Base.metadata.create_all(engine, checkfirst=False)
             models = (raw_versions, identity_guards, manual_flags, raw_rejections,
                       retrieval, webhook_status, derived_invalidation, garmin,
-                      oauth_credentials, heart_invalidation, garmin_files, apple)
+                      oauth_credentials, heart_invalidation, garmin_files, plugins, plugin_archive,
+                      apple, plugin_metric_history, step_invalidation,
+                      coverage_invalidation)
             expected = tuple(sql for model in models for sql in (
-                sqlite_guards.ddl(model) if dialect == 'sqlite' else model.POSTGRESQL_DDL))
+                sqlite_guards.ddl(model) if dialect == 'sqlite' else model.GUARDS.postgresql_ddl))
             assert set(expected) <= set(statements)
             functions = [i for i, sql in enumerate(statements)
                          if sql.startswith('CREATE FUNCTION')]
             triggers = [i for i, sql in enumerate(statements)
                         if sql.startswith(('CREATE TRIGGER', 'CREATE CONSTRAINT TRIGGER'))]
             if dialect == 'postgresql':
-                # + Apple's 4 (two append-only tables)
-                assert len(triggers) - len(heart_invalidation.GUARDS.pg) == 111
-                assert len(functions) - len(heart_invalidation.GUARDS.functions) == 27
+                assert len(triggers) == (107 + len(heart_invalidation.GUARDS.pg) + 18 + 4 + 2
+                                         + len(step_invalidation.GUARDS.pg)
+                                         + len(coverage_invalidation.GUARDS.pg))
+                assert len(functions) == (27 + len(heart_invalidation.GUARDS.functions) + 1
+                                          + len(step_invalidation.GUARDS.functions)
+                                          + len(coverage_invalidation.GUARDS.functions))
                 assert max(functions) < min(triggers)
             else:
-                assert len(triggers) == 106  # + Apple's 4
+                assert len(triggers) == 102 + 21 + 4 + 3
             views = [i for i, sql in enumerate(statements) if sql.startswith('CREATE VIEW')]
             assert max(triggers) < min(views)
             counts = Counter(statements)
@@ -115,10 +120,17 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
         "webhook_status",
         "garmin",
         "oauth_credentials",
-        "apple",
         "heart_invalidation",
         "heart_projection",
+        "step_invalidation",
+        "step_projection",
+        "coverage_invalidation",
+        "coverage_projection",
         "garmin_files",
+        "plugins",
+        "plugin_archive",
+        "plugin_metric_history",
+        "apple",
     ],
 )
 def test_cold_imports_register_models_and_guards_once(first):

@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from app.sync import errors
+from app.db import conflicts
 from app.sync.errors import (
     CONFLICT_ATTEMPTS,
     database_conflict,
@@ -25,7 +25,7 @@ def failure(sqlstate):
 
 @pytest.fixture(autouse=True)
 def no_backoff(monkeypatch):
-    monkeypatch.setattr(errors, "CONFLICT_BACKOFF", 0)
+    monkeypatch.setattr(conflicts, "CONFLICT_BACKOFF", 0)
 
 
 @pytest.mark.parametrize(

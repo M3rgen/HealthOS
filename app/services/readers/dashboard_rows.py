@@ -19,6 +19,7 @@ def day_rows(first: date, days: int, today: date) -> tuple[dict[date, DashboardD
             "sleep_assumptions": [],
             "resting_bpm": None,
             "hrv_ms": None,
+            "hrv_definition": None,
             "spo2": None,
             "partial": first + timedelta(days=i) == today,
             "sources": {},

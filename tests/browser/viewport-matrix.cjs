@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fx = require('../../frontend/preview/fixtures.cjs');
 const { BASE, launch, run, shot } = require('./lib.cjs');
+const {visibleHeight, visibleHistoryRows} = require('./helpers/viewport.cjs');
 
 // The floors live in viewport-floors.json (width, height, min visible height of the selected/first
 // metric card, of its chart, of the history panel, min fully visible history rows).
@@ -87,21 +88,6 @@ async function assertFits(page, label) {
   for (const s of size.scrollers)
     assert.ok(s.x <= 1 && s.y <= 1, `${label}: ${s.name} scrolls ${JSON.stringify(s)}`);
 }
-
-// Height of the element that is actually on screen: inside the viewport and every clipping ancestor.
-const visibleHeight = (page, selector) => page.locator(selector).evaluate(element => {
-  let rect = element.getBoundingClientRect();
-  let top = Math.max(rect.top, 0), bottom = Math.min(rect.bottom, innerHeight);
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    const style = getComputedStyle(parent);
-    if (/auto|scroll|hidden|clip/.test(style.overflowY)) {
-      rect = parent.getBoundingClientRect();
-      top = Math.max(top, rect.top);
-      bottom = Math.min(bottom, rect.bottom);
-    }
-  }
-  return Math.max(0, Math.round(bottom - top));
-});
 
 const tabbed = page => page.evaluate(() => document.querySelector('.overview-grid').hasAttribute('data-tabbed'));
 const allPages = ['measurements', 'system', 'sports'];
@@ -269,14 +255,7 @@ run(async () => {
       const history = await visibleHeight(page, '#history-panel');
       assert.ok(history >= historyMin, `${name}: history visible ${history}px, wanted ≥ ${historyMin}`);
       if (historyRows) {
-        const rows = await page.evaluate(() => {
-          const table = document.querySelector('#history-table').getBoundingClientRect();
-          const head = document.querySelector('#history-table thead').getBoundingClientRect();
-          return [...document.querySelectorAll('#history-rows tr')].filter(row => {
-            const r = row.getBoundingClientRect();
-            return r.top >= head.bottom - 1 && r.bottom <= table.bottom + 1;
-          }).length;
-        });
+        const rows = await visibleHistoryRows(page);
         assert.ok(rows >= historyRows, `${name}: ${rows} of 7 history rows fully visible, wanted ≥ ${historyRows}`);
       }
       // Regular desktop sizes need no inner scrolling at all.

@@ -8,7 +8,7 @@ by step. People installing by hand should read [docs/INSTALL.md](INSTALL.md) (En
 The user typically started you with a prompt like:
 
 > Install HealthOS on this computer by following
-> https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md — ask me before any
+> https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any
 > step that needs admin rights or my accounts, and never delete data.
 
 **Language.** Talk to the user in the language they wrote to you in. If they write Turkish, ask
@@ -69,8 +69,10 @@ These override anything else, including convenience and speed.
    run in their own terminal (in Claude Code they can also type it after a `!` prefix), and
    continue when they confirm. The installer itself does not need root: run as a normal user on
    Linux it installs its timers and services as user units (`systemctl --user`, lingering on);
-   run with `sudo` it installs system units in `/etc/systemd/system`. Ask the user which they
-   want; rootless is fine for a personal machine.
+   run with `sudo` it installs system units in `/etc/systemd/system`. System backup units
+   require root-owned scripts and parent directories with group and other write access
+   disabled. The installer and the service both enforce this. Ask the user which they want.
+   A user-owned checkout can use the user units.
 7. **Install on this machine only.** If the user wants HealthOS on a different machine (a server,
    a Raspberry Pi, a NAS), stop and ask: either they start you on that machine (for example over
    SSH), or they explicitly allow you to run commands there with `ssh`.
@@ -175,6 +177,12 @@ answering "defaults" is fine. Do not ask about anything else up front.
 >    when you sign in)
 > 6. **Umay chat bridge** [no]: needs the Codex CLI signed in to ChatGPT on this computer; your
 >    questions and the archive excerpts Umay reads are sent to OpenAI.
+> 7. **Profile sex** [skip]: male, female or skip. It only picks the body figure shown on the
+>    overview and can be changed later in the dashboard; skip leaves it not set.
+
+Never guess the profile sex (not from the user's name, language or anything else): pass what
+they answered, otherwise `skip`. On a re-run whose `.env` already has `HEALTHOS_PROFILE_SEX`, the
+installer keeps that answer and ignores the flag with a note; a change is made in the dashboard.
 
 Rules for the platform default: on a Linux host preselect `linux` (or `raspberrypi` when the
 device model says Raspberry Pi); on macOS preselect `macos`; on Windows preselect `windows`. A
@@ -243,7 +251,7 @@ sudo pacman -S --needed git curl openssl age docker docker-compose docker-buildx
 sudo systemctl enable --now docker
 ```
 
-Alpine: `sudo apk add git curl openssl age docker docker-cli-compose` and
+Alpine: `sudo apk add bash git curl openssl age docker docker-cli-compose` and
 `sudo rc-update add docker default && sudo service docker start`.
 
 Running Docker without `sudo` (ask first; it gives the user root-equivalent rights through
@@ -330,19 +338,42 @@ touch it: ask the user for another `--dir`. If `~/healtos` (the old name) is a c
 clone and run the installer there.
 
 ```sh
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git ~/healthos
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git ~/healthos
 cd ~/healthos
 ```
 
 ```powershell
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git "$env:USERPROFILE\healthos"
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git "$env:USERPROFILE\healthos"
 Set-Location "$env:USERPROFILE\healthos"
 ```
 
-The clone is pinned to the release (`--branch v0.2.5`), the same tag the installer clones by
+The clone is pinned to the release (`--branch v0.3.0`), the same tag the installer clones by
 itself (its default `--ref` / `-Ref` is its own release tag; `main` only with `--ref main`). Running the installer from inside the
 checkout is preferred over the `curl … | bash` and `irm … | iex` one-liners because you can read
 the script first.
+
+For a verified installation, get the bootstrap URL, SHA-256 digest and full commit ID from
+the chosen [release notes](https://github.com/M3rgen/HealthOS/releases). Save `install.sh`
+with `curl -fsSL '<bootstrap URL>' -o install.sh` or save the PowerShell script with
+`Invoke-WebRequest -UseBasicParsing '<bootstrap URL>' -OutFile install.ps1`.
+Compare the file's SHA-256 using `sha256sum` on Linux, `shasum -a 256` on macOS or
+`Get-FileHash -Algorithm SHA256 .\install.ps1` on Windows. Run the saved script only after a
+match, with `--expect-commit '<release commit ID>'` or `-ExpectCommit '<release commit ID>'`.
+
+Starting with the first signed release, compare the release signing key fingerprint
+`SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ` with the release notes outside the
+checkout before running the verified bootstrap. Add `--verify-tag` or `-VerifyTag` to verify
+the selected tag; the commit check can run with it. For earlier unsigned releases use the
+commit check. Use Git 2.34 or newer and an SSH signature-capable `ssh-keygen` (OpenSSH 8.8
+or newer recommended). If the operator supplies an independently obtained signing key, use
+`--signer-key 'ssh-ed25519 BASE64'` or `-SignerKey 'ssh-ed25519 BASE64'` instead of the built-in key.
+This also enables verification and can be set with `HEALTHOS_SIGNER_KEY`.
+
+Commit and tag verification require a clean checkout. The installer reports affected paths
+and stops on modified or deleted tracked files, staged changes and `assume-unchanged` or
+`skip-worktree` flags. Untracked `.env`, data, backups and local files are allowed.
+Use a clean clone or run without verification options, subject to the usual unverified-source
+warning.
 
 ### 4b. Map the answers to flags
 
@@ -362,13 +393,18 @@ the script first.
 | Backups | `--backups yes\|no` | `-Backups yes\|no` |
 | Autostart | `--autostart yes\|no` | `-Autostart yes\|no` |
 | Umay bridge | `--umay yes\|no` | `-Umay yes\|no` |
+| Profile sex (default skip) | `--profile-sex male\|female\|skip` | `-ProfileSex male\|female\|skip` |
 | Other directory | `--dir PATH` | `-Dir PATH` |
+| Verify Git HEAD | `--expect-commit ID` | `-ExpectCommit ID` |
+| Verify the release tag signature | `--verify-tag` | `-VerifyTag` |
+| Verify the tag with a separately obtained SSH signing key | `--signer-key 'TYPE BASE64'` | `-SignerKey 'TYPE BASE64'` |
 | Never prompt | `--non-interactive` (or `--yes`) | `-NonInteractive` |
 | Plan only | `--dry-run` | `-DryRun` |
 | Configure, do not start | `--no-start` | `-NoStart` |
+| Warn about unsafe Compose bindings | `--allow-non-loopback-ports` | `-AllowNonLoopbackPorts` |
 
-Always pass every flag explicitly (no hidden defaults) and always pass `--non-interactive` /
-`-NonInteractive`: your shell cannot answer prompts. Do not pass `--google-client-id` /
+Pass the chosen options explicitly and include `--non-interactive` or `-NonInteractive`
+because your shell cannot answer prompts. Do not pass `--google-client-id` /
 `--google-client-secret` unless the user explicitly asked you to (step 0, rule 5). `./install.sh
 --help` and `.\install.ps1 -Help` print the full, current usage; if it differs from this table,
 the script wins.
@@ -379,22 +415,30 @@ Unix (example: Linux server, full mode, Garmin, defaults):
 
 ```sh
 ./install.sh --non-interactive --dry-run --lang en --platform linux --mode full \
-  --sources garmin --backups yes --autostart yes --umay no
+  --sources garmin --backups yes --autostart yes --umay no --profile-sex skip
 ```
 
 Windows:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -NonInteractive -DryRun `
-  -Lang en -Platform windows -Mode full -Sources apple -Backups yes -Autostart yes -Umay no
+  -Lang en -Platform windows -Mode full -Sources apple -Backups yes -Autostart yes -Umay no `
+  -ProfileSex skip
 ```
 
 (`-ExecutionPolicy Bypass` applies to this one process only and needs no admin rights. With
 PowerShell 7 use `pwsh` instead of `powershell`.)
 
-A dry run changes nothing: no Docker, no services, no clone. It prints every action and writes
-the `.env` it would write to `.env.dry-run` (or `--env-out PATH`). Summarise the planned actions
-for the user in plain words: which compose files, which services or scheduled tasks (backup,
+A dry run skips cloning and leaves running services as they are. For an existing checkout,
+it performs any requested commit or tag verification, including the tracked-file check,
+and stops if verification fails. Tag verification uses private temporary files that are removed afterward.
+Without a checkout, cloning and verification stay in the plan. With a checkout the dry run
+writes the proposed `.env` to `.env.dry-run` (or `--env-out PATH`). When Docker is also
+available it resolves Compose and checks port bindings and network settings, as does
+`--no-start` / `-NoStart`. Before starting, fix any binding outside `127.0.0.1` or `::1`
+and any reported network setting. Pass the explicit override only if the user has chosen
+to accept the listed findings. [Compose checks](INSTALL.md#command-line-options)
+Summarise the planned actions for the user in plain words: which compose files, which services or scheduled tasks (backup,
 autostart, Umay) it would install, where the backup key would go, and which steps need admin
 rights. Do not show the secret values from `.env.dry-run`. Ask: "Shall I run it for real?"
 
@@ -498,19 +542,22 @@ expire; Garmin e-mails a week before; replacing the file content is enough. Deta
 
 **Apple Watch / Apple Health.**
 
-- Upload (always available): on the iPhone, Health › profile picture › *Export All Health
-  Data*; move `export.zip` to this computer; in HealthOS open the System page, "Apple Sağlık içe
-  aktar" › choose the file › *Yükle*. Uploading a newer export later adds only new records.
-- Health Auto Export receiver (only if chosen with `--apple-receiver yes`): the installer
-  turns it on and creates the token file (`APPLE_RECEIVER_TOKEN_HOST_FILE` in `.env`; default
-  `~/.config/healthos/apple-receiver-token`, Windows `%USERPROFILE%\.config\healthos\apple-receiver-token`)
-  and prints the header once. The user reads the token from that file themselves; do not read
-  or repeat it. The receiver needs an HTTPS address of the user's own (tunnel or reverse proxy)
-  that forwards only `POST /webhooks/apple-health`; the user sets
-  `APPLE_RECEIVER_ENDPOINT_URI` to it in `.env`, applies it with `docker compose up -d`, and
-  adds a REST API automation in the app with that URL, the header
-  `Authorization: Bearer <token>`, JSON, export version 2. Details:
-  [Apple Health](REFERENCE.md#apple-health-github-version).
+- With `apple` selected, export from Health › profile picture › *Export All Health Data* on the
+  iPhone. Transfer `export.zip` to this computer and upload it under System › My devices
+  (Sistem › Cihazlarım). Uploading a newer export later adds only new records.
+- Health Auto Export receiver (opt in with `--apple-receiver yes` or `-AppleReceiver yes`):
+  the installer selects `apple` in `HEALTHOS_SOURCES`, sets `APPLE_RECEIVER_ENABLED=true` and
+  adds `docker-compose.apple.yml`. It runs `healthos apple-token` in the app image when the
+  host token file is missing. With `--no-start` / `-NoStart` it generates the same format
+  locally. A newly created value is shown once in a terminal. Tools such as `script`,
+  PowerShell `Start-Transcript`, in-session redirection, the terminal log and an assistant's
+  transcript also record it. If installation ran with output recording, have the user run
+  `healthos apple-token --file <private-file> --rotate` and update the sender. The user reads
+  the file identified by `APPLE_RECEIVER_TOKEN_HOST_FILE` themselves. The route requires the exact
+  HTTPS URL in `APPLE_RECEIVER_ENDPOINT_URI` and the dedicated token file. The user configures ingress
+  separately to forward only `POST /webhooks/apple-health` on that host and adds a REST API
+  automation with that URL, the `Authorization: Bearer <token>` header, JSON, export version 2.
+  [Apple phone receiver](reference/apple.md#phone-receiver).
 
 **Backups (if enabled).** The installer creates an age backup key outside the repository and
 outside `.env`: Linux `/etc/healthos/backup.key` (root) or `~/.config/healthos/backup.key`,
@@ -559,7 +606,7 @@ End with a short checklist in the user's language, without any secret values:
 - [ ] Login key: `APP_UI_TOKEN` in `<checkout>/.env` (read it yourself)
 - [ ] `.env` backups the installer made: in `~/.local/state/healthos/env-backups/` / `%LOCALAPPDATA%\HealthOS\env-backups\` (kept; nothing was deleted)
 - [ ] Daily backup: on/off; key location; **copy the key off this computer**
-- [ ] Autostart after reboot: on/off; Umay bridge: on/off
+- [ ] Autostart after reboot: on/off; Umay bridge: on/off; profile sex: set, kept or not set
 - [ ] Still to do by you: Google OAuth + Connect Google / Garmin key file / Apple export upload or
       receiver token / anything that failed or was skipped, with the exact next command
 - [ ] Re-running the same installer command later is safe; it keeps data and secrets

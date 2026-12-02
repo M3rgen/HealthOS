@@ -12,11 +12,11 @@ from support.ownership import sessions as sessions
 from sync_ownership_records import PausedClient, service, snapshot
 
 from app.core.timeutil import as_utc
+from app.db import ownership
 from app.google_health.client import InvalidPageTokenError, Page
 from app.models.retrieval import RetrievalCheckpoint, RetrievalEvent, RetrievalReceipt
 from app.models.state import JobStatus, SyncState
 from app.services.synchronization.retrieval import token_hash
-from app.sync import ownership
 from app.sync.incremental import STALE_RUNNING_AFTER
 
 

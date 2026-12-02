@@ -14,7 +14,7 @@ The Python packages of the server are not listed here: the Docker image installs
 `uv sync` into `/app/.venv`, and each keeps its licence files and metadata in its own
 `*.dist-info` directory there.
 
-HealthOS itself is MIT licensed (`LICENSE`).
+HealthOS's own code and assets, including the body figures, are MIT licensed (`LICENSE`).
 
 ## Packages
 
@@ -31,14 +31,14 @@ HealthOS itself is MIT licensed (`LICENSE`).
 | @maplibre/mlt | 1.3.0 | (MIT OR Apache-2.0) |
 | @maplibre/vt-pbf | 4.3.3 | MIT |
 | bidi-js | 1.1.0 | MIT |
-| dompurify | 3.4.17 | (MPL-2.0 OR Apache-2.0) |
+| dompurify | 3.4.18 | (MPL-2.0 OR Apache-2.0) |
 | earcut | 3.2.4 | ISC |
 | fflate | 0.8.3 | MIT |
 | gl-matrix | 3.4.4 | MIT |
 | json-stringify-pretty-compact | 4.0.0 | MIT |
 | kdbush | 4.1.0 | ISC |
 | maplibre-gl | 6.18.0 | BSD-3-Clause |
-| marked | 18.0.14 | MIT |
+| marked | 18.2.1 | MIT |
 | minimist | 1.2.8 | MIT |
 | murmurhash-js | 1.0.0 | MIT |
 | pbf | 5.1.2 | BSD-3-Clause |
@@ -815,7 +815,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-## dompurify 3.4.17
+## dompurify 3.4.18
 
 - Licence: (MPL-2.0 OR Apache-2.0)
 - Copyright: (c) Cure53 and other contributors (licence banner of dist/purify.es.mjs)
@@ -1671,7 +1671,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-## marked 18.0.14
+## marked 18.2.1
 
 - Licence: MIT
 - Copyright: Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/); Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/); Copyright © 2004, John Gruber

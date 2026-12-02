@@ -14,8 +14,9 @@ export const MORPHS = ['fat_high', 'fat_low', 'muscle_high', 'muscle_low'];
  * import('./body-types').Mesh, indices: [string, number][]}[], shape: ReturnType<typeof import('./body-shape.js').createShape>}} Figure
  */
 
-// Contact shadows from the lowest vertices, split at the stance midline. The standing foot (most
-// vertices on the floor) gets the full shadow; a raised heel (contrapposto) only a faint one.
+// Contact shadows from the lowest vertices, split at the stance midline. A foot with at least half
+// as many vertices on the floor as the other (both feet flat, as in the A-pose) gets the full
+// shadow; a clearly raised heel (a contrapposto) only a faint one.
 /** @param {import('./body-types').Decal[]} contacts the two foot decals @param {ShapeMesh[]} meshes */
 function placeContacts(contacts, meshes) {
   /** @type {number[]} */
@@ -27,7 +28,7 @@ function placeContacts(contacts, meshes) {
   const mid = (minX + maxX) / 2;
   const planted = [0, 0];
   for (let i = 0; i < low.length; i += 3) if (low[i + 2] < .006) planted[low[i] < mid ? 0 : 1]++;
-  const standing = planted[0] >= planted[1] ? 0 : 1;
+  const most = Math.max(planted[0], planted[1]);
   contacts.forEach((decal, side) => {
     const box = [Infinity, -Infinity, Infinity, -Infinity];
     for (let i = 0; i < low.length; i += 3) {
@@ -38,7 +39,7 @@ function placeContacts(contacts, meshes) {
     if (!Number.isFinite(box[0])) return;
     decal.position.set((box[0] + box[1]) / 2, .002, (box[2] + box[3]) / 2);
     decal.scale.set(box[1] - box[0] + .22, box[3] - box[2] + .22, 1);
-    decal.material.opacity = side === standing ? 1 : .45;
+    decal.material.opacity = planted[side] * 2 >= most ? 1 : .45;
     decal.visible = true;
   });
 }
@@ -127,8 +128,11 @@ function silhouetteMesh(node, indices, normalizer) {
 
 /** Gives one mesh the skin material and records its morph bindings and silhouette. @param {import('./body-types').Mesh} node @param {MeshContext} context */
 function prepareMesh(node, { normalizer, figure, swap, found }) {
+  // The figure casts the floor shadow but receives none: the single key light's shadow on the
+  // body itself (torso onto the arm, one leg onto the other) showed hard-edged dark patches at
+  // several turn angles, and a softer, weaker shadow map still left visible bands.
   node.castShadow = true;
-  node.receiveShadow = true;
+  node.receiveShadow = false;
   node.material = Array.isArray(node.material) ? node.material.map(swap) : swap(node.material);
   const indices = morphIndices(node);
   indices.forEach(([name]) => found.add(name));

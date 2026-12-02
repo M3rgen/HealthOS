@@ -17,12 +17,17 @@ from apple_fixtures import (
     element,
     export_xml,
     full_export,
+    hae_body,
+    hae_heart_rate,
+    hae_steps,
     metadata,
     record,
+    sleep_record,
     workout,
 )
 
-from app.apple.export_xml import ExportFormatError, ExportParser
+from app.apple.export_xml import MAX_RECORD_DEPTH, ExportFormatError, ExportParser
+from app.apple.hae import parse_hae
 from app.apple.records import (
     ACTIVITY_SUMMARY,
     CATEGORY,
@@ -46,6 +51,16 @@ def parse(data: bytes, size: int | None = None):
 
 def by_type(records):
     return {item.type: item for item in records}
+
+
+def test_record_depth_counts_the_top_level_record_and_survives_chunk_boundaries():
+    children = MAX_RECORD_DEPTH - 1
+    opening = b"<HealthData><Workout>" + b"<Detail>" * children
+    closing = b"</Detail>" * children + b"</Workout></HealthData>"
+    _, records = parse(opening + closing, size=5)
+    assert len(records) == 1 and records[0].kind == WORKOUT
+    with pytest.raises(ExportFormatError, match="record nesting is too deep"):
+        parse(opening + b"<Detail/>" + closing, size=5)
 
 
 def test_every_element_kind_becomes_its_record():
@@ -216,33 +231,40 @@ def test_unparseable_dates_are_none_not_errors():
     assert item.start is None and item.end is None  # no offset: not guessed
 
 
-BILLION_LAUGHS = b"""<?xml version="1.0"?>
-<!DOCTYPE HealthData [
-<!ENTITY lol "lol">
-<!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
-<!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
-<!ENTITY lol4 "&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;">
-<!ENTITY lol5 "&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;">
-<!ENTITY lol6 "&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;">
-<!ENTITY lol7 "&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;">
-<!ENTITY lol8 "&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;">
-<!ENTITY lol9 "&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;">
-]>
-<HealthData locale="en_US"><Record type="&lol9;" sourceName="x" startDate="a" endDate="b"/>
-</HealthData>
-"""
+def test_sleep_keeps_daytime_and_overnight_intervals():
+    overnight = sleep_record(start="2042-03-08 23:30:00 +0200", end="2042-03-09 02:00:00 +0200")
+    daytime = sleep_record(start="2042-03-09 08:00:00 -0400", end="2042-03-09 12:00:00 -0400")
+    _, (first, second) = parse(export_xml(overnight, daytime))
+    assert (first.start, first.end) == (
+        datetime(2042, 3, 8, 21, 30, tzinfo=UTC),
+        datetime(2042, 3, 9, 0, tzinfo=UTC),
+    )
+    assert (second.start, second.end) == (
+        datetime(2042, 3, 9, 12, tzinfo=UTC),
+        datetime(2042, 3, 9, 16, tzinfo=UTC),
+    )
+    assert first.key != second.key
+    assert second.body["startDate"] == "2042-03-09 08:00:00 -0400"
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        b'<!DOCTYPE HealthData [<!ENTITY unused "fixture">]><HealthData/>',
+        b'<!DOCTYPE HealthData [<!ENTITY label "fixture"><!ENTITY pair "&label;&label;">]>'
+        b'<HealthData><Record type="&pair;"/></HealthData>',
+    ],
+)
 @pytest.mark.parametrize("size", [None, 16])
-def test_entity_declarations_are_refused_before_any_expansion(size):
+def test_entity_declarations_are_refused_before_any_expansion(size, data):
     with pytest.raises(ExportFormatError, match="declares an entity"):
-        parse(BILLION_LAUGHS, size)
+        parse(data, size)
 
 
 @pytest.mark.parametrize(
     "doctype",
     [
-        b'<!DOCTYPE HealthData [<!ENTITY ext SYSTEM "file:///etc/passwd">]>',
+        b'<!DOCTYPE HealthData [<!ENTITY ext SYSTEM "unused-fixture.txt">]>',
         b'<!DOCTYPE HealthData [<!ENTITY % ext SYSTEM "http://example.invalid/x.dtd"> %ext;]>',
         b'<!DOCTYPE HealthData [<!ENTITY img SYSTEM "x.png" NDATA png>]>',
     ],
@@ -301,3 +323,32 @@ def test_close_is_idempotent_and_feed_after_close_fails():
     assert parser.close() == []
     with pytest.raises(ExportFormatError, match="closed"):
         parser.feed(b"<x/>")
+
+
+def test_external_dtd_is_refused_at_its_declaration():
+    with pytest.raises(ExportFormatError, match="external DTD"):
+        parse(b'<!DOCTYPE HealthData SYSTEM "unused-fixture.dtd"><HealthData/>')
+
+
+@pytest.mark.parametrize("date", ["0001-01-01 00:00:00 +0100", "9999-12-31 23:59:59 -0100"])
+def test_unrepresentable_utc_timestamp_preserves_the_record_and_its_neighbors(date):
+    packet = hae_body(metrics=[hae_steps(date=date), hae_heart_rate()])
+    first, second = parse_hae(packet).records
+    assert first.start is None and first.body["point"]["date"] == date
+    assert first.body_sha256 == body_digest(first.body)
+    assert second.start == datetime(2026, 11, 6, 9, tzinfo=UTC)
+    xml_first, xml_second = parse(export_xml(record(start=date), record()))[1]
+    assert xml_first.start is None and xml_first.body["startDate"] == date
+    assert xml_first.body_sha256 == body_digest(xml_first.body)
+    assert xml_second.start is not None
+
+
+def test_skipped_element_counters_cannot_grow_with_the_export():
+    parser = ExportParser()
+    parser.feed(b"<HealthData>")
+    for index in range(1000):
+        assert parser.feed(f"<Fixture{index}/>".encode()) == []
+    assert parser.feed(b"</HealthData>") == parser.close() == []
+    assert len(parser.skipped) == 129
+    assert parser.skipped["(other)"] == 872
+    assert sum(parser.skipped.values()) == 1000

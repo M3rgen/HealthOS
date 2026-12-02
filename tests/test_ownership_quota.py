@@ -10,7 +10,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from support.waits import until
 
-from app.sync import ownership
+from app.db import ownership
 from app.sync.ownership import RUN_NAMESPACE, run_ownership
 
 LIMIT = "ownership_concurrency"

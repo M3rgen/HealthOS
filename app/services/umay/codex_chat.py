@@ -66,7 +66,7 @@ class CodexRPC:
             }
         )
 
-    async def start(self) -> tuple[str, str]:
+    async def start(self, catalog: dict | None = None) -> tuple[str, str]:
         await self.call("initialize", initialize_params())
         await self.send({"method": "initialized", "params": {}})
         account = await self.call("account/read", {})
@@ -75,10 +75,10 @@ class CodexRPC:
         # Before any thread exists: a bridge started from another (older, hand-written or
         # unverified) configuration never receives the conversation. A bridge without
         # ``config/read`` fails the same way, through the RPC error.
-        problem = bridge_problem(await self.call("config/read", {}))
+        problem = bridge_problem(await self.call("config/read", {}), catalog)
         if problem:
             raise BridgeUnverified(problem)
-        result = await self.call("thread/start", chat_thread_params())
+        result = await self.call("thread/start", chat_thread_params(catalog))
         # Before any user text is sent: an unattested runtime or a thread whose effective
         # sandbox differs from the request never receives the conversation.
         if problem := thread_problem(result):

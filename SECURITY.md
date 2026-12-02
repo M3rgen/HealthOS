@@ -30,6 +30,12 @@ Use [public issues](https://github.com/M3rgen/HealthOS/issues) only for non-secu
   only loopback client peers. It is not a multi-user authorization system. The public tunnel
   forwards only `POST /webhooks/google-health`, with its own authorization and signature
   checks. Exposing the UI to a LAN or the internet is outside the supported deployment.
+- **Installer network check.** The installer checks published host bindings and service
+  network modes in the resolved Compose model. The allowed modes are unset, `bridge`, `none`
+  and `service:<name>` when the target exists in the same model. It also flags non-bridge
+  drivers, external networks and networks named `host`.
+  `--allow-non-loopback-ports` / `-AllowNonLoopbackPorts` changes findings to warnings.
+  The check does not inspect the running Docker Engine or host firewall.
 - **Database role.** Production refuses a superuser login, a direct or indirect member of the
   schema owner or a privileged role (even with `NOINHERIT`), or a login with `CREATEROLE`,
   `CREATEDB`, `REPLICATION` or `BYPASSRLS`. The dated `HEALTHOS_ALLOW_SUPERUSER_UNTIL` exception
@@ -52,6 +58,9 @@ Use [public issues](https://github.com/M3rgen/HealthOS/issues) only for non-secu
 - **Raw archive.** Original source records and versions are preserved; source deletions are
   marked, not propagated as destructive deletions. Backups need independent key custody and
   restore drills. There is no automatic off-site backup.
+- **Restore drill.** Restore only backups you made. The archive's SQL runs in the live PostgreSQL
+  service as the database owner, a superuser in the bundled setup. Do not restore archives of
+  unknown origin. See the [restore drill](docs/RUNBOOK.md#backup-verify-and-restore-drill).
 
 ## Privacy and logs
 

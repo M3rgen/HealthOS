@@ -6,10 +6,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-import typer.rich_utils
+from cli_records import cli_database as cli_database
+from rich.text import Text
 from support.coverage_fixtures import PATH, QUERY
 from support.coverage_fixtures import api as api
-from typer.main import get_command
 from typer.testing import CliRunner
 
 from app.api.sync import coverage_router
@@ -18,6 +18,8 @@ from app.core.fetch_window import FetchWindow
 from app.google_health.client import InvalidPageTokenError, Page
 from app.google_health.data_types import REGISTRY
 from app.google_health.pagination import PageBudget, PaginationOptions, iter_pages
+from app.services.identities import identity_decisions
+from app.services.identities.identity_options import SourceDecision
 from app.services.providers.ingestion import GoogleSource
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +32,12 @@ MODULES = (
     "app/main.py",
     "app/sync/backfill.py",
     "app/sync/webhook_processing.py",
+)
+DECISION_ARGS = (
+    ("link",),
+    ("--data-type", "steps"),
+    ("--from", "abcdef"),
+    ("--to", "123456"),
 )
 
 
@@ -93,28 +101,10 @@ async def test_coverage_query_validation_keeps_http_error_locations(api, name, v
     assert response.json()["detail"][0]["loc"] == ["query", name]
 
 
-@pytest.fixture(autouse=True)
-def plain_cli_help(monkeypatch):
-    # Typer forces terminal colours when GITHUB_ACTIONS is set; these contracts compare plain text.
-    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
-
-
 def test_identity_decide_keeps_cli_options_help_and_defaults():
-    command = get_command(cli.app).commands["identity-decide"]
-    assert [(p.name, p.opts, p.required, p.default) for p in command.params] == [
-        ("decision", ["decision"], True, None),
-        ("data_type", ["--data-type"], True, None),
-        ("first", ["--from"], True, None),
-        ("second", ["--to"], True, None),
-        ("note", ["--note"], False, None),
-        ("dry_run", ["--dry-run"], False, False),
-        ("batch_size", ["--batch-size"], False, 5000),
-    ]
-    batch_size = command.params[-1].type
-    assert (batch_size.min, batch_size.max) == (100, 100_000)
     result = CliRunner().invoke(cli.app, ["identity-decide", "--help"], color=False)
     assert result.exit_code == 0
-    help_text = " ".join(result.stdout.replace("│", " ").split())
+    help_text = " ".join(Text.from_ansi(result.stdout).plain.replace("│", " ").split())
     for text in (
         "Decide what the reconciler left open",
         "--data-type",
@@ -125,31 +115,52 @@ def test_identity_decide_keeps_cli_options_help_and_defaults():
         "--dry-run",
         "Report the effect; write nothing.",
         "--batch-size",
-        "5000",
+        "<int range>",
+        "[default: 5000]",
         "100<=x<=100000",
     ):
         assert text in help_text
 
 
-@pytest.mark.parametrize("batch_size", [99, 100_001])
-def test_identity_decide_rejects_out_of_range_cli_values(batch_size):
+@pytest.mark.parametrize("missing", range(len(DECISION_ARGS)))
+def test_identity_decide_requires_its_argument_and_source_options(missing):
+    remaining = DECISION_ARGS[:missing] + DECISION_ARGS[missing + 1 :]
+    arguments = [value for group in remaining for value in group]
+    result = CliRunner().invoke(cli.app, ["identity-decide", *arguments])
+    assert result.exit_code == 2
+    kind, name = ("argument", "decision") if missing == 0 else ("option", DECISION_ARGS[missing][0])
+    assert f"Missing {kind} '{name}'." in Text.from_ansi(result.stderr).plain
+
+
+@pytest.mark.parametrize("batch_size", [None, 100, 100_000])
+def test_identity_decide_passes_integer_batch_size_to_the_service(
+    cli_database, monkeypatch, batch_size
+):
+    decide = AsyncMock(return_value=identity_decisions.Outcome("link", "steps", {}, {}, False))
+    monkeypatch.setattr(identity_decisions, "decide_sources", decide)
+    arguments = [value for group in DECISION_ARGS for value in group]
+    if batch_size is not None:
+        arguments.extend(("--batch-size", str(batch_size)))
+    result = CliRunner().invoke(cli.app, ["identity-decide", *arguments])
+    assert result.exit_code == 0, result.output
+    decide.assert_awaited_once()
+    assert decide.await_args.args == (cli_database, "steps")
+    assert decide.await_args.kwargs["request"] == SourceDecision("link", "abcdef", "123456", None)
+    options = decide.await_args.kwargs["options"]
+    assert options.dry_run is False
+    assert type(options.batch_size) is int
+    assert options.batch_size == (5000 if batch_size is None else batch_size)
+
+
+@pytest.mark.parametrize("batch_size", [99, 100_001, "abc", "100.5"])
+def test_identity_decide_rejects_invalid_batch_sizes(batch_size):
+    arguments = [value for group in DECISION_ARGS for value in group]
     result = CliRunner().invoke(
         cli.app,
-        [
-            "identity-decide",
-            "link",
-            "--data-type",
-            "steps",
-            "--from",
-            "abcdef",
-            "--to",
-            "123456",
-            "--batch-size",
-            str(batch_size),
-        ],
+        ["identity-decide", *arguments, "--batch-size", str(batch_size)],
     )
     assert result.exit_code == 2
-    assert "--batch-size" in result.output
+    assert "Invalid value for '--batch-size'" in Text.from_ansi(result.stderr).plain
 
 
 @pytest.mark.parametrize("provider", [False, True])

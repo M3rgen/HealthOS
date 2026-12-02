@@ -27,6 +27,7 @@ pytestmark = pytest.mark.integration
 
 HOUR = timedelta(hours=1)
 IDENTITY_REVISION = "20261021_0012"
+WRITER_TEST_APPLICATION = "healthos_index_writer_test"
 BUILD_DELETED_INDEX = (
     "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_raw_health_data_source_deleted "
     "ON raw_health_data (data_type, google_data_point_id) WHERE source_deleted_at IS NOT NULL"
@@ -86,6 +87,61 @@ def _index_valid(engine) -> bool | None:
         )
 
 
+def _run_index_with_writer(engine, alembic_config) -> None:
+    ready, release = threading.Event(), threading.Event()
+    builder_pids = []
+
+    def before_build(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT count(*) FROM pg_stat_activity a "):
+            # The dump scenario exercises the unfiltered guard. Here it sees only
+            # this fixture's sessions, so background activity cannot skip the writer scenario.
+            statement += f" AND a.application_name = '{WRITER_TEST_APPLICATION}'"
+        elif statement == BUILD_DELETED_INDEX:
+            builder_pids.append(connection.scalar(text("SELECT pg_backend_pid()")))
+            ready.set()
+            assert release.wait(60), "Writer did not reach the concurrent build"
+        return statement, parameters
+
+    # Alembic owns its engine. Pause its real DDL after the guard, before opening the writer.
+    event.listen(Engine, "before_cursor_execute", before_build, retval=True)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            upgrade = worker.submit(command.upgrade, alembic_config, IDENTITY_REVISION)
+            upgrade.add_done_callback(lambda _: ready.set())
+            try:
+                assert ready.wait(60), "Migration did not start the concurrent index"
+                if not builder_pids:
+                    upgrade.result()
+                    pytest.fail("Migration finished without starting the concurrent index")
+                with engine.connect() as writer:
+                    writer.execute(text("SET LOCAL lock_timeout = '60s'"))
+                    writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
+                    writer.execute(INSERT_RAW)
+                    release.set()
+                    _wait_until(
+                        lambda: _build_waits_for(engine, builder_pids[0], writer_pid),
+                        "the concurrent build to wait for the writer",
+                    )
+                    # The builder holds its table lock now. It must allow another
+                    # insert, and cannot finish until this writer commits.
+                    assert not upgrade.done()
+                    writer.execute(INSERT_RAW)
+                    writer.commit()
+                upgrade.result(timeout=60)
+                _wait_until(lambda: _index_valid(engine) is True, "the migrated valid index")
+                with engine.connect() as connection:
+                    assert connection.scalar(text("SELECT count(*) FROM raw_health_data")) == 2
+            finally:
+                release.set()
+                if builder_pids and not upgrade.done():
+                    with engine.connect() as connection:
+                        connection.execute(
+                            text("SELECT pg_cancel_backend(:pid)"), {"pid": builder_pids[0]}
+                        )
+    finally:
+        event.remove(Engine, "before_cursor_execute", before_build)
+
+
 def test_the_deleted_index_is_built_concurrently_and_never_blocks_a_writer(
     database_url, alembic_config
 ) -> None:
@@ -100,7 +156,9 @@ def test_the_deleted_index_is_built_concurrently_and_never_blocks_a_writer(
     waiting for that transaction. A second insert must commit while it still waits.
     """
     command.upgrade(alembic_config, "20261020_0011")
-    engine = create_engine(_sync_url(database_url))
+    engine = create_engine(
+        _sync_url(database_url), connect_args={"application_name": WRITER_TEST_APPLICATION}
+    )
     try:
         alembic_config.cmd_opts = Namespace(x=["lock-timeout=1s"])
         with ThreadPoolExecutor(max_workers=1) as worker:
@@ -123,57 +181,19 @@ def test_the_deleted_index_is_built_concurrently_and_never_blocks_a_writer(
                 # Check before closing the dump: the upgrade skipped the build without
                 # waiting for the snapshot to be released, and left no invalid index.
                 assert _index_valid(engine) is None
+        # verify is today's code: it reads today's schema (sightings since 0051). No later
+        # revision builds the index 0012 skipped.
+        alembic_config.cmd_opts = None
+        command.upgrade(alembic_config, "head")
+        assert _index_valid(engine) is None
         notes = asyncio.run(_verify_notes(database_url))
         assert any("ix_raw_health_data_source_deleted is" in note for note in notes)
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
             connection.execute(text(BUILD_DELETED_INDEX))
         _wait_until(lambda: _index_valid(engine) is True, "the manually built valid index")
         command.downgrade(alembic_config, "20261020_0011")
-        ready, release = threading.Event(), threading.Event()
-        builder_pids = []
-
-        def before_build(connection, cursor, statement, parameters, context, executemany):
-            if statement == BUILD_DELETED_INDEX:
-                builder_pids.append(connection.scalar(text("SELECT pg_backend_pid()")))
-                ready.set()
-                assert release.wait(60), "Writer did not reach the concurrent build"
-
-        # Alembic creates its own engine. Observe its real statement, after the safety
-        # check, without replacing any migration SQL or its busy-session decision.
-        event.listen(Engine, "before_cursor_execute", before_build)
-        try:
-            alembic_config.cmd_opts = None
-            with ThreadPoolExecutor(max_workers=1) as worker:
-                upgrade = worker.submit(command.upgrade, alembic_config, IDENTITY_REVISION)
-                try:
-                    assert ready.wait(60), "Migration did not start the concurrent index"
-                    with engine.connect() as writer:
-                        writer.execute(text("SET LOCAL lock_timeout = '60s'"))
-                        writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
-                        writer.execute(INSERT_RAW)
-                        release.set()
-                        _wait_until(
-                            lambda: _build_waits_for(engine, builder_pids[0], writer_pid),
-                            "the concurrent build to wait for the writer",
-                        )
-                        # The builder holds its table lock now. It must allow another
-                        # insert, and cannot finish until this writer commits.
-                        assert not upgrade.done()
-                        writer.execute(INSERT_RAW)
-                        writer.commit()
-                    upgrade.result(timeout=60)
-                    _wait_until(lambda: _index_valid(engine) is True, "the migrated valid index")
-                    with engine.connect() as connection:
-                        assert connection.scalar(text("SELECT count(*) FROM raw_health_data")) == 2
-                finally:
-                    release.set()
-                    if builder_pids and not upgrade.done():
-                        with engine.connect() as connection:
-                            connection.execute(
-                                text("SELECT pg_cancel_backend(:pid)"), {"pid": builder_pids[0]}
-                            )
-        finally:
-            event.remove(Engine, "before_cursor_execute", before_build)
+        alembic_config.cmd_opts = None
+        _run_index_with_writer(engine, alembic_config)
     finally:
         alembic_config.cmd_opts = None
         engine.dispose()

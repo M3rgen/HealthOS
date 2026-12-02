@@ -13,10 +13,15 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import date, timedelta
 from pathlib import Path
 
 if __package__:
+    from . import (
+        compose_apple_receiver_probe,
+        compose_plugin_deployment,
+        compose_plugin_recovery_probe,
+        compose_plugin_worker,
+    )
     from .compose_probes import (
         APP_FILES_SMOKE_SCRIPT,
         APP_ROLE_PROBE_SCRIPT,
@@ -26,6 +31,10 @@ if __package__:
         verify_completed_migration,
     )
 else:
+    import compose_apple_receiver_probe
+    import compose_plugin_deployment
+    import compose_plugin_recovery_probe
+    import compose_plugin_worker
     from compose_probes import (
         APP_FILES_SMOKE_SCRIPT,
         APP_ROLE_PROBE_SCRIPT,
@@ -36,8 +45,7 @@ else:
     )
 
 PROJECT_NAME = f"healthos-smoke-{os.getpid()}-{secrets.token_hex(4)}"
-# Apple extension: its merge revision joins the Apple line to the main line.
-EXPECTED_REVISION = "20261116_a008"
+EXPECTED_REVISION = "20261128_0053_pending_misses"
 HOST_PORT = "18080"
 APP_ROLE = "healthos_app"
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,7 +170,7 @@ def free_port() -> str:
     The Engine (possibly in a VM) can still hold it, so the range is wide on purpose.
     """
     for _ in range(50):
-        port = str(secrets.randbelow(20000) + 20000)
+        port = str(secrets.randbelow(12000) + 20000)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -289,6 +297,23 @@ def verify_runtime(service: str, inspection: dict) -> None:
             )
 
 
+def verify_helper_healthy(*, env: dict[str, str], seconds: float = 90) -> None:
+    """`up --wait` on newer Compose fails for a long-running service without a healthcheck."""
+    deadline = time.monotonic() + seconds
+    while True:
+        helper = compose("ps", "--quiet", "plugin-migrations", env=env, capture=True)
+        container_id = helper.stdout.strip()
+        if not container_id:
+            raise RuntimeError("No running container found for plugin-migrations")
+        state = json.loads(docker("inspect", container_id, env=env, capture=True).stdout)[0]
+        status = (state["State"].get("Health") or {}).get("Status")
+        if status == "healthy":
+            return
+        if status != "starting" or time.monotonic() > deadline:
+            raise RuntimeError(f"plugin-migrations healthcheck did not pass: {status}")
+        time.sleep(2)
+
+
 def check_running_hardening(*, env: dict[str, str]) -> None:
     migration_id = compose(
         "ps", "--all", "--quiet", "migrate", env=env, capture=True
@@ -298,6 +323,7 @@ def check_running_hardening(*, env: dict[str, str]) -> None:
     migration = json.loads(docker("inspect", migration_id, env=env, capture=True).stdout)[0]
     verify_completed_migration(migration)
     verify_runtime("migrate", migration)
+    verify_helper_healthy(env=env)
     for service in ("app", "postgres"):
         container_id = compose("ps", "--quiet", service, env=env, capture=True).stdout.strip()
         if not container_id:
@@ -498,12 +524,11 @@ def run_webhook_edge_drill(*, env: dict[str, str]) -> None:
 
 
 def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
-    """A separate stack: start without the role, write a record, opt in, the record survives."""
+    """Upgrade a quiesced archive that previously used the owner login."""
+    seed_revision = "20261122_0047"
+    revision_sql = "SELECT version_num FROM alembic_version ORDER BY version_num"
     project = f"{PROJECT_NAME}-existing"
-    drill_env = {key: value for key, value in env.items() if not key.startswith("POSTGRES_APP_")}
-    # A real older install: records and a superuser owner (dated opt-in); this stack states both.
-    drill_env["POSTGRES_ALLOW_OWNER_RUNTIME"] = "1"
-    drill_env["HEALTHOS_ALLOW_SUPERUSER_UNTIL"] = (date.today() + timedelta(days=1)).isoformat()
+    drill_env = {**env, "POSTGRES_APP_USER": "", "POSTGRES_APP_PASSWORD": ""}
     drill_env["COMPOSE_PROJECT_NAME"] = project
     drill_env["APP_PORT"] = free_port()
     role_env = {
@@ -512,14 +537,16 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
         "POSTGRES_APP_PASSWORD": secrets.token_hex(32),
     }
 
-    def stack(*arguments: str, target: dict[str, str] = drill_env, capture: bool = True):
+    def stack(
+        *arguments: str, target: dict[str, str] = drill_env, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [DOCKER_COMMAND or "docker", "compose", "--project-name", project, *arguments],
             cwd=ROOT,
             env=target,
-            check=True,
+            check=check,
             text=True,
-            capture_output=capture,
+            capture_output=True,
         )
 
     def psql(sql: str, target: dict[str, str] = drill_env) -> str:
@@ -543,20 +570,32 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
         return output.stdout.strip()
 
     try:
-        # The file written for the main flow stays valid: the opt-in is only in interpolation.
-        stack("up", "--detach", "--wait", "--wait-timeout", "180", "app")
-        user = stack(*app_login_probe()).stdout.strip()
-        if user != "health":
-            raise RuntimeError(f"existing install changed connection user without opt-in: {user}")
+        # Seed the old owner-operated archive with a real core migration and a record.
+        # The managed image must never serve an HTTP request as that owner.
+        stack("build", "app")
+        stack("up", "--detach", "--wait", "postgres")
+        run = ("run", "--rm", "--no-deps", "-T")
+        stack(*run, "migrate", "alembic", "upgrade", seed_revision)
         psql(
             "INSERT INTO manual_measurements (metric, value, measured_at, id) "
             "VALUES ('muscle', 41.5, now(), gen_random_uuid()) ON CONFLICT DO NOTHING"
         )
         before = psql("SELECT count(*) FROM manual_measurements")
+        if psql(revision_sql) != seed_revision:
+            raise RuntimeError("the owner-operated archive did not start at the seed revision")
+        message = "managed deployments require a separate application role and password"
+        for service in ("migrate", "provision-app-role"):
+            refused = stack(*run, service, check=False)
+            if refused.returncode != 2 or message not in (refused.stderr or ""):
+                raise RuntimeError(f"{service} did not refuse missing application credentials")
+            if psql(revision_sql) != seed_revision:
+                raise RuntimeError(f"{service} changed the archive revision before role opt-in")
         if psql("SELECT count(*) FROM pg_roles WHERE rolname = 'healthos_app'") != "0":
             raise RuntimeError("application role must not appear before the operator opts in")
         # Explicit opt-in: the two variables, then the normal `up`; no data is rewritten.
         stack("up", "--detach", "--wait", "--wait-timeout", "180", "app", target=role_env)
+        if psql(revision_sql, role_env) != EXPECTED_REVISION:
+            raise RuntimeError("application role opt-in did not migrate the archive to head")
         compose_user = stack(*app_login_probe(), target=role_env).stdout.strip()
         if compose_user != APP_ROLE:
             raise RuntimeError(f"opt-in did not switch the application login: {compose_user}")
@@ -573,37 +612,18 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
             APP_ROLE_PROBE_SCRIPT,
             target=role_env,
         )
-        # Rollback is removing the two lines: the owner login still works, the role stays.
-        stack("up", "--detach", "--wait", "--wait-timeout", "180", "app")
-        user_back = stack(*app_login_probe()).stdout.strip()
-        if user_back != "health":
-            raise RuntimeError(f"opt-out did not restore the owner login: {user_back}")
     finally:
-        subprocess.run(
-            [
-                DOCKER_COMMAND or "docker",
-                "compose",
-                "--project-name",
-                project,
-                "--profile",
-                "backup",
-                "down",
-                "--volumes",
-                "--remove-orphans",
-            ],
-            cwd=ROOT,
-            env=drill_env,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        stack("--profile", "backup", "down", "--volumes", "--remove-orphans", check=False)
 
 
 def run_deployment_drills(*, env: dict[str, str]) -> None:
-    """Optional paths that only real containers can prove."""
+    """Exercise deployment paths that require the running Compose services."""
+    # The resolved base and Apple overlay are both checked by the isolated receiver drill.
+    compose_apple_receiver_probe.run(env=env, compose=compose, docker=docker)
     run_garmin_drill(env=env)
     run_webhook_edge_drill(env=env)
     run_existing_install_upgrade_drill(env=env)
+    compose_plugin_worker.verify(env, SMOKE_DRILL_DIR, compose=compose, docker=docker)
 
 
 def check_persisted_measurement(*, env: dict[str, str]) -> None:
@@ -726,6 +746,18 @@ def write_smoked_image_manifest(env: dict[str, str]) -> None:
         )
 
 
+def check_port_publication(env) -> None:
+    postgres_ports = published_ports("postgres", env=env)
+    if postgres_ports.get("5432/tcp") is not None:
+        raise RuntimeError(
+            f"PostgreSQL unexpectedly has a host binding: {postgres_ports['5432/tcp']}"
+        )
+    app_bindings = published_ports("app", env=env).get("8000/tcp")
+    expected_binding = [{"HostIp": "127.0.0.1", "HostPort": HOST_PORT}]
+    if app_bindings != expected_binding:
+        raise RuntimeError(f"Unexpected app host binding: {app_bindings!r}")
+
+
 def main() -> int:
     if DOCKER_COMMAND is None:
         print(
@@ -765,6 +797,7 @@ def main() -> int:
             "WATCHDOG_ENABLED": "false",
             "IDENTITY_RECONCILE_ENABLED": "false",
             "CATCH_UP_ENABLED": "false",
+            **compose_plugin_worker.BOOT_ENV,
         }
     )
     cleanup_needed = False
@@ -792,22 +825,18 @@ def main() -> int:
         )
 
         verify_started_app(env)
-        backup_env = verify_backup_restore(env)
+        compose_plugin_deployment.verify(
+            env, project=PROJECT_NAME, compose=compose, docker=docker, verify_runtime=verify_runtime
+        )
+        backup_env = compose_plugin_recovery_probe.verify_plugin_recovery(
+            env, project=PROJECT_NAME, compose=compose, backup_restore=verify_backup_restore
+        )
         verify_live_restore(env, backup_env)
         verify_backup_failure(env, backup_env)
 
         verify_migration_lifecycle(env)
 
-        postgres_ports = published_ports("postgres", env=env)
-        if postgres_ports.get("5432/tcp") is not None:
-            raise RuntimeError(
-                f"PostgreSQL unexpectedly has a host binding: {postgres_ports['5432/tcp']}"
-            )
-        app_bindings = published_ports("app", env=env).get("8000/tcp")
-        expected_binding = [{"HostIp": "127.0.0.1", "HostPort": HOST_PORT}]
-        if app_bindings != expected_binding:
-            raise RuntimeError(f"Unexpected app host binding: {app_bindings!r}")
-
+        check_port_publication(env)
         run_deployment_drills(env=env)
         write_smoked_image_manifest(env)
 
@@ -817,7 +846,8 @@ def main() -> int:
             "manual measurement, CSV, API, CLI, "
             "PostgreSQL restart/recreation persistence, backup/restore, "
             "hardened runtime and limits, bindings, APP_PORT in .env, the non-superuser role, "
-            "Garmin override and key ownership, caddy, and the existing-install upgrade."
+            "Garmin override and key ownership, caddy, the existing-install upgrade, "
+            "and plugin worker deployment."
         )
         return 0
     except (subprocess.CalledProcessError, RuntimeError) as exc:
@@ -886,6 +916,19 @@ def verify_started_app(env):
         env=env,
     )
     compose("exec", "-T", "app", "healthos", "status", env=env)
+    # Check local authoring in the shipped runtime, including its Git executable.
+    compose(
+        "exec",
+        "-T",
+        "app",
+        "sh",
+        "-ec",
+        "project=$(mktemp -d); trap 'rm -rf \"$project\"' EXIT; "
+        'healthos plugin new example.local "$project/plugin"; '
+        'healthos plugin check "$project/plugin"; '
+        'healthos plugin share "$project/plugin" --tag v0.1.0',
+        env=env,
+    )
     compose(
         "exec",
         "-T",
@@ -938,6 +981,8 @@ def frozen_tables(env):
 
 
 def verify_backup_restore(env):
+    if (bash := BASH) is None:
+        raise RuntimeError("Bash is required for backup and restore")
     tables = frozen_tables(env)
     backup_env = {
         **env,
@@ -948,7 +993,7 @@ def verify_backup_restore(env):
     }
     backup_path = Path(
         subprocess.run(
-            [BASH, str(ROOT / "scripts" / "backup.sh")],
+            [bash, str(ROOT / "scripts" / "backup.sh")],
             cwd=ROOT,
             env=backup_env,
             check=True,
@@ -965,7 +1010,7 @@ def verify_backup_restore(env):
     if backup_status.get("result") != "success":
         raise RuntimeError(f"Backup status file does not report success: {backup_status}")
     restore_report = subprocess.run(
-        [BASH, str(ROOT / "scripts" / "restore.sh"), str(backup_path), "health_restore"],
+        [bash, str(ROOT / "scripts" / "restore.sh"), str(backup_path), "health_restore"],
         cwd=ROOT,
         env=backup_env,
         check=True,
@@ -997,6 +1042,7 @@ def verify_backup_restore(env):
 
 def restore_over_live_database(env, backup_env, backup_path):
     """docs/reference/data-safety.md, 'Destructive command': the steps a real restore runs."""
+    compose("stop", "app", "plugin-migrations", env=env, capture=True)
     method = backup_path.suffix
     if method == ".age":
         decrypt = ["age", "--decrypt", "--identity", backup_env["BACKUP_KEY_FILE"]]
@@ -1039,6 +1085,9 @@ def restore_over_live_database(env, backup_env, backup_path):
             check=True,
             capture_output=True,
         )
+    compose_plugin_recovery_probe.restore_plugin_projection(
+        backup_env, PROJECT_NAME, backup_path, "health"
+    )
     compose("run", "--rm", "--no-deps", "-T", "provision-app-role", env=env, capture=True)
 
 
@@ -1090,13 +1139,15 @@ def verify_live_restore(env, backup_env):
 
 
 def verify_backup_failure(env, backup_env):
+    if (bash := BASH) is None:
+        raise RuntimeError("Bash is required for the backup failure drill")
     compose("up", "--detach", "--wait", "app", env=env, capture=True)
     metadata = json.loads((STATUS_DIR / "status.json").read_text("utf-8"))
     expected = {key: metadata[key] for key in ("last_attempt", "last_success_at")}
     expected["status"] = "available"
     check_backup_health(expected, env=env)
     failed = subprocess.run(
-        [BASH, str(ROOT / "scripts" / "backup.sh")],
+        [bash, str(ROOT / "scripts" / "backup.sh")],
         cwd=ROOT,
         env={**backup_env, "BACKUP_MIN_FREE_MB": "invalid"},
         text=True,

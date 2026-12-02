@@ -4,6 +4,7 @@ import pytest
 import yaml
 
 from scripts.verify_configuration import (
+    check_apple_overlay,
     check_caddy_routes,
     check_compose_runtime,
     check_documentation_links,
@@ -18,6 +19,51 @@ def test_repository_configuration_is_consistent():
     assert check_repository() == []
 
 
+def test_apple_receiver_environment_checks_activation_and_redacts_values(tmp_path):
+    from scripts.verify_configuration import check_apple_receiver, parse_env
+
+    path = tmp_path / "deployment.env"
+    path.write_text(
+        "HEALTHOS_SOURCES=none\nAPPLE_RECEIVER_ENABLED=true\n"
+        "APPLE_RECEIVER_ENDPOINT_URI=http://synthetic-canary.example/webhooks/apple-health\n"
+        "APPLE_RECEIVER_MAX_BODY_BYTES=42\nAPPLE_RECEIVER_REQUESTS_PER_MINUTE=1001\n"
+    )
+    assert set(line.split(":")[0] for line in check_environment(path)) >= {
+        "APPLE_RECEIVER_ENABLED",
+        "APPLE_RECEIVER_ENDPOINT_URI",
+        "APPLE_RECEIVER_TOKEN_FILE",
+        "APPLE_RECEIVER_MAX_BODY_BYTES",
+        "APPLE_RECEIVER_REQUESTS_PER_MINUTE",
+    }
+    assert all("synthetic-canary" not in entry for entry in check_environment(path))
+    path.write_text(
+        "APPLE_RECEIVER_ENABLED=true\nCOMPOSE_FILE=docker-compose.yml:docker-compose.apple.yml\n"
+        "APPLE_RECEIVER_ENDPOINT_URI=https://phone.example/webhooks/apple-health\n"
+        "APPLE_RECEIVER_TOKEN_HOST_FILE=/example/receiver\n"
+    )
+    assert check_apple_receiver(parse_env(path), ["apple"]) == []
+
+
+@pytest.mark.parametrize("change", ["create", "write", "ports", "default"])
+def test_overlay_checks_opt_in_and_private_mount(monkeypatch, tmp_path, change):
+    from scripts import verify_configuration
+
+    source = verify_configuration.ROOT / "docker-compose.apple.yml"
+    document = yaml.safe_load(source.read_text())
+    app = document["services"]["app"]
+    if change == "create":
+        app["volumes"][0]["bind"]["create_host_path"] = True
+    elif change == "write":
+        app["volumes"][0]["read_only"] = False
+    elif change == "ports":
+        app["ports"] = ["8000:8000"]
+    else:
+        app["environment"]["APPLE_RECEIVER_ENABLED"] = "true"
+    (tmp_path / source.name).write_text(yaml.safe_dump(document))
+    monkeypatch.setattr(verify_configuration, "ROOT", tmp_path)
+    assert check_apple_overlay()
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -25,39 +71,22 @@ def test_repository_configuration_is_consistent():
         "/webhooks/*",
         "/webhooks/google-health*",
         "/api/status",
+        "/api/apple/import",
+        "/api/apple/status",
         "/webhooks/google-health /api/status",
     ],
 )
 def test_caddy_rejects_paths_exposing_the_interface(path):
-    config = f"""
-hooks.example {{
-    @delivery path {path}
-    handle @delivery {{
-        reverse_proxy app:8000
-    }}
-    handle {{
-        respond 404
-    }}
-}}
-"""
-    assert check_caddy_routes(config)
+    base = (Path(__file__).resolve().parents[1] / "Caddyfile").read_text()
+    assert check_caddy_routes(base.replace("path /webhooks/google-health", "path " + path))
 
 
 def test_caddy_accepts_equivalent_matcher_name_quotes_and_comments():
-    assert (
-        check_caddy_routes("""
-hooks.example {
-    @delivery   path "/webhooks/google-health" # exact path
-    handle @delivery {
-        reverse_proxy app:8000
-    }
-    handle {
-        respond 404
-    }
-}
-""")
-        == []
+    base = (Path(__file__).resolve().parents[1] / "Caddyfile").read_text()
+    changed = base.replace("@google_health_webhook", "@delivery").replace(
+        "path /webhooks/google-health", 'path "/webhooks/google-health" # exact path'
     )
+    assert check_caddy_routes(changed) == []
 
 
 @pytest.mark.parametrize("change", ["unguarded_proxy", "missing_deny", "wrong_guard"])
@@ -239,6 +268,7 @@ def test_equivalent_yaml_representations_pass(compose_models, security, long_mou
         service["read_only"] = "true"
         service["security_opt"] = [security]
         if long_mounts:
+            app_mounts = service["volumes"] if name == "app" else []
             service["tmpfs"] = []
             service["volumes"] = yaml.safe_load("""
 - type: tmpfs
@@ -246,6 +276,7 @@ def test_equivalent_yaml_representations_pass(compose_models, security, long_mou
   tmpfs:
     mode: 01777
 """)
+            service["volumes"].extend(app_mounts)
             if name == "postgres":
                 service["volumes"] += yaml.safe_load("""
 - type: tmpfs
@@ -267,3 +298,13 @@ def test_invalid_tmpfs_shape_reports_missing_mount_instead_of_crashing(compose_m
     base, dev = compose_models
     base["services"]["app"]["tmpfs"] = tmpfs
     assert "app service requires a writable tmpfs at /tmp" in check_compose_runtime(base, dev)
+
+
+@pytest.mark.parametrize("name", ["APPLE_IMPORT_MAX_UPLOAD_BYTES", "APPLE_IMPORT_MAX_UNCOMPRESSED"])
+@pytest.mark.parametrize("value", ["0", "68719476737", "synthetic-invalid-limit"])
+def test_apple_import_env_limits_are_checked_by_name(tmp_path, name, value):
+    path = tmp_path / "limits.env"
+    path.write_text(f"HEALTHOS_SOURCES=apple\n{name}={value}\n")
+    errors = check_environment(path)
+    assert f"{name}: must be a byte count from 1 MiB through 64 GiB" in errors
+    assert not any(f"={value}" in line for line in errors)

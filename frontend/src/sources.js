@@ -1,22 +1,18 @@
 import { t } from './i18n/index.js';
 import { clockTime, shortDate } from './dates.js';
 import { setText } from './dom.js';
-import { escape } from './format.js';
+import { num } from './format.js';
 import { state } from './state.js';
 
 const system = t.systemStatus;
 
-/** @typedef {{active_sources?: string[], reasons?: string[], configuration?: string, garmin?: {last_success_at?: string | null} | null}} SourceHealth */
+/** @typedef {Partial<import('./state.js').Health>} SourceHealth */
 /** @param {string} value */
 const moment = value => `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}`;
 
 // Older health responses lack source selection; preserve their Google-only UI.
 /** @param {SourceHealth | null | undefined} health @param {string} source */
 export const sourceEnabled = (health, source) => (health?.active_sources ?? ['google']).includes(source);
-
-// Selected, but this installation has no importer for it: the server names that in `reasons`.
-/** @param {SourceHealth} health @param {string} source */
-const importerMissing = (health, source) => (health?.reasons ?? []).includes(`${source}_importer_not_installed`);
 
 /** The worse reason wins: a failed pull is named before a late one. */
 const GARMIN_REASONS = /** @type {const} */ ([['failed', 'garmin_pull_failed'], ['stale', 'garmin_pull_stale']]);
@@ -43,6 +39,15 @@ function garminDetail(health) {
   return (health.reasons ?? []).includes('garmin_key_file_permissive') ? `${detail} · ${system.garmin.keyPermissive}` : detail;
 }
 
+/** @param {SourceHealth} health */
+function appleDetail(health) {
+  if (!sourceEnabled(health, 'apple')) return system.notConnected;
+  if (!health.apple) return system.selected;
+  const last = health.apple.last_import_at;
+  const date = last ? system.apple.lastImport(moment(last)) : system.apple.empty;
+  return `${system.selected} · ${date} · ${system.apple.records(num(health.apple.raw_records))}`;
+}
+
 /** @param {SourceHealth} health @returns {[string, string][]} */
 export function sourceDetails(health) {
   return [
@@ -51,7 +56,7 @@ export function sourceDetails(health) {
       !sourceEnabled(health, 'google') ? system.notConnected : health.configuration === 'healthy' ? system.ready : system.missing,
     ],
     [system.details.garmin, sourceEnabled(health, 'garmin') ? garminDetail(health) : system.notConnected],
-    [system.details.apple, !sourceEnabled(health, 'apple') ? system.notConnected : importerMissing(health, 'apple') ? system.notInstalled : system.selected],
+    [system.details.apple, appleDetail(health)],
   ];
 }
 
@@ -69,13 +74,10 @@ export function paintSources(health, root = document) {
   for (const selector of ['.coverage-panel', '.webhook-status-panel'])
     /** @type {HTMLElement} */ (root.querySelector(selector)).hidden = !google;
   if (!google) {
-    // With Garmin selected its pull state is the panel's note (connection-panel.js), and the
-    // Sistem table lists Garmin's kinds (system-page.js).
-    const garmin = sourceEnabled(health, 'garmin');
-    if (!garmin) setText($('webhook-info'), system.googleOffArchive);
+    // With Garmin selected its pull state is the panel's note (connection-panel.js).
+    if (!sourceEnabled(health, 'garmin')) setText($('webhook-info'), system.googleOffArchive);
     setText($('coverage-summary'), system.googleOff);
     setText($('coverage-period'), '');
     setText($('webhook-status-summary'), system.googleOff);
-    if (!garmin && $('sync-rows').textContent !== system.googleOff) $('sync-rows').innerHTML = `<tr><td colspan="4">${escape(system.googleOff)}</td></tr>`;
   }
 }

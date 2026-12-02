@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.parsers.common import payload_hash
-from app.services.shared.query_ranges import CivilDateRange, SeriesFilter
+from app.services.shared import CivilDateRange, SeriesFilter
 
 from .archive_query import ArchiveQuery
 from .derived import BUILD_FAILED, derived_range

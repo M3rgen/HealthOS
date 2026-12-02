@@ -20,7 +20,7 @@ from test_backup_scripts import (  # noqa: F401 - fixtures
     status,
 )
 
-from app.services.operations.backup_files import forward_nonempty
+from scripts.backup_files import forward_nonempty
 
 
 def test_plaintext_counter_forwards_binary_data_in_bounded_chunks():

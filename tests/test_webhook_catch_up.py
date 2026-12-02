@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
+from support.webhooks import sqlite_database_path as sqlite_database_path
 
 from app.core.config import Settings
 from app.google_health.client import Page
@@ -202,9 +203,11 @@ async def test_concurrent_notifications_of_one_type_catch_up_once(sessions, froz
     google.uploaded.append(sleep("evening", *EVENING))
     frozen.now = NOW + timedelta(hours=1)
 
-    results = await asyncio.gather(*(notify(sessions, sync, name) for name in ("a", "b")))
+    async with asyncio.TaskGroup() as deliveries:
+        first = deliveries.create_task(notify(sessions, sync, "a"))
+        second = deliveries.create_task(notify(sessions, sync, "b"))
 
-    assert results == ["completed", "completed"]
+    assert first.result() == second.result() == "completed"
     # One full fetch, two notified ranges and a single catch-up decided under the type lock.
     assert len(google.windows) == 1 + 2 + 1
     assert await stored(sessions) == {"morning", "evening"}

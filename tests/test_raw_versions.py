@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import json
 import re
@@ -21,10 +22,12 @@ from typer.testing import CliRunner
 
 from app.cli import main as cli
 from app.core.config import get_settings
+from app.core.timeutil import as_utc
 from app.db.base import Base
 from app.google_health.data_types import REGISTRY
 from app.models import raw_versions
 from app.models.health import HeartRate
+from app.models.raw_seen import last_seen
 from app.models.raw_versions import RawHealthDataVersion
 from app.models.state import RawHealthData
 from app.parsers.common import payload_hash, source_id
@@ -126,10 +129,12 @@ async def test_reseeing_a_payload_keeps_its_arrival_and_source(sessions):
     await store(sessions, heart_rate(60))
     async with sessions() as session:
         after = await session.scalar(select(RawHealthData))
+        seen = await session.scalar(select(last_seen(RawHealthData)))
     assert before is not None and after is not None
     assert after.payload_source == "backfill"
     assert after.payload_received_at == before.payload_received_at
-    assert after.last_seen_at > before.last_seen_at
+    # The sighting is kept apart (raw_health_data_seen); the raw row is not rewritten.
+    assert as_utc(seen) > as_utc(before.last_seen_at)
 
 
 async def test_history_rows_are_append_only(sessions):
@@ -222,7 +227,17 @@ def test_model_and_migration_ddl_are_the_same() -> None:
     def normalize(statements) -> list[str]:
         return [re.sub(r"\s+", " ", statement).strip() for statement in statements]
 
-    assert normalize(migration.POSTGRESQL_DDL) == normalize(raw_versions.POSTGRESQL_DDL)
+    # 20261128_0051 replaced the view (a current row's last sighting); the rest is 0011's.
+    replaced = importlib.import_module("migrations.versions.20261128_0051_raw_seen")
+    *guards, view = raw_versions.POSTGRESQL_DDL
+    assert view == raw_versions.VIEW_SQL
+    assert normalize(migration.POSTGRESQL_DDL[:-1]) == normalize(guards)
+    assert normalize([migration.POSTGRESQL_DDL[-1]]) == normalize(
+        [f"CREATE VIEW raw_health_data_history AS {replaced.PREVIOUS_VIEW_BODY}"]
+    )
+    assert normalize([view]) == normalize(
+        [f"CREATE VIEW raw_health_data_history AS {replaced.VIEW_BODY}"]
+    )
 
 
 def test_migration_seeds_existing_rows_as_version_one(tmp_path, monkeypatch) -> None:

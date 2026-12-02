@@ -5,7 +5,7 @@ Part of the [technical reference](../REFERENCE.md).
 ## Requirements
 
 - Docker Engine with Docker Compose, or Python 3.12 or 3.13 and PostgreSQL 15+
-- `uv` 0.13.6 for deterministic native dependency installation
+- `uv` 0.13.9 for deterministic native dependency installation
 - A Google Cloud project with Google Health API access, only for the Google source (not needed for Garmin, development or tests)
 - For webhooks: a domain/public HTTPS URL that routes to `/webhooks/google-health`
 
@@ -15,7 +15,7 @@ By setup:
 | --- | --- |
 | **Recommended: Docker** | Git, Docker Engine or Docker Desktop, Docker Compose v2, and a modern browser with WebGL. Docker builds the frontend, so the host needs no Node.js. |
 | **Backups** | Python 3.11+ on the host for `make backup` and the backup timer. |
-| **Native development** | `uv` 0.13.6, PostgreSQL, and Node.js 24 for frontend builds ([Development](../DEVELOPMENT.md)). The shipped Compose stack uses PostgreSQL 17. |
+| **Native development** | `uv` 0.13.9, PostgreSQL, and Node.js 26 for frontend builds ([Development](../DEVELOPMENT.md)). The shipped Compose stack uses PostgreSQL 17. |
 | **Garmin** | A Garmin Connect account and a Personal API key ([Garmin](garmin.md#garmin-connect-personal-api)). |
 | **Google synchronization** | An eligible Google Cloud project, Google Health API access, an OAuth web client, and a linked Google Health account. |
 | **Server deployment** | A Linux server (Debian is documented) with Docker Engine; see [Deployment](../DEPLOYMENT.md). |
@@ -48,8 +48,8 @@ then set:
   the Compose database URL.
 - `POSTGRES_APP_PASSWORD`: the password of the non-superuser role the app connects with
   (`POSTGRES_APP_USER`, `healthos_app` in the template). The schema stays owned by the migration
-  role, so the app cannot disable the append-only triggers. Hexadecimal too; without it
-  `provision-app-role` stops and the app does not start.
+  role, so the app cannot disable the append-only triggers. Use hexadecimal here too.
+  The managed `migrate` service checks both role settings before starting Alembic.
 - `APP_UI_TOKEN`: the access key for the dashboard and API, 32 to 512 printable characters without
   spaces, and not guessable ([what production refuses](config.md#secret-strength)). You type it
   once on the login page; scripts send it as `Authorization: Bearer <token>`.

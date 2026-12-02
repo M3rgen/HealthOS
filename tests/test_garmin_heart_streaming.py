@@ -120,7 +120,6 @@ async def test_raw_stream_closes_on_completion_failure_and_cancellation(
 
         monkeypatch.setattr(session, "stream", tracked)
         monkeypatch.setattr(garmin_heart_values, "_negative_keys", interrupted_parse)
-        # AsyncResult.tuples() iterates the same result, including the driver fetch path.
         from sqlalchemy.ext.asyncio import AsyncResult
 
         next_row = AsyncResult.__anext__

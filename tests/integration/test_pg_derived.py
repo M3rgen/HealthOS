@@ -23,11 +23,21 @@ from derived_records import (
 )
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from support.migration_chain import (
+    APPLE_TABLES,
+    COVERAGE_TABLES,
+    METRIC_HISTORY_TABLES,
+    PENDING_MISS_TABLES,
+    PLUGIN_TABLES,
+    RAW_SEEN_TABLES,
+    STEP_PACKET_TABLES,
+)
 
 from app.db.guards import definitions
 from app.google_health.data_types import REGISTRY
 from app.models import (
     apple,
+    coverage_invalidation,
     derived_invalidation,
     garmin,
     garmin_files,
@@ -35,7 +45,11 @@ from app.models import (
     heart_invalidation,
     oauth_credentials,
     plan,
+    plugin_archive,
+    plugin_metric_history,
+    plugins,
     raw_rejections,
+    step_invalidation,
 )
 from app.models.derived_invalidation import BUILD_LOCK
 from app.models.state import WebhookEvent
@@ -52,6 +66,7 @@ def later_schema_contract():
     newer = {
         "derived_day_pending",
         "display_preferences",
+        "user_profile",
         garmin.STATE,
         garmin.NORMALIZATION_STATE,
         *oauth_credentials.TABLES,
@@ -60,20 +75,29 @@ def later_schema_contract():
         *plan.TABLES,
         *garmin_files.TABLES,
         *garmin_tracks.TABLES,
-        *apple.TABLES,
-        apple.IMPORTS,
-        apple.SOURCES,
+        *PLUGIN_TABLES,
+        *APPLE_TABLES,
+        *METRIC_HISTORY_TABLES,
+        *STEP_PACKET_TABLES,
+        *COVERAGE_TABLES,
+        *RAW_SEEN_TABLES,
+        *PENDING_MISS_TABLES,
     }
     # Later tables' guards on their own new tables exist at head only.
     later = (
         set(definitions(raw_rejections.GUARDS)[0])
         | set(definitions(garmin.GUARDS)[0])
         | set(definitions(oauth_credentials.GUARDS)[0])
-        | set(definitions(apple.GUARDS)[0])
         | {derived_invalidation.DRAIN_TRIGGER}
         | set(definitions(heart_invalidation.GUARDS)[0])
+        | set(definitions(step_invalidation.GUARDS)[0])
+        | set(definitions(coverage_invalidation.GUARDS)[0])
         | set(definitions(plan.GUARDS)[0])
         | set(definitions(garmin_files.GUARDS)[0])
+        | set(definitions(plugins.GUARDS)[0])
+        | set(definitions(plugin_archive.GUARDS)[0])
+        | set(definitions(apple.GUARDS)[0])
+        | set(definitions(plugin_metric_history.GUARDS)[0])
     )
     return newer, later
 
@@ -112,8 +136,7 @@ async def test_0018_preserves_archive_history_manual_rows_and_guard_definitions(
             )
             session.add(WebhookStatusEvent(reason="signature_valid", occurred_at=T0))
         command.downgrade(alembic_config, "20261025_0017")
-        # Tables of later migrations (0022, 0023, 0024, a001, 0026, 0027, 0037) do not exist
-        # at 0017;
+        # Tables of later migrations (0022, 0023, 0024, 0026, 0027, 0037) do not exist at 0017;
         # 0025 adds only columns (provider, source_record_id) to the normalized tables.
         newer, later = later_schema_contract()
         # 0020 narrowed four of them and 0028 replaced every body (verify_guards pins both).

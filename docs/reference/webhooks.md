@@ -151,3 +151,14 @@ Caddy obtains and renews a public TLS certificate without a paid cloud service.
 This alternative is direct self-hosting: health webhook traffic is not routed through a tunnel or hosted proxy.
 If the internet connection uses carrier-grade NAT or blocks inbound TCP 80/443, obtain a public IP
 or explicitly choose another privacy-compatible ingress method before registration.
+
+### Apple Health receiver
+
+The opt-in Apple endpoint uses a dedicated bearer token and separate authorized and
+unauthorized budgets. Both quotas are enforced before body reception and use the same
+per-worker setting. Body reception has a total deadline of 120 seconds. On expiry the
+endpoint returns `408`, releases the delivery slot and discards the partial body.
+The private Apple status endpoint reports `pending_payloads` and shows completed delivery
+counts for accepted, invalid, unsupported and normalization-skipped parts. Recover stored
+pending bodies locally with `healthos apple-replay-pending`. Duplicate responses refer
+to the original delivery result. [Apple Health receiver](apple.md#phone-receiver)

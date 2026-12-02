@@ -3,11 +3,11 @@ HealthOS installer for Windows 10/11 with Docker Desktop (WSL 2 backend).
 Windows PowerShell 5.1 and PowerShell 7. The Windows counterpart of install.sh: same options,
 same questions, same .env rules.
 
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1))) -Ref main
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1))) -Ref main
   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-DryRun] [-Help]
 
-A bootstrap clones the release tag of this installer (v0.2.5 here); -Ref main follows main.
+A bootstrap clones the release tag of this installer (v0.3.0 here); -Ref main follows main.
 
 Safety: .env is never overwritten (a copy goes to %LOCALAPPDATA%\HealthOS\env-backups first,
 readable only by you, and existing secrets are never replaced), no volume, backup or file is
@@ -24,6 +24,9 @@ param(
     [string]$Sources = '',
     [string]$Dir = '',
     [string]$Ref = '',
+    [string]$ExpectCommit = $env:HEALTHOS_EXPECT_COMMIT,
+    [switch]$VerifyTag,
+    [string]$SignerKey = $env:HEALTHOS_SIGNER_KEY,
     [string]$GarminKeyFile = '',
     [string]$GoogleClientId = '',
     [string]$GoogleClientSecret = '',
@@ -31,14 +34,16 @@ param(
     [string]$Backups = '',
     [string]$Autostart = '',
     [string]$Umay = '',
+    [string]$ProfileSex = '',
     [string]$EnvOut = '',
     [switch]$NonInteractive,
     [switch]$DryRun,
     [switch]$NoStart,
+    [switch]$AllowNonLoopbackPorts,
     [switch]$Help
 )
-# A stock Windows PC has the Restricted (or AllSigned) execution policy, which would block the
-# cloned install.ps1, deploy\windows\common.ps1 and the scripts they run. Bypass for this
+# A stock Windows PC has the Restricted (or AllSigned) execution policy, which would block
+# deploy\windows\common.ps1 and the scripts it uses. Bypass for this
 # process only: no administrator rights, nothing is stored. (A policy set by Group Policy still
 # wins; PowerShell 7 on macOS/Linux has no execution policy.)
 try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop } catch { $null = $_ }
@@ -49,9 +54,10 @@ try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAc
 $HealthOSPreviousErrorAction = $ErrorActionPreference
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$HEALTHOS_INSTALLER_VERSION = "0.2.5"
+$HEALTHOS_INSTALLER_VERSION = "0.3.0"
 
 $HealthOSRepoUrl = 'https://github.com/M3rgen/HealthOS.git'
+$ReleaseSignerPublic = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKmKaWy+NMxAu8VHI8EqY6cKZnJ3Sbh+KcA6L1OO6Qrx'
 $HealthOSRawUrl = 'https://raw.githubusercontent.com/M3rgen/HealthOS'
 # Empty for `irm | iex` and a scriptblock (no file; their command has no Path property).
 $HealthOSInstallerFile = ''
@@ -152,7 +158,7 @@ function Show-Usage {
 HealthOS installer for Windows 10/11 (Docker Desktop, WSL 2 backend)
 
 Usage: .\install.ps1 [options]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 
 Options (the same as install.sh):
   -Lang en|tr                  language (asked; English preselected)
@@ -169,6 +175,10 @@ Options (the same as install.sh):
                                an existing %USERPROFILE%\healtos checkout is reused)
   -Ref REF                     git ref to clone when bootstrapping (default: the release tag
                                v<VERSION> of this installer; main only with -Ref main)
+  -ExpectCommit ID             verify HEAD (40 hex digits; also HEALTHOS_EXPECT_COMMIT)
+  -VerifyTag                   verify the release tag's SSH signature
+  -SignerKey 'TYPE BASE64'    use this public key and verify the tag
+                               (ssh-ed25519; HEALTHOS_SIGNER_KEY)
   -GarminKeyFile PATH          Garmin Connect Personal API key file
   -GoogleClientId ID           Google OAuth client ID
   -GoogleClientSecret S        Google OAuth client secret
@@ -176,22 +186,27 @@ Options (the same as install.sh):
   -Backups yes|no              daily encrypted backup at 03:30 (default: yes in full, no in trial)
   -Autostart yes|no            start Docker Desktop at sign-in (default: yes)
   -Umay yes|no                 Umay bridge as a sign-in task (default: no)
+  -ProfileSex male|female|skip profile sex: only picks the body figure shown on the overview,
+                               changeable later in the dashboard (default: skip, not set;
+                               nothing is guessed); written to .env as HEALTHOS_PROFILE_SEX
   -NonInteractive              never ask; use the options and the defaults
   -DryRun                      print every action, write the .env it would write to -EnvOut
-                               (default <dir>\.env.dry-run); no Docker, no tasks, no clone
+                               (default <dir>\.env.dry-run); no tasks, no clone
   -EnvOut PATH                 where -DryRun writes its .env
   -NoStart                     configure only, do not start the stack
+  -AllowNonLoopbackPorts        warn about non-loopback ports and unsupported network settings
   -Help                        this help
 
 Never deleted or overwritten: .env (copied first to %LOCALAPPDATA%\HealthOS\env-backups,
 readable only by you), secrets, volumes, backups. Exit codes: 0 ok, 1 a step failed, 2 bad arguments or unsupported environment.
+Compose port bindings are checked before start, and reported with -DryRun or -NoStart.
 Linux server is the recommended platform for an always-on install.
 '@
     $turkish = @'
 Windows 10/11 i\u00e7in HealthOS kurulumu (Docker Desktop, WSL 2 altyap\u0131s\u0131)
 
 Kullan\u0131m: .\\install.ps1 [se\u00e7enekler]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 
 Se\u00e7enekler (install.sh ile ayn\u0131):
   -Lang en|tr                  dil (sorulur; \u0130ngilizce \u00f6nse\u00e7ili)
@@ -208,6 +223,10 @@ Se\u00e7enekler (install.sh ile ayn\u0131):
                                var olan %USERPROFILE%\\healtos klonu kullan\u0131l\u0131r)
   -Ref REF                     klonlanacak git ref'i (varsay\u0131lan: bu kurulumun s\u00fcr\u00fcm
                                etiketi v<VERSION>; main yaln\u0131z -Ref main ile)
+  -ExpectCommit ID             HEAD'i do\u011frula (40 onalt\u0131l\u0131k karakter; HEALTHOS_EXPECT_COMMIT de kullan\u0131labilir)
+  -VerifyTag                   s\u00fcr\u00fcm etiketinin SSH imzas\u0131n\u0131 do\u011frula
+  -SignerKey 'T\u00dcR BASE64'     bu a\u00e7\u0131k anahtarla etiketi do\u011frula
+                               (ssh-ed25519; HEALTHOS_SIGNER_KEY)
   -GarminKeyFile YOL           Garmin Connect Personal API anahtar dosyas\u0131
   -GoogleClientId ID           Google OAuth istemci kimli\u011fi
   -GoogleClientSecret S        Google OAuth istemci s\u0131rr\u0131
@@ -215,16 +234,21 @@ Se\u00e7enekler (install.sh ile ayn\u0131):
   -Backups yes|no              her g\u00fcn 03:30'da \u015fifreli yedek (varsay\u0131lan: full'da yes, trial'da no)
   -Autostart yes|no            oturum a\u00e7\u0131l\u0131nca Docker Desktop'u ba\u015flat (varsay\u0131lan: yes)
   -Umay yes|no                 Umay k\u00f6pr\u00fcs\u00fc oturum g\u00f6revi olarak (varsay\u0131lan: no)
+  -ProfileSex male|female|skip profil cinsiyeti: yaln\u0131z genel bak\u0131\u015ftaki beden fig\u00fcr\u00fcn\u00fc se\u00e7er,
+                               sonra panelden de\u011fi\u015fir (varsay\u0131lan: skip, belirtilmedi;
+                               tahmin edilmez); .env'e HEALTHOS_PROFILE_SEX olarak yaz\u0131l\u0131r
   -NonInteractive              hi\u00e7 sorma; se\u00e7enekleri ve varsay\u0131lanlar\u0131 kullan
   -DryRun                      her ad\u0131m\u0131 yaz, yazaca\u011f\u0131 .env'i -EnvOut'a yaz
-                               (varsay\u0131lan <klas\u00f6r>\\.env.dry-run); Docker, g\u00f6rev, klon yok
+                               (varsay\u0131lan <klas\u00f6r>\\.env.dry-run); g\u00f6rev ve klon yok
   -EnvOut YOL                  -DryRun'\u0131n .env'i yazaca\u011f\u0131 yer
   -NoStart                     yaln\u0131z yap\u0131land\u0131r, y\u0131\u011f\u0131n\u0131 ba\u015flatma
+  -AllowNonLoopbackPorts        d\u00f6ng\u00fc d\u0131\u015f\u0131 portlar\u0131 ve ana makine a\u011f\u0131n\u0131 engellemek yerine uyar
   -Help                        bu yard\u0131m
 
 Asla silinmez ve \u00fczerine yaz\u0131lmaz: .env (\u00f6nce %LOCALAPPDATA%\\HealthOS\\env-backups i\u00e7ine
 kopyalan\u0131r, yaln\u0131z siz okuyabilirsiniz), s\u0131rlar, birimler, yedekler. \u00c7\u0131k\u0131\u015f kodlar\u0131: 0 tamam, 1 bir ad\u0131m ba\u015far\u0131s\u0131z,
 2 hatal\u0131 se\u00e7enek ya da desteklenmeyen ortam.
+Compose port ba\u011flamalar\u0131 ba\u015flatmadan \u00f6nce denetlenir, -DryRun veya -NoStart ile raporlan\u0131r.
 S\u00fcrekli a\u00e7\u0131k bir kurulum i\u00e7in \u00f6nerilen platform Linux sunucudur.
 '@
     # Both languages unless -Lang picked one.
@@ -261,8 +285,24 @@ function Test-Arguments {
             Stop-Installer 2 ((M '{0} must be yes or no' '{0} yes ya da no olmal\u0131') -f $pair[0])
         }
     }
+    if ($ProfileSex -and @('male', 'female', 'skip') -notcontains $ProfileSex.ToLowerInvariant()) {
+        Stop-Installer 2 (M '-ProfileSex must be male, female or skip' '-ProfileSex male, female ya da skip olmal\u0131')
+    }
     if ($EnvOut -and -not $DryRun) {
         Stop-Installer 2 (M '-EnvOut only works with -DryRun' '-EnvOut yaln\u0131z -DryRun ile \u00e7al\u0131\u015f\u0131r')
+    }
+    if (($script:BoundParameters.ContainsKey('ExpectCommit') -or $null -ne $env:HEALTHOS_EXPECT_COMMIT) -and
+            $ExpectCommit -cnotmatch '\A[0-9a-fA-F]{40}\z') {
+        Stop-Installer 2 (M '-ExpectCommit / HEALTHOS_EXPECT_COMMIT requires 40 hexadecimal characters.' '-ExpectCommit / HEALTHOS_EXPECT_COMMIT i\u00e7in 40 onalt\u0131l\u0131k karakter gerekir.')
+    }
+    $script:CheckReleaseTag = [bool]$VerifyTag
+    $script:SignerPublic = $ReleaseSignerPublic
+    if ($script:BoundParameters.ContainsKey('SignerKey') -or $null -ne $env:HEALTHOS_SIGNER_KEY) {
+        if ($SignerKey -cnotmatch '\Assh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}\z') {
+            Stop-Installer 2 (M '-SignerKey / HEALTHOS_SIGNER_KEY requires one ssh-ed25519 public key without a comment.' '-SignerKey / HEALTHOS_SIGNER_KEY i\u00e7in yorum alan\u0131 olmayan tek bir ssh-ed25519 a\u00e7\u0131k anahtar\u0131 gerekir.')
+        }
+        $script:SignerPublic = $SignerKey
+        $script:CheckReleaseTag = $true
     }
     # An explicit flag is honoured or fails (without -GarminKeyFile a missing default key file
     # only leaves Garmin off).
@@ -327,6 +367,19 @@ function Test-Checkout {
     return $true
 }
 
+function Test-CheckoutCandidate {
+    param([string]$Path)
+    if (Test-Checkout $Path) { return $true }
+    if (-not $Path -or (-not $script:CheckReleaseTag -and -not $ExpectCommit)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path '.git'))) { return $false }
+    $git = Find-Tool 'git'
+    if (-not $git) { return $false }
+    # A deleted checkout marker must reach worktree verification too.
+    $result = Invoke-ReleaseGit $git @('-C', $Path, '--git-dir=.git', '--no-replace-objects',
+        'ls-tree', '-r', '--name-only', 'HEAD', '--', '.env.example', 'docker-compose.yml', 'scripts/backup.sh')
+    return ($result.Code -eq 0 -and ($result.Lines -join "`n") -ceq ".env.example`ndocker-compose.yml`nscripts/backup.sh")
+}
+
 function Get-DefaultDir {
     $base = $HOME
     if ((Test-IsWindowsHost) -and $env:USERPROFILE) { $base = $env:USERPROFILE }
@@ -334,7 +387,7 @@ function Get-DefaultDir {
     # Up to 0.2.2 the default was the misspelled 'healtos': an existing checkout there stays
     # where it is (nothing is moved) while the new default holds none.
     $legacy = Join-Path $base 'healtos'
-    if (-not (Test-Checkout $path) -and (Test-Checkout $legacy)) {
+    if (-not (Test-CheckoutCandidate $path) -and (Test-CheckoutCandidate $legacy)) {
         Say ((M 'Using the existing checkout {0} (the default before the rename to HealthOS); nothing is moved.' 'Var olan {0} klonu kullan\u0131l\u0131yor (HealthOS ad\u0131ndan \u00f6nceki varsay\u0131lan); hi\u00e7bir \u015fey ta\u015f\u0131nmaz.') -f $legacy)
         return $legacy
     }
@@ -350,25 +403,30 @@ function Find-Tool {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Bootstrap: clone when not run from a checkout, then run the cloned installer
+# Bootstrap: clone when not run from a checkout
 
 function Resolve-Checkout {
     $scriptDir = ''
     if ($HealthOSInstallerFile) { $scriptDir = Split-Path -Parent $HealthOSInstallerFile }
     if ($Dir) {
         $target = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir))
-    } elseif (Test-Checkout $scriptDir) {
-        return $scriptDir
-    } elseif (Test-Checkout (Get-Location).ProviderPath) {
-        return (Get-Location).ProviderPath
+    } elseif (Test-CheckoutCandidate $scriptDir) {
+        $target = $scriptDir
+    } elseif (Test-CheckoutCandidate (Get-Location).ProviderPath) {
+        $target = (Get-Location).ProviderPath
     } else {
         $target = Get-DefaultDir
         $target = Read-Answer (M 'Install directory (HealthOS will be cloned here)' 'Kurulum dizini (HealthOS buraya klonlan\u0131r)') $target
         $target = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target))
     }
-    if (Test-Checkout $target) { return $target }
-    Invoke-Bootstrap $target
-    return ''
+    $existing = Test-CheckoutCandidate $target
+    $script:UnverifiedSource = if ($existing) { Test-UnverifiedSource $target } else { Test-UnverifiedSource }
+    if ($script:UnverifiedSource) {
+        Say-Step (M 'Source plan' 'Kaynak plan\u0131')
+        Show-UnverifiedSource
+    }
+    if ($existing) { return $target }
+    return (Invoke-Bootstrap $target)
 }
 
 function Invoke-Bootstrap {
@@ -381,11 +439,16 @@ function Invoke-Bootstrap {
     if ((Test-Path -LiteralPath $Target) -and @(Get-ChildItem -LiteralPath $Target -Force).Count -gt 0) {
         Stop-Installer 2 ((M '{0} exists, is not empty and is not a HealthOS checkout; nothing was changed. Choose another -Dir.' '{0} var, bo\u015f de\u011fil ve bir HealthOS klonu de\u011fil; hi\u00e7bir \u015fey de\u011fi\u015ftirilmedi. Ba\u015fka bir -Dir se\u00e7in.') -f $Target)
     }
+    if ($script:CheckReleaseTag) {
+        Install-VerifiedRelease $Target -Cloned
+        if ($DryRun) { Stop-Installer 0 '' }
+        return (Complete-Bootstrap $Target $ref)
+    }
     $git = Find-Tool 'git'
     if ($DryRun) {
         if (-not $git) { Say-Warn (M 'git was not found; install it with: winget install -e --id Git.Git' 'git bulunamad\u0131; \u015funu kurun: winget install -e --id Git.Git') }
         Say-Plan "git clone --branch $ref $HealthOSRepoUrl `"$Target`""
-        Say-Plan ((M 'run {0} from the clone with the same options' 'klondaki {0} ayn\u0131 se\u00e7eneklerle \u00e7al\u0131\u015ft\u0131r\u0131l\u0131r') -f (Join-Path $Target 'install.ps1'))
+        Show-CheckoutCommitPlan
         Say (M 'Dry run: nothing was cloned. Run the installer inside a checkout with -DryRun to preview the .env as well.' 'Deneme \u00e7al\u0131\u015fmas\u0131: hi\u00e7bir \u015fey klonlanmad\u0131. .env \u00f6nizlemesi i\u00e7in kurulumu bir klonun i\u00e7inde -DryRun ile \u00e7al\u0131\u015ft\u0131r\u0131n.')
         Stop-Installer 0 ''
     }
@@ -395,23 +458,333 @@ function Invoke-Bootstrap {
     Say ((M 'Cloning {0} ({1}) into {2}' '{0} ({1}) {2} klas\u00f6r\u00fcne klonlan\u0131yor') -f $HealthOSRepoUrl, $ref, $Target)
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { & $git clone --branch $ref $HealthOSRepoUrl $Target } finally { $ErrorActionPreference = $previous }
+    try { & $git clone --branch $ref $HealthOSRepoUrl $Target | Out-Host } finally { $ErrorActionPreference = $previous }
     if ($LASTEXITCODE -ne 0) { Stop-Installer 1 (M 'git clone failed.' 'git clone ba\u015far\u0131s\u0131z oldu.') }
+    Confirm-CheckoutCommit $Target -Cloned
+    Confirm-CheckoutWorktree $Target
+    return (Complete-Bootstrap $Target $ref)
+}
+
+function Complete-Bootstrap {
+    param([string]$Target, [string]$Ref)
     $cloned = Join-Path $Target 'install.ps1'
     if (-not (Test-Path -LiteralPath $cloned -PathType Leaf)) {
-        Stop-Installer 1 ((M 'The clone at {0} has no install.ps1 (ref {1} is too old).' '{0} klonunda install.ps1 yok ({1} ref''i \u00e7ok eski).') -f $Target, $ref)
+        Stop-Installer 1 ((M 'The clone at {0} has no install.ps1 (ref {1} is too old).' '{0} klonunda install.ps1 yok ({1} ref''i \u00e7ok eski).') -f $Target, $Ref)
     }
-    $forward = @{}
-    foreach ($key in $script:BoundParameters.Keys) { $forward[$key] = $script:BoundParameters[$key] }
-    $forward['Dir'] = $Target
-    $forward['Lang'] = $script:InstallLang
-    $global:LASTEXITCODE = 0
-    & $cloned @forward
-    Stop-Installer $LASTEXITCODE ''
+    $script:CheckoutCloned = $true
+    return $Target
 }
 
 function Get-DefaultRef {
     return "v$HEALTHOS_INSTALLER_VERSION"
+}
+
+function Test-UnverifiedSource {
+    param([string]$ExistingCheckout)
+    if ($script:CheckReleaseTag -or $ExpectCommit) { return $false }
+    if (-not $ExistingCheckout) { return ($Ref -and $Ref -cne (Get-DefaultRef)) }
+    $git = Find-Tool 'git'
+    if (-not $git) { return $true }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $origin = [string](& $git -C $ExistingCheckout --git-dir=.git remote get-url origin 2>$null)
+        return ($LASTEXITCODE -ne 0 -or $origin -cne $HealthOSRepoUrl)
+    } finally { $ErrorActionPreference = $previous }
+}
+
+function Show-UnverifiedSource {
+    Say-Warn (M 'Content was not verified. Use -ExpectCommit with the trusted full commit ID.' '\u0130\u00e7erik do\u011frulanmad\u0131. G\u00fcvenilir tam commit kimli\u011fini -ExpectCommit ile verin.')
+}
+
+function Show-CheckoutCommitPlan {
+    if ($ExpectCommit) {
+        Say-Plan ((M 'would verify HEAD against commit {0}.' 'HEAD, {0} commit kimli\u011fiyle kar\u015f\u0131la\u015ft\u0131r\u0131l\u0131rd\u0131.') -f $ExpectCommit)
+    }
+}
+
+function Confirm-CheckoutCommit {
+    param([string]$Target, [switch]$Cloned)
+    if (-not $ExpectCommit) { return }
+    $git = Find-Tool 'git'
+    if (-not $git) { Stop-Installer 2 (M 'git is required to verify HEAD.' 'HEAD''i do\u011frulamak i\u00e7in git gerekir.') }
+    $repo = $HealthOSRepoUrl
+    $ref = $Ref
+    if (-not $ref) { $ref = Get-DefaultRef }
+    $previous = $ErrorActionPreference
+    if (-not $Cloned) {
+        $ErrorActionPreference = 'Continue'
+        try {
+            $repo = [string](& $git -C $Target --git-dir=.git remote get-url origin 2>$null)
+            if ($LASTEXITCODE -ne 0 -or -not $repo) { $repo = $Target }
+            $ref = [string](& $git -C $Target --git-dir=.git symbolic-ref -q --short HEAD 2>$null)
+            if ($LASTEXITCODE -ne 0 -or -not $ref) { $ref = 'HEAD' }
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+    }
+    # Resolve .git at the target so a missing repository cannot fall back to a parent.
+    $ErrorActionPreference = 'Continue'
+    try { $found = [string](& $git -C $Target --git-dir=.git rev-parse --verify 'HEAD^{commit}') } finally { $ErrorActionPreference = $previous }
+    if ($LASTEXITCODE -ne 0 -or -not $found) { $found = M 'unavailable' 'belirlenemedi' }
+    if ($found -ne $ExpectCommit) {
+        Stop-Installer 1 ((M 'Commit verification failed: expected {0}, found {1}; repository {2}, ref {3}.' 'Commit do\u011frulamas\u0131 ba\u015far\u0131s\u0131z: beklenen {0}, bulunan {1}; depo {2}, ref {3}.') -f $ExpectCommit, $found, $repo, $ref)
+    }
+}
+
+function Stop-CheckoutIntegrity {
+    param([string]$Detail)
+    Stop-Installer 1 ((M 'Worktree verification failed. {0} Use a clean clone or run without source verification flags.' '\u00c7al\u0131\u015fma a\u011fac\u0131 do\u011frulamas\u0131 ba\u015far\u0131s\u0131z. {0} Temiz bir klon kullan\u0131n ya da kaynak do\u011frulama bayraklar\u0131 olmadan \u00e7al\u0131\u015ft\u0131r\u0131n.') -f $Detail)
+}
+
+function Confirm-CheckoutWorktree {
+    param([string]$Target)
+    if (-not $script:CheckReleaseTag -and -not $ExpectCommit) { return }
+    $git = Find-Tool 'git'
+    $options = @('-C', $Target, '--git-dir=.git', '--work-tree=.', '--no-optional-locks', '--no-replace-objects',
+        '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false', '-c', 'core.quotePath=true', '-c', 'diff.autorefreshindex=true')
+    $diffOptions = @('--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-relative', '--ignore-submodules=dirty')
+    $previousIndex = $env:GIT_INDEX_FILE
+    $previousConfig = $env:GIT_CONFIG
+    try {
+        # Use this checkout's index and keep Git's built-in text normalization.
+        $env:GIT_INDEX_FILE = $null
+        $env:GIT_CONFIG = $null
+        $filters = Invoke-ReleaseGit $git ($options + @('config', '--name-only', '--get-regexp', '^filter\..*\.(clean|process)$')) -StdoutOnly
+        if ($filters.Code -notin @(0, 1)) {
+            Stop-CheckoutIntegrity (M 'Could not read Git filter settings.' 'Git filtre ayarlar\u0131 okunamad\u0131.')
+        }
+        foreach ($setting in $filters.Lines) {
+            # Do not execute an external clean filter while inspecting the worktree.
+            $options += @('-c', "$setting=", '-c', (($setting -creplace '\.[^.]+$') + '.required=false'))
+        }
+        # Check each side of the index, using Git's content comparison after stat changes.
+        $diffArgs = $options + @('diff') + $diffOptions
+        $staged = Invoke-ReleaseGit $git ($diffArgs + @('--cached', 'HEAD', '--')) -StdoutOnly
+        $unstaged = Invoke-ReleaseGit $git ($diffArgs + @('--')) -StdoutOnly
+        $entries = Invoke-ReleaseGit $git ($options + @('ls-files', '-v')) -StdoutOnly
+        if ($staged.Code -ne 0 -or $unstaged.Code -ne 0 -or $entries.Code -ne 0) {
+            Stop-CheckoutIntegrity (M 'Could not inspect tracked paths.' '\u0130zlenen yollar denetlenemedi.')
+        }
+    } finally {
+        $env:GIT_INDEX_FILE = $previousIndex
+        $env:GIT_CONFIG = $previousConfig
+    }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $paths = @(
+        $staged.Lines
+        $unstaged.Lines
+        foreach ($line in $entries.Lines) { if ($line -cmatch '^[a-zS] ') { $line.Substring(2) } }
+    )
+    foreach ($path in $paths) {
+        if ($seen.Add($path) -and $seen.Count -le 10) { [Console]::Error.WriteLine("  $path") }
+    }
+    if (-not $seen.Count) { return }
+    if ($seen.Count -gt 10) {
+        [Console]::Error.WriteLine(('  ' + (M 'and {0} more' 've {0} tane daha')) -f ($seen.Count - 10))
+    }
+    Stop-CheckoutIntegrity (M 'Tracked paths are changed or marked assume-unchanged or skip-worktree.' '\u0130zlenen yollar de\u011fi\u015fmi\u015f ya da assume-unchanged veya skip-worktree i\u015faretli.')
+}
+
+function Invoke-ReleaseGit {
+    param([string]$Git, [string[]]$GitArgs, [string]$IsolatedConfig, [switch]$StdoutOnly)
+    $PSNativeCommandUseErrorActionPreference = $false
+    $previousGlobal = $env:GIT_CONFIG_GLOBAL
+    $previousNoSystem = $env:GIT_CONFIG_NOSYSTEM
+    try {
+        if ($IsolatedConfig) {
+            $env:GIT_CONFIG_GLOBAL = $IsolatedConfig
+            $env:GIT_CONFIG_NOSYSTEM = '1'
+        }
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $output = @(
+                if ($StdoutOnly) { & $Git @GitArgs 2>$null } else { & $Git @GitArgs 2>&1 }
+            )
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        return @{ Code = $code; Lines = @($output | ForEach-Object { $_.ToString() }) }
+    } finally {
+        if ($IsolatedConfig) {
+            $env:GIT_CONFIG_GLOBAL = $previousGlobal
+            $env:GIT_CONFIG_NOSYSTEM = $previousNoSystem
+        }
+    }
+}
+
+function Stop-ReleaseVerification {
+    param([hashtable]$Release, [string]$Detail)
+    Stop-Installer 1 ((M 'Tag verification failed: ref {0}, repository {1}, expected {2}; found: {3}' 'Etiket do\u011frulamas\u0131 ba\u015far\u0131s\u0131z: ref {0}, depo {1}, beklenen {2}; bulunan: {3}') -f $Release.Ref, $Release.Repo, $Release.Fingerprint, $Detail)
+}
+
+function Find-ReleaseSshKeygen {
+    param([string]$Git)
+    if (Test-IsWindowsHost) {
+        # Git for Windows puts usr/bin alongside mingw64 (which contains the Git exec path).
+        $execPath = Invoke-ReleaseGit $Git @('--exec-path')
+        if ($execPath.Code -eq 0 -and $execPath.Lines.Count -eq 1) {
+            $bundled = [IO.Path]::GetFullPath((Join-Path $execPath.Lines[0] '../../../usr/bin/ssh-keygen.exe'))
+            if (Test-Path -LiteralPath $bundled -PathType Leaf) { return $bundled }
+        }
+    }
+    return (Find-Tool 'ssh-keygen')
+}
+
+function Get-ReleaseVerification {
+    param([string]$Target, [switch]$Cloned)
+    $ref = $Ref
+    if (-not $ref) { $ref = Get-DefaultRef }
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $blob = [Convert]::FromBase64String($script:SignerPublic.Substring('ssh-ed25519 '.Length))
+        $fingerprint = 'SHA256:' + [Convert]::ToBase64String($sha256.ComputeHash($blob)).TrimEnd('=')
+    } finally {
+        $sha256.Dispose()
+    }
+    $git = Find-Tool 'git'
+    $repo = $HealthOSRepoUrl
+    if (-not $Cloned) {
+        $repo = $Target
+        if ($git) {
+            $origin = Invoke-ReleaseGit $git @('-C', $Target, '--git-dir=.git', 'remote', 'get-url', 'origin')
+            if ($origin.Code -eq 0 -and $origin.Lines.Count -eq 1) { $repo = $origin.Lines[0] }
+        }
+    }
+    $release = @{ Ref = $ref; Repo = $repo; Fingerprint = $fingerprint; Git = $git; Keygen = $null }
+    if ($ref -cmatch '\A(?:main\z|HEAD\z|refs/heads/|-)') {
+        Stop-ReleaseVerification $release (M 'a release tag is required' 'bir s\u00fcr\u00fcm etiketi gerekir')
+    }
+    if ($DryRun -and $Cloned) { return $release }
+    if (-not $git) { Stop-ReleaseVerification $release (M 'Git missing (Git 2.34 or newer required)' 'Git bulunamad\u0131 (Git 2.34 veya yenisi gerekir)') }
+    $version = Invoke-ReleaseGit $git @('--version')
+    if ($version.Code -ne 0 -or ($version.Lines -join '') -notmatch '^git version (\d+)\.(\d+)' -or
+        [version]::new([int]$Matches[1], [int]$Matches[2]) -lt [version]'2.34') {
+        Stop-ReleaseVerification $release ((M '{0} (Git 2.34 or newer required)' '{0} (Git 2.34 veya yenisi gerekir)') -f ($version.Lines -join ' '))
+    }
+    $release.Keygen = Find-ReleaseSshKeygen $git
+    if (-not $release.Keygen) {
+        Stop-ReleaseVerification $release (M 'ssh-keygen missing (OpenSSH 8.8 or newer recommended)' 'ssh-keygen bulunamad\u0131 (OpenSSH 8.8 veya yenisi \u00f6nerilir)')
+    }
+    if ((Invoke-ReleaseGit $git @('check-ref-format', "refs/tags/$ref")).Code -ne 0) {
+        Stop-ReleaseVerification $release (M 'invalid tag name' 'ge\u00e7ersiz etiket ad\u0131')
+    }
+    return $release
+}
+
+function New-ReleaseScratch {
+    param([string]$Parent)
+    if (-not (Test-IsWindowsHost)) {
+        $scratch = & (Find-Tool 'mktemp') -d (Join-Path $Parent '.healthos-tag.XXXXXXXX')
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return [IO.DirectoryInfo]::new($scratch)
+    }
+    $path = Join-Path $Parent ('.healthos-tag.' + [Guid]::NewGuid().ToString('N'))
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $user, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        return [IO.Directory]::CreateDirectory($path, $acl)
+    }
+    $directory = [IO.DirectoryInfo]::new($path)
+    [IO.FileSystemAclExtensions]::CreateDirectory($directory, $acl)
+    return $directory
+}
+
+function Confirm-ReleaseTag {
+    param([hashtable]$Release, [string]$Target, [string]$Scratch)
+    $git = $Release.Git
+    $tagRef = "refs/tags/$($Release.Ref)"
+    $options = @('-C', $Target, '--git-dir=.git', '--no-replace-objects')
+    $object = Invoke-ReleaseGit $git ($options + @('show-ref', '--verify', '--hash', $tagRef))
+    if ($object.Code -ne 0) { Stop-ReleaseVerification $Release (M 'tag ref absent' 'etiket ref''i yok') }
+    $oid = $object.Lines[0]
+    $type = Invoke-ReleaseGit $git ($options + @('cat-file', '-t', $oid))
+    if ($type.Code -ne 0 -or $type.Lines[0] -cne 'tag') {
+        Stop-ReleaseVerification $Release (M 'lightweight tag (annotated tag required)' 'hafif etiket (a\u00e7\u0131klamal\u0131 etiket gerekir)')
+    }
+    # Match the signed name as well as the ref. The signed object must directly name a commit.
+    $tag = Invoke-ReleaseGit $git ($options + @('cat-file', 'tag', $oid))
+    if ($tag.Code -ne 0 -or $tag.Lines.Count -lt 3 -or $tag.Lines[0] -cnotmatch '^object ([0-9a-f]+)$' -or
+        $tag.Lines[1] -cne 'type commit' -or $tag.Lines[2] -cne "tag $($Release.Ref)") {
+        Stop-ReleaseVerification $Release (M 'signed tag name or target does not match' 'etiketin imzal\u0131 ad\u0131 veya hedefi uyu\u015fmuyor')
+    }
+    $tagCommit = $Matches[1]
+    $scratchPath = $Scratch.Replace('\', '/')
+    [IO.File]::WriteAllText("$scratchPath/allowed-signers", "healthos-release namespaces=`"git`" $script:SignerPublic`n")
+    [IO.File]::WriteAllText("$scratchPath/revocations", '')
+    [IO.File]::WriteAllText("$scratchPath/gitconfig", '')
+    # Git dispatches verification by signature format. Only the SSH backend may run.
+    $signature = Invoke-ReleaseGit $git ($options + @('-c', 'gpg.format=ssh', '-c', 'gpg.minTrustLevel=fully',
+        '-c', "gpg.ssh.program=$($Release.Keygen.Replace('\', '/'))", '-c', "gpg.ssh.allowedSignersFile=$scratchPath/allowed-signers",
+        '-c', "gpg.ssh.revocationFile=$scratchPath/revocations", '-c', "gpg.openpgp.program=$scratchPath/disabled",
+        '-c', "gpg.x509.program=$scratchPath/disabled", 'verify-tag', '--', $oid)) -IsolatedConfig "$scratchPath/gitconfig"
+    if ($signature.Code -ne 0) {
+        Stop-ReleaseVerification $Release ((M '{0} (requires OpenSSH ssh-keygen with SSH signature support)' '{0} (SSH imza destekli OpenSSH ssh-keygen gerekir)') -f ($signature.Lines -join ' '))
+    }
+    $head = Invoke-ReleaseGit $git ($options + @('rev-parse', '--verify', 'HEAD^{commit}'))
+    $found = $head.Lines -join ' '
+    if ($head.Code -ne 0 -or $found -cne $tagCommit) {
+        Stop-ReleaseVerification $Release ((M 'HEAD {0} differs from tag commit {1}' 'HEAD {0} ile etiket commit''i {1} farkl\u0131') -f $found, $tagCommit)
+    }
+}
+
+function Install-VerifiedRelease {
+    param([string]$Target, [switch]$Cloned)
+    $release = Get-ReleaseVerification $Target -Cloned:$Cloned
+    if ($DryRun -and $Cloned) {
+        Say-Plan "git clone --no-checkout --branch $($release.Ref) $($release.Repo) `"$Target`""
+        Say-Plan ((M 'would verify tag {0} with {1}.' '{0} etiketi {1} ile do\u011frulan\u0131rd\u0131.') -f $release.Ref, $release.Fingerprint)
+        Show-CheckoutCommitPlan
+        return
+    }
+    $parent = [IO.Path]::GetTempPath()
+    if ($Cloned) {
+        $remote = Invoke-ReleaseGit $release.Git @('ls-remote', '--exit-code', '--refs', '--', $release.Repo, "refs/tags/$($release.Ref)")
+        if ($remote.Code -ne 0) {
+            Stop-ReleaseVerification $release (M 'release tag absent or repository unavailable' 's\u00fcr\u00fcm etiketi yok veya depoya eri\u015filemiyor')
+        }
+        $parent = $Target
+        while (-not [IO.Directory]::Exists($parent)) { $parent = Split-Path -Parent $parent }
+    }
+    $scratchDirectory = New-ReleaseScratch $parent
+    if (-not $scratchDirectory) {
+        Stop-ReleaseVerification $release (M 'cannot create private temporary directory' '\u00f6zel ge\u00e7ici dizin olu\u015fturulamad\u0131')
+    }
+    $scratch = $scratchDirectory.FullName
+    try {
+        $checkout = $Target
+        if ($Cloned) {
+            $checkout = Join-Path $scratch 'checkout'
+            $clone = Invoke-ReleaseGit $release.Git @('clone', '--no-local', '--no-checkout', '--template=',
+                '--branch', $release.Ref, '--', $release.Repo, $checkout)
+            if ($clone.Code -ne 0) {
+                Stop-ReleaseVerification $release ((M 'clone failed: {0}' 'klonlama ba\u015far\u0131s\u0131z: {0}') -f ($clone.Lines -join ' '))
+            }
+        }
+        Confirm-ReleaseTag $release $checkout $scratch
+        Confirm-CheckoutCommit $checkout -Cloned:$Cloned
+        if ($Cloned) {
+            [void][IO.Directory]::CreateDirectory($Target)
+            [IO.Directory]::Move((Join-Path $checkout '.git'), (Join-Path $Target '.git'))
+            $result = Invoke-ReleaseGit $release.Git @('-C', $Target, '--git-dir=.git', '--no-replace-objects',
+                "--work-tree=$Target", '-c', "core.hooksPath=$scratch", 'checkout', '--detach', '--quiet', 'HEAD')
+            if ($result.Code -ne 0) {
+                Stop-ReleaseVerification $release ((M 'cannot check out the verified commit: {0}' 'do\u011frulanan commit a\u00e7\u0131lamad\u0131: {0}') -f ($result.Lines -join ' '))
+            }
+        }
+        Confirm-CheckoutWorktree $Target
+    } finally {
+        # Git for Windows can make object files read-only. Only this private scratch tree is removed.
+        if (Test-IsWindowsHost) {
+            Get-ChildItem -LiteralPath $scratch -Recurse -Force -File | ForEach-Object {
+                if ($_.IsReadOnly) { $_.IsReadOnly = $false }
+            }
+        }
+        $scratchDirectory.Delete($true)
+    }
 }
 
 function Get-InstallShUrl {
@@ -709,6 +1082,42 @@ function Select-HostJobs {
     $script:UmayExplicit = [bool]$Umay
 }
 
+function Get-ProfileSexValue {
+    # HEALTHOS_PROFILE_SEX as the app reads it: trimmed, any case.
+    return (Get-EnvValue 'HEALTHOS_PROFILE_SEX').Trim().ToLowerInvariant()
+}
+
+function Select-ProfileSex {
+    # The profile's sex (HEALTHOS_PROFILE_SEX), the same question as install.sh. It only picks the
+    # dashboard's body figure. Skip is the default and writes nothing; nothing is guessed. An
+    # answer already in .env is not asked again (it is changed in the dashboard).
+    $script:ProfileSexChoice = 'skip'
+    if ($ProfileSex) { $script:ProfileSexChoice = $ProfileSex.ToLowerInvariant(); return }
+    if ($script:Unattended -or (Get-ProfileSexValue)) { return }
+    Say ''
+    Say (M 'The profile''s sex only picks the body figure shown on the overview; you can change it later in the dashboard. Skip leaves it not set; nothing is guessed.' 'Profil cinsiyeti yaln\u0131z genel bak\u0131\u015fta g\u00f6sterilen beden fig\u00fcr\u00fcn\u00fc se\u00e7er; sonra panelden de\u011fi\u015ftirebilirsiniz. Atla: belirtilmemi\u015f kal\u0131r; hi\u00e7bir \u015fey tahmin edilmez.')
+    $choice = Read-Menu 'Profile sex' 'Profil cinsiyeti' 1 @('Skip - leave it not set', 'Atla - belirtilmemi\u015f kals\u0131n', 'Male', 'Erkek', 'Female', 'Kad\u0131n')
+    $script:ProfileSexChoice = @('skip', 'male', 'female')[$choice - 1]
+}
+
+function Get-ProfileSexPlan {
+    if (Get-ProfileSexValue) { return (M 'already set in .env, kept (change it in the dashboard)' '.env i\u00e7inde zaten var, korunur (panelden de\u011fi\u015ftirin)') }
+    if ($script:ProfileSexChoice -eq 'skip') { return (M 'skip (not set)' 'atla (belirtilmedi)') }
+    return $script:ProfileSexChoice
+}
+
+function Set-EnvProfileSex {
+    # Like Set-EnvGiven: written only when empty. An answer already in .env is never replaced; the
+    # app applied it once, so a different answer is made in the dashboard, not here.
+    param([string]$Value)
+    $current = Get-ProfileSexValue
+    if (-not $current) {
+        Write-EnvKey 'HEALTHOS_PROFILE_SEX' $Value
+    } elseif ($current -cne $Value) {
+        Add-Note (M 'HEALTHOS_PROFILE_SEX already has a value in .env; the new one was not written. Change the profile in the dashboard (overview, under the body figure).' 'HEALTHOS_PROFILE_SEX i\u00e7in .env i\u00e7inde zaten bir de\u011fer var; yenisi yaz\u0131lmad\u0131. Profili panelden de\u011fi\u015ftirin (genel bak\u0131\u015f, beden fig\u00fcr\u00fcn\u00fcn alt\u0131nda).')
+    }
+}
+
 # ---------------------------------------------------------------------------------------------
 # Preflight
 
@@ -742,10 +1151,8 @@ function Invoke-Preflight {
     } else {
         Say-Warn (M 'git was not found; updates (git pull) need it: winget install -e --id Git.Git' 'git bulunamad\u0131; g\u00fcncellemeler (git pull) i\u00e7in gerekli: winget install -e --id Git.Git')
     }
-    if ($DryRun) {
+    if ($DryRun -and -not $NoStart) {
         Say-Plan (M 'would check Docker Desktop (installed, running, WSL 2 backend, Compose v2) and start Docker Desktop if it is not running' 'Docker Desktop denetlenirdi (kurulu, \u00e7al\u0131\u015f\u0131yor, WSL 2 altyap\u0131s\u0131, Compose v2) ve \u00e7al\u0131\u015fm\u0131yorsa ba\u015flat\u0131l\u0131rd\u0131')
-    } else {
-        Test-Docker
     }
 }
 
@@ -1030,7 +1437,8 @@ function Get-ComposeFiles {
     if ((Test-UsesSource 'garmin') -and (Get-EnvValue 'GARMIN_API_KEY_HOST_FILE')) {
         $files += 'docker-compose.garmin.yml'
     }
-    if ((Test-EnvOn (Get-EnvValue 'APPLE_RECEIVER_ENABLED')) -and (Get-EnvValue 'APPLE_RECEIVER_TOKEN_HOST_FILE')) {
+    if ((Test-UsesSource 'apple') -and (Test-EnvOn (Get-EnvValue 'APPLE_RECEIVER_ENABLED')) -and
+            (Get-EnvValue 'APPLE_RECEIVER_TOKEN_HOST_FILE')) {
         $files += 'docker-compose.apple.yml'
     }
     $existing = Get-ComposeEntries
@@ -1054,8 +1462,7 @@ function Update-EnvSettings {
     $kept = Get-ExistingSourceList
     $script:SourcesSetting = Join-SourceList (@($script:InstallSources) + @($kept))
     Set-EnvSecret 'POSTGRES_PASSWORD' (New-HexSecret)
-    # The app's non-superuser role (provision-app-role stops without its password). An older
-    # .env without POSTGRES_APP_USER keeps connecting as the owner: it gets no unusable password.
+    # An older owner-operated .env needs the operator to select a restricted role before migration.
     if (-not $script:EnvExisted -or (Get-EnvValue 'POSTGRES_APP_USER')) {
         Set-EnvSecret 'POSTGRES_APP_PASSWORD' (New-HexSecret)
     }
@@ -1091,6 +1498,7 @@ function Update-EnvSettings {
         Set-EnvSecret 'CODEX_BRIDGE_TOKEN' (New-UrlSafeSecret)
         Set-EnvSecret 'CODEX_BRIDGE_URL' 'wss://host.docker.internal:8766'
     }
+    if (@('male', 'female') -contains $script:ProfileSexChoice) { Set-EnvProfileSex $script:ProfileSexChoice }
     # Read the old list with the old separator before the separator becomes ';'.
     $composeFiles = Get-ComposeFiles
     Set-EnvManaged 'COMPOSE_PATH_SEPARATOR' ';'
@@ -1112,11 +1520,11 @@ function Write-EnvFile {
         if ((Split-Path -Leaf $out) -like '*.env.bak-*') {
             Stop-Installer 2 ((M '-EnvOut must not be a .env.bak-* copy: {0}' '-EnvOut bir .env.bak-* kopyas\u0131 olamaz: {0}') -f $out)
         }
-        $marker = '# install.ps1 -DryRun: the .env it would write. Not used by Docker.'
+        $marker = '# install.ps1 -DryRun: the .env it would write. For installer preview only.'
         if (Test-Path -LiteralPath $out) {
             $first = ''
             try { $first = ([System.IO.File]::ReadAllLines($out) | Select-Object -First 1) } catch { $first = '' }
-            if ($first -ne $marker) {
+            if ($first -ne $marker -and $first -ne '# install.ps1 -DryRun: the .env it would write. Not used by Docker.') {
                 Stop-Installer 2 ((M '{0} exists and is not an earlier dry-run preview; it is not overwritten. Choose another -EnvOut.' '{0} var ve \u00f6nceki bir deneme \u00f6nizlemesi de\u011fil; \u00fczerine yaz\u0131lmaz. Ba\u015fka bir -EnvOut se\u00e7in.') -f $out)
             }
         }
@@ -1134,6 +1542,8 @@ function Write-EnvFile {
         return
     }
     $script:EnvResult = $envFile
+    # Replace preserves the target ACL. Narrow it before writing any new content.
+    if ($script:EnvExisted -and $script:EnvSet.Count -gt 0) { Set-HealthOSPrivateAcl -Path $envFile }
     Copy-LegacyEnvBackup
     if (-not $script:EnvExisted) {
         $temporary = Join-Path $script:RepoDir ('.env.install-' + [System.IO.Path]::GetRandomFileName().Replace('.', ''))
@@ -1155,7 +1565,7 @@ function Write-EnvFile {
         $temporary = Join-Path $script:RepoDir ('.env.install-' + [System.IO.Path]::GetRandomFileName().Replace('.', ''))
         Write-PrivateBytes -Path $temporary -Bytes $utf8.GetBytes($text)
         [System.IO.File]::Replace($temporary, $envFile, [NullString]::Value)
-        # Replace keeps the old file's permissions: narrow them again.
+        # Reapply the private ACL and check it with the other .env files below.
         Set-HealthOSPrivateAcl -Path $envFile
         Say (M '  Filled only missing or empty keys; existing values were not changed.' '  Yaln\u0131z eksik veya bo\u015f anahtarlar dolduruldu; var olan de\u011ferler de\u011fi\u015ftirilmedi.')
     } else {
@@ -1259,6 +1669,16 @@ function Get-MissingProduction {
     # What the app (production mode, no development override) or a chosen override needs. The
     # Google values only when Google is one of HEALTHOS_SOURCES (IP-2).
     $missing = New-Object System.Collections.Generic.List[string]
+    # Compose resolves explicit alternative env files and validates the effective role itself.
+    if (-not ([string]$env:COMPOSE_ENV_FILES).Trim(',')) {
+        foreach ($name in @('POSTGRES_APP_USER', 'POSTGRES_APP_PASSWORD')) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($null -eq $value) { $value = Get-EnvValue $name }
+            if (-not $value) {
+                $missing.Add(((M '{0} is required before migration' 'G\u00f6\u00e7ten \u00f6nce {0} ayarlanmal\u0131') -f $name))
+            }
+        }
+    }
     $files = @((Get-EnvValue 'COMPOSE_FILE') -split '[;:]')
     if ($files -notcontains 'docker-compose.dev.yml') {
         if (-not (Get-EnvValue 'APP_UI_TOKEN')) { $missing.Add(((M '{0} is empty' '{0} bo\u015f') -f 'APP_UI_TOKEN')) }
@@ -1280,6 +1700,10 @@ function Get-MissingProduction {
                 $missing.Add(((M 'Garmin key file missing: {0}' 'Garmin anahtar dosyas\u0131 yok: {0}') -f $key))
             }
         }
+    }
+    # In every mode: the app refuses to start with any other value (empty means not set).
+    if (@('', 'male', 'female') -notcontains (Get-ProfileSexValue)) {
+        $missing.Add((M 'HEALTHOS_PROFILE_SEX must be male, female or empty' 'HEALTHOS_PROFILE_SEX male, female ya da bo\u015f olmal\u0131'))
     }
     return , $missing.ToArray()
 }
@@ -1388,7 +1812,6 @@ function Get-AppleTokenPath {
 }
 
 function Initialize-AppleToken {
-    # Same file format as `healthos apple-token`: token_urlsafe(32) and a newline.
     if ($script:AppleReceiverChoice -ne 'yes') { return }
     $file = Get-EnvValue 'APPLE_RECEIVER_TOKEN_HOST_FILE'
     if (-not $file) { return }
@@ -1399,15 +1822,46 @@ function Initialize-AppleToken {
         return
     }
     if ($DryRun) {
-        Say-Plan ((M 'would create the receiver token {0} (43 characters, like ''healthos apple-token'')' 'al\u0131c\u0131 belirteci {0} olu\u015fturulurdu (43 karakter, ''healthos apple-token'' gibi)') -f $file)
+        if ($NoStart) {
+            Say-Plan ((M 'would create the Apple receiver token locally at {0}' 'Apple al\u0131c\u0131 belirteci yerel olarak {0} dosyas\u0131na yaz\u0131l\u0131rd\u0131') -f $file)
+            return
+        }
+        Say-Plan ((M 'would build the app image and use healthos apple-token to create {0}' 'uygulama imaj\u0131 derlenir, healthos apple-token ile {0} olu\u015fturulurdu') -f $file)
         return
     }
-    $token = New-UrlSafeSecret
+    if ($NoStart) { $token = New-UrlSafeSecret } else { $token = New-AppleReceiverCredential }
     # Masked in a GitHub Actions log before any line could show it.
     Write-CiMask $token
     New-PrivateFile -Path $file -Content ($token + "`n")
     $script:AppleTokenNew = $token
     Say ((M '  Created the Apple receiver token file {0}.' '  Apple al\u0131c\u0131 belirte\u00e7 dosyas\u0131 {0} olu\u015fturuldu.') -f $file)
+}
+
+function New-AppleReceiverCredential {
+    $docker = Find-Tool 'docker'
+    if (-not $docker) {
+        Stop-Installer 2 (M 'Docker is required to run healthos apple-token.' 'healthos apple-token i\u00e7in Docker gerekli.')
+    }
+    Say (M '  Preparing the app image to create the Apple receiver token.' '  Apple al\u0131c\u0131s\u0131 belirtecini olu\u015fturmak i\u00e7in uygulama imaj\u0131 haz\u0131rlan\u0131yor.')
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $image = [string](& $docker build --quiet $script:RepoDir) } finally { $ErrorActionPreference = $previous }
+    if ($LASTEXITCODE -ne 0 -or $image -cnotmatch '^sha256:[a-f0-9]{64}$') {
+        Stop-Installer 1 (M 'Could not build the app image for healthos apple-token.' 'healthos apple-token i\u00e7in uygulama imaj\u0131 derlenemedi.')
+    }
+    # The short-lived container has no network, host bind, or container log.
+    $command = 'if healthos apple-token --file /tmp/apple-receiver-token >/dev/null; then cat /tmp/apple-receiver-token; else exit 1; fi'
+    $ErrorActionPreference = 'Continue'
+    try {
+        $token = [string](& $docker run --network none --log-driver none --no-healthcheck `
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --entrypoint /bin/sh --rm $image -c $command)
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0 -or $token -cnotmatch '^[A-Za-z0-9_-]{43}$') {
+        Stop-Installer 1 (M 'healthos apple-token did not produce a credential file.' 'healthos apple-token bir belirte\u00e7 dosyas\u0131 olu\u015fturmad\u0131.')
+    }
+    return $token
 }
 
 function Initialize-BackupKey {
@@ -1509,6 +1963,238 @@ function Install-HostJobs {
     }
 }
 
+function Invoke-InstallerCompose {
+    param([string]$Docker, [string[]]$ComposeArguments, [string]$EnvFile)
+    $savedFile = $env:COMPOSE_FILE
+    $savedSeparator = $env:COMPOSE_PATH_SEPARATOR
+    if ($EnvFile -and -not ([string]$env:COMPOSE_ENV_FILES).Trim(',') -and
+            ($null -eq $env:COMPOSE_DISABLE_ENV_FILE -or
+                $env:COMPOSE_DISABLE_ENV_FILE -cin @('0', 'f', 'F', 'false', 'False', 'FALSE'))) {
+        $ComposeArguments = @('--env-file', $EnvFile) + $ComposeArguments
+    }
+    Push-Location $script:RepoDir
+    $env:COMPOSE_FILE = $null
+    $env:COMPOSE_PATH_SEPARATOR = $null
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Docker compose @ComposeArguments } finally {
+        $ErrorActionPreference = $previous
+        $env:COMPOSE_FILE = $savedFile
+        $env:COMPOSE_PATH_SEPARATOR = $savedSeparator
+        Pop-Location
+    }
+}
+
+function Stop-ComposePortRead {
+    Stop-Installer 1 (M 'Compose port check failed: unreadable Compose JSON or port model.' 'Compose port denetimi ba\u015far\u0131s\u0131z: Compose JSON \u00e7\u0131kt\u0131s\u0131 ya da port modeli okunamad\u0131.')
+}
+
+function Get-ComposeJsonScope {
+    param([hashtable]$Parent)
+    if (-not $Parent) { return 'project' }
+    switch ($Parent.Scope) {
+        'project' {
+            if ($Parent.Member -ceq 'services') { return 'services' }
+            if ($Parent.Member -ceq 'networks') { return 'networks' }
+        }
+        'services' { return 'service' }
+        'service' { if ($Parent.Member -ceq 'ports') { return 'ports' } }
+        'ports' { return 'port' }
+        'networks' { return 'network' }
+    }
+}
+
+function Get-ComposeReadableJson {
+    param([string]$Model)
+    # ConvertFrom-Json checks the document structure but loses duplicate keys. Scan its
+    # original tokens too: \G prevents skipping input and a quoted string is a single token.
+    # Returns $null for a rejected model, otherwise the model to give ConvertFrom-Json.
+    # ConvertFrom-Json (Windows PowerShell 5.1 and PowerShell 7 without -AsHashtable, which
+    # 5.1 lacks) refuses keys that differ only in case, but Compose emits them in objects
+    # this check never reads, such as environment: {HTTP_PROXY, http_proxy}. Only there,
+    # a key that case-insensitively repeats an earlier, different key of its object is
+    # renamed to a placeholder. A string stays a string, so the JSON grammar ConvertFrom-Json
+    # validates is unchanged, and keys in inspected objects are never renamed.
+    $pattern = @'
+(?x)\G[ \t\r\n]*(?:
+    "(?<name>(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|[^"\\\x00-\x1f])*)" (?<member>[ \t\r\n]*:)?
+    | (?<container>[{}\[\]])
+    | (?<comma>,) | : | true | false | null | -?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?
+)
+'@
+    $frames = [Collections.Generic.Stack[hashtable]]::new()
+    $readable = [Text.StringBuilder]::new($Model.Length)
+    $copied = 0
+    $placeholders = 0
+    $end = 0
+    $afterComma = $false
+    foreach ($token in [regex]::Matches($Model, $pattern)) {
+        $end = $token.Index + $token.Length
+        $container = $token.Groups['container'].Value
+        $frame = if ($frames.Count) { $frames.Peek() }
+        if ($container -cin @('{', '[')) {
+            $scope = Get-ComposeJsonScope $frame
+            if (($container -eq '[') -ne ($scope -eq 'ports')) { $scope = '' }
+            $frames.Push(@{
+                Scope = $scope; Member = ''; Object = ($container -eq '{')
+                Keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                Folded = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+            })
+        } elseif ($container -cin @('}', ']')) {
+            if ($afterComma) { return $null }
+            [void]$frames.Pop()
+        } elseif ($frame -and $frame.Scope -and $frame.Scope -ne 'ports' -and $token.Groups['member'].Success) {
+            $name = $token.Groups['name'].Value
+            # Like the Unix check, expect literal names in inspected objects.
+            if ($name.Contains('\') -or -not $frame.Keys.Add($name)) { return $null }
+            $frame.Member = $name
+        } elseif ($frame -and -not $frame.Scope -and $frame.Object -and $token.Groups['member'].Success) {
+            $name = $token.Groups['name']
+            $first = $null
+            if (-not $frame.Folded.TryGetValue($name.Value, [ref]$first)) {
+                $frame.Folded.Add($name.Value, $name.Value)
+            } elseif ($first -cne $name.Value) {
+                do { $placeholder = "healthos-case-key-$placeholders"; $placeholders++ } while ($Model.IndexOf($placeholder, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+                [void]$readable.Append($Model, $copied, $name.Index - $copied).Append($placeholder)
+                $copied = $name.Index + $name.Length
+            }
+        } elseif ($frame -and $token.Groups['name'].Value.Contains('\')) {
+            # The awk parser treats these fields as literal Compose values.
+            if (($frame.Scope -eq 'service' -and $frame.Member -ceq 'network_mode') -or
+                ($frame.Scope -eq 'network' -and $frame.Member -cin @('driver', 'name')) -or
+                ($frame.Scope -eq 'port' -and $frame.Member -cin @('host_ip', 'published'))) { return $null }
+        }
+        $afterComma = $token.Groups['comma'].Success
+    }
+    if ($frames.Count -ne 0 -or $Model.Substring($end) -cnotmatch '\A[ \t\r\n]*\z') { return $null }
+    return $readable.Append($Model, $copied, $Model.Length - $copied).ToString()
+}
+
+function Get-ComposeProperty {
+    param([pscustomobject]$Object, [string]$Name)
+    $property = $Object.PSObject.Properties[$Name]
+    if ($property -and $property.Name -ceq $Name) { return $property }
+}
+
+function Get-ComposeNetworkViolations {
+    param([pscustomobject]$Project)
+    $networks = Get-ComposeProperty $Project 'networks'
+    if (-not $networks) { return }
+    if ($networks.Value -isnot [pscustomobject]) { Stop-ComposePortRead }
+    foreach ($network in $networks.Value.PSObject.Properties) {
+        if ($network.Value -isnot [pscustomobject]) { Stop-ComposePortRead }
+        if ($network.Name -ceq 'host') { "$($network.Name)`t-`tnetwork name: host" }
+        $name = Get-ComposeProperty $network.Value 'name'
+        $driver = Get-ComposeProperty $network.Value 'driver'
+        $external = Get-ComposeProperty $network.Value 'external'
+        if (($name -and $name.Value -isnot [string]) -or ($driver -and $driver.Value -isnot [string]) -or
+            ($external -and $external.Value -isnot [bool])) { Stop-ComposePortRead }
+        if ($name -and $name.Value -ceq 'host') { "$($network.Name)`t-`tname: host" }
+        if ($driver -and $driver.Value -cne 'bridge') {
+            $setting = if ($driver.Value) { $driver.Value } else { '""' }
+            "$($network.Name)`t-`tdriver: $setting"
+        }
+        if ($external -and $external.Value) { "$($network.Name)`t-`texternal: true" }
+    }
+}
+
+function Get-ComposePortViolations {
+    param([string]$Model)
+    if (-not $Model.TrimStart().StartsWith('{')) { Stop-ComposePortRead }
+    $readable = Get-ComposeReadableJson $Model
+    if ($null -eq $readable) { Stop-ComposePortRead }
+    try {
+        $project = ConvertFrom-Json -InputObject $readable -ErrorAction Stop
+    } catch [System.ArgumentException], [System.InvalidOperationException] {
+        Stop-ComposePortRead
+    }
+    $services = Get-ComposeProperty $project 'services'
+    if (-not $services -or $services.Value -isnot [pscustomobject]) { Stop-ComposePortRead }
+    $serviceNames = @($services.Value.PSObject.Properties | ForEach-Object { $_.Name })
+    foreach ($service in $services.Value.PSObject.Properties) {
+        if ($service.Value -isnot [pscustomobject]) { Stop-ComposePortRead }
+        $mode = Get-ComposeProperty $service.Value 'network_mode'
+        if ($mode) {
+            if ($mode.Value -isnot [string]) { Stop-ComposePortRead }
+            if ($mode.Value -cnotin @('', 'bridge', 'none') -and
+                -not ($mode.Value.Length -gt 8 -and $mode.Value.StartsWith('service:', [StringComparison]::Ordinal) -and
+                    $mode.Value.Substring(8) -cin $serviceNames)) {
+                "$($service.Name)`t-`tnetwork_mode: $($mode.Value)"
+            }
+        }
+        $ports = Get-ComposeProperty $service.Value 'ports'
+        if (-not $ports) { continue }
+        if ($ports.Value -isnot [array]) { Stop-ComposePortRead }
+        foreach ($port in $ports.Value) {
+            if ($port -isnot [pscustomobject]) { Stop-ComposePortRead }
+            $target = Get-ComposeProperty $port 'target'
+            $address = Get-ComposeProperty $port 'host_ip'
+            $published = Get-ComposeProperty $port 'published'
+            if (-not $target -or ($target.Value -isnot [int] -and $target.Value -isnot [long]) -or $target.Value -le 0 -or
+                    ($address -and $address.Value -isnot [string]) -or
+                    ($published -and ($published.Value -isnot [string] -or $published.Value -cnotmatch '\A[0-9]+(-[0-9]+)?\z'))) {
+                Stop-ComposePortRead
+            }
+            $bindHost = '*'
+            $bindPort = '*'
+            if ($address -and $address.Value) { $bindHost = $address.Value }
+            if ($bindHost -cin @('127.0.0.1', '::1')) { continue }
+            if ($bindHost.Contains(':')) { $bindHost = "[$bindHost]" }
+            if ($published) { $bindPort = $published.Value }
+            "$($service.Name)`t$($target.Value)`t${bindHost}:$bindPort"
+        }
+    }
+    Get-ComposeNetworkViolations $project
+}
+
+function Test-ComposePorts {
+    param([string]$EnvFile, [switch]$Preliminary)
+    $docker = Find-Tool 'docker'
+    if (-not $docker) {
+        if ($DryRun -or $NoStart) {
+            Say-Warn (M 'Compose port check unavailable: Docker is not installed.' 'Compose port denetimi yap\u0131lamad\u0131: Docker kurulu de\u011fil.')
+            return
+        }
+        Stop-Installer 2 (M 'Compose port check requires Docker.' 'Compose port denetimi i\u00e7in Docker gerekir.')
+    }
+    $model = Invoke-InstallerCompose $docker @('config', '--format', 'json') -EnvFile $EnvFile
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Installer 1 (M 'Compose port check failed: docker compose config could not resolve the configuration.' 'Compose port denetimi ba\u015far\u0131s\u0131z: docker compose config yap\u0131land\u0131rmay\u0131 \u00e7\u00f6zemedi.')
+    }
+    $violations = @(Get-ComposePortViolations ($model -join "`n"))
+    if ($violations.Count -eq 0) {
+        if (-not $Preliminary) { Say (M 'Compose port check passed.' 'Compose port denetimi ge\u00e7ti.') Green }
+        return
+    }
+    $settings = @(Invoke-InstallerCompose $docker @('config', '--environment') -EnvFile $EnvFile |
+        Where-Object { $_ -cmatch '^COMPOSE_(FILE|PROFILES)=' })
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Installer 1 (M 'Compose port check failed: could not read Compose file and profile settings.' 'Compose port denetimi ba\u015far\u0131s\u0131z: Compose dosya ve profil ayarlar\u0131 okunamad\u0131.')
+    }
+    $files = $settings -clike 'COMPOSE_FILE=*'
+    $profiles = $settings -clike 'COMPOSE_PROFILES=*'
+    $context = "COMPOSE_FILE=$($files -creplace '^COMPOSE_FILE='), COMPOSE_PROFILES=$($profiles -creplace '^COMPOSE_PROFILES=')"
+    foreach ($violation in $violations) {
+        $service, $target, $binding = $violation -split "`t", 3
+        if ($target -ne '-') {
+            Say-Warn ((M 'Compose service {0}, container port {1}, host binding {2} ({3}). Start the port binding with 127.0.0.1:.' 'Compose servisi {0}, konteyner portu {1}, ana makine ba\u011flamas\u0131 {2} ({3}). Port ba\u011flamas\u0131n\u0131 127.0.0.1: ile ba\u015flat\u0131n.') -f $service, $target, $binding, $context)
+        } elseif ($binding -clike 'network_mode:*') {
+            Say-Warn ((M 'Compose service {0} uses {1} ({2}).' 'Compose servisi {0}, {1} kullan\u0131yor ({2}).') -f $service, $binding, $context)
+        } else {
+            Say-Warn ((M 'Compose network {0} uses {1} ({2}).' 'Compose a\u011f\u0131 {0}, {1} kullan\u0131yor ({2}).') -f $service, $binding, $context)
+        }
+    }
+    if (-not $AllowNonLoopbackPorts) {
+        Stop-Installer 1 (M 'Compose port check blocked startup. Use -AllowNonLoopbackPorts only to accept the listed bindings or network settings explicitly.' 'Compose port denetimi ba\u015flatmay\u0131 engelledi. Listelenen ba\u011flamalar\u0131 veya a\u011f ayarlar\u0131n\u0131 bilerek kabul etmek i\u00e7in -AllowNonLoopbackPorts kullan\u0131n.')
+    }
+}
+
+function Test-AppleTokenContainerNeeded {
+    if ($DryRun -or $NoStart -or $script:AppleReceiverChoice -ne 'yes') { return $false }
+    $tokenFile = Get-EnvValue 'APPLE_RECEIVER_TOKEN_HOST_FILE'
+    return ($tokenFile -and -not (Test-Path -LiteralPath $tokenFile -PathType Leaf))
+}
+
 function Start-Stack {
     Say-Step (M 'Starting HealthOS' 'HealthOS ba\u015flat\u0131l\u0131yor')
     if ($DryRun) {
@@ -1516,35 +2202,17 @@ function Start-Stack {
         Say-Plan ((M 'wait for http://127.0.0.1:{0}/health/live' 'http://127.0.0.1:{0}/health/live beklenir') -f (Get-AppPort))
         return $true
     }
-    $docker = Find-Tool 'docker'
     # The host owns the backup metadata directory; create it before Compose would.
     $statusDir = Get-EnvValue 'BACKUP_STATUS_HOST_DIR'
     if (-not $statusDir) { $statusDir = './backup-status' }
     $statusDir = Resolve-HealthOSPath -Path $statusDir -Base $script:RepoDir
     if (-not (Test-Path -LiteralPath $statusDir -PathType Container)) { New-Item -ItemType Directory -Path $statusDir -Force | Out-Null }
     Say (M 'The first build downloads and builds the images; this takes a few minutes.' '\u0130lk derleme imajlar\u0131 indirip olu\u015fturur; birka\u00e7 dakika s\u00fcrer.')
-    # Compose must read COMPOSE_FILE from .env; a value in this shell would override it.
-    $savedFile = $env:COMPOSE_FILE
-    $savedSeparator = $env:COMPOSE_PATH_SEPARATOR
-    $code = 1
-    Push-Location $script:RepoDir
-    [System.Environment]::SetEnvironmentVariable('COMPOSE_FILE', $null, 'Process')
-    [System.Environment]::SetEnvironmentVariable('COMPOSE_PATH_SEPARATOR', $null, 'Process')
-    try {
-        $previous = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            & $docker compose up -d --build | Out-Host
-            $code = $LASTEXITCODE
-        } finally {
-            $ErrorActionPreference = $previous
-        }
-    } finally {
-        if ($savedFile) { $env:COMPOSE_FILE = $savedFile }
-        if ($savedSeparator) { $env:COMPOSE_PATH_SEPARATOR = $savedSeparator }
-        Pop-Location
-    }
-    if ($code -ne 0) {
+    if (-not (Test-DockerEngine)) { Test-ComposePorts -Preliminary }
+    Test-Docker
+    Test-ComposePorts
+    Invoke-InstallerCompose (Find-Tool 'docker') @('up', '-d', '--build') | Out-Host
+    if ($LASTEXITCODE -ne 0) {
         Stop-Installer 1 (M 'docker compose up failed. See: docker compose logs --tail=100 app (in the checkout). Fix the cause and run the installer again; it is safe to repeat.' 'docker compose up ba\u015far\u0131s\u0131z. Bak\u0131n: docker compose logs --tail=100 app (kurulum klas\u00f6r\u00fcnde). Nedeni giderip kurulumu yeniden \u00e7al\u0131\u015ft\u0131r\u0131n; tekrarlamak g\u00fcvenlidir.')
     }
     $url = "http://127.0.0.1:$(Get-AppPort)/health/live"
@@ -1601,10 +2269,11 @@ function Test-DetachedCheckout {
 }
 
 function Show-Summary {
-    param([bool]$Started, [string[]]$Missing)
+    param([bool]$Started, [string[]]$Missing, [switch]$UnverifiedSource)
     $port = Get-AppPort
     $url = "http://localhost:$port"
     Say-Step (M 'Summary' '\u00d6zet')
+    if ($UnverifiedSource) { Show-UnverifiedSource }
     if ($DryRun) {
         Say ((M '  Dry run finished: nothing was installed or started. Preview: {0}' '  Deneme bitti: hi\u00e7bir \u015fey kurulmad\u0131 ya da ba\u015flat\u0131lmad\u0131. \u00d6nizleme: {0}') -f $script:EnvResult)
     } elseif ($Started) {
@@ -1718,6 +2387,7 @@ function Initialize-InstallerState {
     $script:InstallSources = @()
     $script:SourcesSetting = 'none'
     $script:RepoDir = ''
+    $script:CheckoutCloned = $false
     $script:EnvExisted = $false
     $script:EnvLines = $null
     $script:EnvSet = New-Object System.Collections.Generic.List[string]
@@ -1739,6 +2409,7 @@ function Initialize-InstallerState {
     $script:UmayChoice = 'no'
     $script:BackupsExplicit = $false
     $script:UmayExplicit = $false
+    $script:ProfileSexChoice = 'skip'
     $script:BackupKey = ''
     $script:BackupPubKey = ''
 }
@@ -1758,12 +2429,22 @@ function Invoke-HealthOSInstaller {
     if (-not $arch) { $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
     Say ((M 'Detected: {0} ({1})' 'Alg\u0131lanan: {0} ({1})') -f (Get-HostLabel), $arch)
     if ($noTerminal) { Say (M 'No terminal for questions: continuing with options and defaults.' 'Soru i\u00e7in terminal yok: se\u00e7enekler ve varsay\u0131lanlarla devam ediliyor.') }
-    if ($DryRun) { Say (M 'Dry run: every action is printed, nothing is changed.' 'Deneme \u00e7al\u0131\u015fmas\u0131: her ad\u0131m yaz\u0131l\u0131r, hi\u00e7bir \u015fey de\u011fi\u015ftirilmez.') }
+    if ($DryRun) { Say (M 'Dry run: no cloning or installation. An existing checkout can produce a private .env preview and use temporary tag verification files.' 'Deneme \u00e7al\u0131\u015fmas\u0131: klonlama ve kurulum yap\u0131lmaz. Var olan klonda \u00f6zel bir .env \u00f6nizlemesi ve ge\u00e7ici etiket do\u011frulama dosyalar\u0131 olu\u015fturulabilir.') }
     if (-not (Test-IsWindowsHost) -and -not $DryRun) {
         Stop-Installer 2 ((M 'install.ps1 installs HealthOS on Windows. On {0} use install.sh: curl -fsSL {1} | bash' 'install.ps1 HealthOS''u Windows''a kurar. {0} \u00fczerinde install.sh kullan\u0131n: curl -fsSL {1} | bash') -f (Get-HostLabel), (Get-InstallShUrl))
     }
     Select-Platform
     $script:RepoDir = Resolve-Checkout
+    if (-not $script:CheckoutCloned) {
+        if ($script:CheckReleaseTag) { Install-VerifiedRelease $script:RepoDir }
+        else {
+            Confirm-CheckoutCommit $script:RepoDir
+            Confirm-CheckoutWorktree $script:RepoDir
+        }
+        if (-not (Test-Checkout $script:RepoDir)) {
+            Stop-Installer 1 ((M '{0} is missing required HealthOS files.' '{0} i\u00e7inde HealthOS i\u00e7in gereken dosyalar eksik.') -f $script:RepoDir)
+        }
+    }
     Say ((M 'Checkout: {0}' 'Kurulum klas\u00f6r\u00fc: {0}') -f $script:RepoDir)
     . (Join-Path (Join-Path (Join-Path $script:RepoDir 'deploy') 'windows') 'common.ps1')
     $script:EnvLines = $null
@@ -1773,19 +2454,28 @@ function Invoke-HealthOSInstaller {
     Select-Sources
     Select-SourceDetails
     Select-HostJobs
+    Select-ProfileSex
     Confirm-Plan
     Test-HostJobTools
     Update-EnvSettings
+    $needsTokenContainer = Test-AppleTokenContainerNeeded
+    if (-not $needsTokenContainer) { Initialize-AppleToken }
     Write-EnvFile
     # GitHub Actions: masked before any later line could show the token.
     Write-CiMask (Get-EnvValue 'APP_UI_TOKEN')
+    if ($needsTokenContainer) {
+        Test-ComposePorts -Preliminary
+        Test-Docker
+        Initialize-AppleToken
+    }
     Save-GarminKey
-    Initialize-AppleToken
-    Install-HostJobs
+    if ($DryRun) { Test-ComposePorts -EnvFile $script:EnvResult }
+    elseif ($NoStart) { Test-ComposePorts }
     $missing = Get-MissingProduction
     $started = $false
     if ($missing.Count -eq 0 -and -not $NoStart) { $started = [bool](@(Start-Stack)[-1]) }
-    Show-Summary -Started $started -Missing $missing
+    Install-HostJobs
+    Show-Summary -Started $started -Missing $missing -UnverifiedSource:$script:UnverifiedSource
     return 0
 }
 
@@ -1796,7 +2486,7 @@ function Confirm-Plan {
     $modeLabel = $script:InstallMode
     if ($modeLabel -eq 'trial') { $modeLabel += (M ' (look around only: no backups, do not keep data)' ' (yaln\u0131z g\u00f6z atmak i\u00e7in: yedek yok, veri saklamay\u0131n)') }
     Say ''
-    Say ((M 'Plan: platform windows, mode {0}, sources {1}, backups {2}, autostart {3}, Umay {4}; checkout {5}.' 'Plan: platform windows, kip {0}, kaynaklar {1}, yedek {2}, otomatik ba\u015flatma {3}, Umay {4}; klas\u00f6r {5}.') -f $modeLabel, $sources, (ConvertTo-YesNoLabel $script:BackupsChoice), (ConvertTo-YesNoLabel $script:AutostartChoice), (ConvertTo-YesNoLabel $script:UmayChoice), $script:RepoDir)
+    Say ((M 'Plan: platform windows, mode {0}, sources {1}, backups {2}, autostart {3}, Umay {4}, profile sex {6}; checkout {5}.' 'Plan: platform windows, kip {0}, kaynaklar {1}, yedek {2}, otomatik ba\u015flatma {3}, Umay {4}, profil cinsiyeti {6}; klas\u00f6r {5}.') -f $modeLabel, $sources, (ConvertTo-YesNoLabel $script:BackupsChoice), (ConvertTo-YesNoLabel $script:AutostartChoice), (ConvertTo-YesNoLabel $script:UmayChoice), $script:RepoDir, (Get-ProfileSexPlan))
     if ((Read-YesNo (M 'Go ahead?' 'Devam edilsin mi?') 'yes') -ne 'yes') {
         Stop-Installer 0 (M 'Nothing was changed.' 'Hi\u00e7bir \u015fey de\u011fi\u015ftirilmedi.')
     }

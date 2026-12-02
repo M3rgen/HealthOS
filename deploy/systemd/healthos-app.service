@@ -1,0 +1,38 @@
+[Unit]
+Description=HealthOS managed application
+After=network-online.target healthos-plugin-migrations.service
+Wants=network-online.target healthos-plugin-migrations.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=healthos
+Group=healthos
+WorkingDirectory=/opt/healthos
+EnvironmentFile=/etc/healthos/app.env
+Environment=APP_HOST=127.0.0.1
+Environment=HEALTHOS_PLUGIN_STATE_DIR=/var/lib/healthos/plugins/state
+Environment=HEALTHOS_PLUGIN_SECRETS_DIR=/var/lib/healthos/plugins/secrets
+Environment=HEALTHOS_PLUGIN_CODE_DIR=/var/lib/healthos/plugins/code
+Environment=HEALTHOS_PLUGIN_MIGRATION_SOCKET=/run/healthos-plugins/migrate.sock
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/healthos/.venv/bin/python -m scripts.start_plugin_app
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/healthos/plugins/state /var/lib/healthos/plugins/secrets
+InaccessiblePaths=-/etc/healthos -/var/lib/healthos/plugin-helper -/opt/healthos/.env -/opt/healthos/backups -/opt/healthos/backup-status -/run/docker.sock
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

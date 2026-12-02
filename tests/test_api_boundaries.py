@@ -14,9 +14,9 @@ MAY_IMPORT = {
     "services": {"parsers", "models", "schemas", "db", "google_health", "garmin", "apple", "core"},
     "sync": {"services", "models", "db", "google_health", "core"},
     "parsers": {"core"},
+    "apple": set(),
     "google_health": {"core"},
     "garmin": {"core"},
-    "apple": {"core", "google_health"},  # GitHub-only Apple extension (export and HAE parsers)
     "schemas": set(),
     "models": {"db", "core"},
     "db": {"core"},

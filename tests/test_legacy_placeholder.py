@@ -9,8 +9,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
 from sqlalchemy import create_engine, text
-from support.apple_main_line import main_line_migrations  # noqa: F401
-from support.migration_chain import HEAD
+from support.migration_chain import HEAD, PLUGIN_SENDING, assert_known_heads_merge
 
 from app.core.config import get_settings
 
@@ -18,10 +17,6 @@ LEGACY = "20261107_a001"
 PLACEHOLDER = "20261109_p001"
 # The merge revision of the Apple line; later revisions build on it (HEAD is the real head).
 MERGE = "20261109_0029"
-
-# GitHub-only Apple extension: the main line's chain, without the extension's revisions
-# (EXTENSION_REVISIONS in support/apple_main_line.py).
-pytestmark = pytest.mark.usefixtures("main_line_migrations")
 
 
 @pytest.fixture
@@ -47,15 +42,16 @@ def test_placeholder_has_its_own_identity():
     assert script.get_revision(MERGE).down_revision == ("20261108_0028", PLACEHOLDER)
 
 
-def test_upgraded_legacy_placeholder_has_no_schema_drift(migration_database):
+def test_resolved_placeholder_upgrades_without_schema_drift(migration_database):
     config, engine = migration_database
     command.upgrade(config, PLACEHOLDER)
-    with engine.begin() as connection:
-        connection.execute(
-            text("UPDATE alembic_version SET version_num = :legacy"), {"legacy": LEGACY}
-        )
     command.upgrade(config, "head")
     command.check(config)
+
+
+def test_upgrade_merges_both_known_heads(migration_database):
+    config, engine = migration_database
+    assert_known_heads_merge(config, engine)
 
 
 @pytest.mark.parametrize("stamp", [LEGACY, PLACEHOLDER, "20261108_0028", MERGE])
@@ -77,9 +73,27 @@ def test_upgrade_preserves_existing_rows_schema_and_guards(migration_database, s
         schema = connection.execute(
             text("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'apple_payloads'")
         ).all()
-    command.upgrade(config, "head")
+    if stamp == LEGACY:
+        with engine.connect() as connection:
+            entire_schema = connection.exec_driver_sql(
+                "SELECT * FROM sqlite_master ORDER BY name"
+            ).all()
+        with pytest.raises(RuntimeError, match="Apple archive is incomplete for 20261107_a001"):
+            command.upgrade(config, "head")
+        with engine.connect() as connection:
+            assert (
+                connection.exec_driver_sql("SELECT * FROM sqlite_master ORDER BY name").all()
+                == entire_schema
+            )
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == LEGACY
+            assert connection.execute(text("SELECT * FROM apple_payloads")).all() == [
+                (1, b"\x01\x02\x03")
+            ]
+        return
+    # The deliberately incomplete archive exercises the bridge, before 0048 validates it.
+    command.upgrade(config, PLUGIN_SENDING)
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == PLUGIN_SENDING
         assert connection.execute(text("SELECT * FROM apple_payloads")).all() == [
             (1, b"\x01\x02\x03")
         ]
@@ -90,7 +104,7 @@ def test_upgrade_preserves_existing_rows_schema_and_guards(migration_database, s
             == schema
         )
     command.downgrade(config, PLACEHOLDER)
-    command.upgrade(config, "head")
+    command.upgrade(config, PLUGIN_SENDING)
     with engine.connect() as connection:
         assert connection.execute(text("SELECT * FROM apple_payloads")).all() == [
             (1, b"\x01\x02\x03")

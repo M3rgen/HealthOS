@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import Settings
+from app.db import conflicts
 from app.google_health.client import Page
 from app.google_health.data_types import REGISTRY
 from app.models.state import JobStatus, RawHealthData, SyncState
@@ -72,7 +73,7 @@ def _stored_then_deadlocks(monkeypatch, failures: int) -> list[int]:
         return stats
 
     monkeypatch.setattr(ingestion, "store_page", store)
-    monkeypatch.setattr(errors, "CONFLICT_BACKOFF", 0)
+    monkeypatch.setattr(conflicts, "CONFLICT_BACKOFF", 0)
     return calls
 
 

@@ -37,3 +37,27 @@ log entry goes through the same secret redaction as the server's logs. Google co
 | `healthos garmin-status` | Enabled, key file present, last success/error, per kind | [Garmin Connect Personal API](garmin.md#garmin-connect-personal-api) |
 | `healthos garmin-pull` (`--kind <kind>`) | One incremental run | [Garmin Connect Personal API](garmin.md#garmin-connect-personal-api) |
 | `healthos garmin-backfill --since <date>` (`--until`, `--dry-run`, `--kind`) | Chunks the range per kind by its limits and keeps a checkpoint per kind | [Garmin Connect Personal API](garmin.md#garmin-connect-personal-api) |
+| `healthos apple-import PATH` | Import the Health app's export ZIP or XML | [Apple Health CLI](apple.md#cli) |
+| `healthos apple-status` | Show Apple Health file import and phone receiver status as JSON | [Apple Health CLI](apple.md#cli) |
+| `healthos apple-normalize` (`--since YYYY-MM-DD`) | Replay the latest record versions from the Apple archive | [Apple Health CLI](apple.md#cli) |
+| `healthos apple-replay-pending` | Process stored Apple phone deliveries awaiting a receipt | [Apple Health CLI](apple.md#cli) |
+| `healthos apple-token [--file PATH] [--rotate]` | Create a mode-0600 phone receiver token file without printing the token. With no `--file`, use `APPLE_RECEIVER_TOKEN_FILE`. `--rotate` atomically replaces the file. | [Apple phone receiver](apple.md#phone-receiver) |
+
+## Plugin commands
+
+Run `healthos plugin --help` for the command group. The authoring commands work offline
+with the installed HealthOS CLI. Creating and sharing projects use local Git. See the [plugin standard](../plugins/STANDARD.md).
+
+| Command | Effect |
+|---|---|
+| `plugin new PLUGIN DESTINATION --repository URL` | Creates a starter project with tests and a local Git release tag. |
+| `plugin check PATH` and `plugin check INDEX.json` | Checks a plugin project or a registry index against the host contract. |
+| `plugin share PATH --tag TAG` | Opens a prefilled issue for the author to review and submit. Prints the link when piped or when a browser is unavailable. |
+| `plugin token PLUGIN SECRET` | Generates a token and prints it once. Use `--file PATH` to adopt a private source file and `--rotate` to rotate. |
+| `plugin import PLUGIN HANDLER PATH` | Streams a local file to its registered importer, with progress on stderr and a JSON summary on stdout. |
+| `plugin status PLUGIN` and `plugin replay PLUGIN --since YYYY-MM-DD` | Shows receiver and import status, or rebuilds projections from archived records starting at the given UTC date. |
+| `plugin safe-mode`, `plugin disable PLUGIN` and `plugin remove PLUGIN` | Selects safe boot or requests recovery through the core lifecycle. |
+| `plugin serve` and `plugin dev PATH` | Requests a loopback server from the supervisor. Development mode accepts a trusted local project. |
+
+The operator and server commands require a configured plugin runtime or supervisor.
+Without that binding they exit with `plugin_runtime_unavailable`.

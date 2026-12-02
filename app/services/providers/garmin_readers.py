@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -28,10 +29,16 @@ from app.models.health import (
     SleepSession,
     Steps,
 )
-from app.services.readers import HistoryMetric, checked_dates, daily_window
-from app.services.readers.dashboard_rows import DAILY_METRICS
-from app.services.readers.reading import ArchiveBounds, WorkoutRecord
-from app.services.shared.finite_math import finite_number
+from app.services.readers import (
+    DAILY_METRICS,
+    ArchiveBounds,
+    ArchiveTrace,
+    HistoryMetric,
+    WorkoutRecord,
+    checked_dates,
+    daily_window,
+)
+from app.services.shared import finite_number
 
 from .garmin_daily_values import SCALARS, scalar_values
 from .garmin_file_archive import file_counts
@@ -57,6 +64,13 @@ def _day_of(row_key: str | None) -> date | None:
         return None
 
 
+@dataclass(frozen=True)
+class DailyReading:
+    metrics: Collection[str]
+    provider: str
+    trace: ArchiveTrace | None = None
+
+
 async def daily_values(
     session: AsyncSession,
     first: date,
@@ -66,32 +80,52 @@ async def daily_values(
     metrics: Collection[str] = DAILY_METRICS,
     provider: str = GARMIN,
 ) -> dict[date, dict[str, float]]:
+    return await read_daily_values(session, first, last, zone, DailyReading(metrics, provider))
+
+
+async def read_daily_values(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    zone: ZoneInfo,
+    reading: DailyReading,
+) -> dict[date, dict[str, float]]:
     """day -> {metric: value} from Garmin's daily rows: ``steps`` (the civil day's total),
     ``resting_bpm``, ``hrv_ms`` and ``spo2`` by the record's calendar day, ``sleep_seconds``
     by the night's wake-up day in ``zone`` (the dashboard's rule), asleep time estimated as
     the dashboard does from the stage columns (``sleep_estimate``). Only ``metrics`` are read.
     ``provider`` reads another provider's rows of the same shape (the sample data, ``DEMO``)."""
+    metrics, provider, trace = reading.metrics, reading.provider, reading.trace
     days: dict[date, dict[str, float]] = {}
 
-    def put(day: date | None, metric: str, value: float | None) -> None:
-        if day is not None and value is not None and first <= day <= last:
-            days.setdefault(day, {})[metric] = value
-
-    if "steps" in metrics:
-        async for key, value in step_values(session, first, last, provider):
-            put(_day_of(key), "steps", value)
-    for metric in SCALARS:
-        if metric in metrics:
-            async for key, value in scalar_values(session, metric, first, last, provider):
-                put(_day_of(key), metric, value)
+    for metric in ("steps", *SCALARS):
+        if metric not in metrics:
+            continue
+        evidence = {} if trace is not None else None
+        stream = (
+            step_values(session, first, last, provider, evidence=evidence)
+            if metric == "steps"
+            else scalar_values(session, metric, first, last, provider, evidence=evidence)
+        )
+        async with aclosing(stream) as values:
+            async for key, value in values:
+                day = _day_of(key)
+                origin = evidence.pop(key) if evidence is not None else None
+                if day is not None and first <= day <= last:
+                    days.setdefault(day, {})[metric] = value
+                    if trace is not None and origin is not None:
+                        trace.scalars[day, metric, provider] = origin
     if "sleep_seconds" not in metrics:
         return days
     # Sleep by wake-up day: the nights that end inside the window's civil days.
     start = datetime.combine(first, time.min, zone).astimezone(UTC)
     stop = datetime.combine(last + timedelta(days=1), time.min, zone).astimezone(UTC)
-    async with aclosing(iter_sleep_days(session, start, stop, zone, provider)) as values:
+    async with aclosing(
+        iter_sleep_days(session, start, stop, zone, provider, trace=trace)
+    ) as values:
         async for day, seconds in values:
-            put(day, "sleep_seconds", seconds)
+            if first <= day <= last:
+                days.setdefault(day, {})["sleep_seconds"] = seconds
     return days
 
 
@@ -106,7 +140,7 @@ async def workouts(
     session: AsyncSession, start: datetime, stop: datetime, provider: str = GARMIN
 ) -> list[WorkoutRecord]:
     """Garmin's exercise sessions starting in ``[start, stop)`` as workout rows (the shape of
-    ``app.services.readers.current_workouts.current_workout``, source ``GARMIN``)."""
+    ``app.services.readers.current_workouts.read_current_workouts``, source ``GARMIN``)."""
     found: list[WorkoutRecord] = []
     async for row, calories, distance, duration in workout_values(session, start, stop, provider):
         begin, end = as_utc(row.start_time), as_utc(row.end_time)
@@ -149,7 +183,7 @@ async def activity_windows(
         )
         .order_by(ExerciseSession.start_time)
     )
-    return [(as_utc(begin), as_utc(end)) for begin, end in rows.tuples()]
+    return [(as_utc(begin), as_utc(end)) for begin, end in rows]
 
 
 # The physical time of a Garmin record in each normalized table Cihazlarım reads.
@@ -170,7 +204,7 @@ def _current(model: Dated) -> tuple[ColumnElement[bool], ...]:
 
 def newest_since(
     model: Dated, column: InstrumentedAttribute[datetime], since: datetime
-) -> Select[tuple[datetime]]:
+) -> Select[datetime]:
     """The newest ``column`` at or after ``since`` of a current, non-quarantined Garmin row,
     as an ordered walk that stops at the first qualifying row. ``max()`` cannot do this:
     ``current_row``'s ``NOT EXISTS`` becomes an anti-join, which keeps PostgreSQL from
@@ -198,16 +232,12 @@ async def archive_summary(
     time, the last successful pull and the newest normalized data time; None when the archive
     has no Garmin record at all."""
     kinds = (
-        (
-            await session.execute(
-                select(GarminRawRecord.kind, func.min(GarminRawRecord.first_seen_at)).group_by(
-                    GarminRawRecord.kind
-                )
+        await session.execute(
+            select(GarminRawRecord.kind, func.min(GarminRawRecord.first_seen_at)).group_by(
+                GarminRawRecord.kind
             )
         )
-        .tuples()
-        .all()
-    )
+    ).all()
     if not kinds:
         return None
     pulls = (await session.scalars(select(GarminPullState.last_success_at))).all()

@@ -29,7 +29,7 @@ const hooks = registerHooks({
 const body = await import(bodyURL);
 hooks.deregister();
 
-function environment(t, { unavailable = false, clientHeight = 500 } = {}) {
+function environment(t, { unavailable = false, clientHeight = 500, figure = undefined } = {}) {
   const events = () => ({
     listeners: new Map(),
     addEventListener(type, callback) { this.listeners.set(type, callback); },
@@ -55,6 +55,7 @@ function environment(t, { unavailable = false, clientHeight = 500 } = {}) {
     render: t.mock.fn(), setAnimationLoop(callback) { this.frame = callback; },
   };
   let resize, modelRequest;
+  const modelRequests = [];
   const observer = { observe() {}, disconnect: t.mock.fn() };
   const values = {
     window: win, document: doc, matchMedia: () => reduced,
@@ -75,12 +76,12 @@ function environment(t, { unavailable = false, clientHeight = 500 } = {}) {
     textures.set(url, { texture, complete: () => complete(texture), dispose });
     return texture;
   });
-  t.mock.method(GLTFLoader.prototype, 'load', (url, complete, progress, fail) => { modelRequest = { url, complete, fail }; });
+  t.mock.method(GLTFLoader.prototype, 'load', (url, complete, progress, fail) => { modelRequest = { url, complete, fail }; modelRequests.push(modelRequest); });
   const container = { dataset: {}, clientWidth: 300, clientHeight, append: t.mock.fn(), getClientRects: () => [{}],
     replaceChildren(...children) { this.innerHTML = children.map(child => child.outerHTML).join(''); } };
-  const controller = body.createBody(container, true);
+  const controller = body.createBody(container, true, figure);
   t.after(() => controller.dispose());
-  return { controller, container, renderer, textures, reduced, win, doc, observer, envDispose,
+  return { controller, container, renderer, textures, reduced, win, doc, observer, envDispose, modelRequests,
     get request() { return modelRequest; }, resize: () => resize() };
 }
 
@@ -106,23 +107,25 @@ function model(t) {
 test('body.js retains exactly its public exports, including the original calculation references', () => {
   assert.deepEqual(Object.keys(body).sort(), ['DEFAULT_NORMAL_RELIEF', 'createBody', 'metricsToMorphs', 'normalReliefScale']);
   for (const key of ['metricsToMorphs', 'DEFAULT_NORMAL_RELIEF', 'normalReliefScale']) assert.equal(body[key], metrics[key]);
-  assert.deepEqual(body.metricsToMorphs({ bodyFatPct: 35, musclePct: 32 }), { fat: 1, muscle: -1, scale: 1 });
+  assert.deepEqual(body.metricsToMorphs({ bodyFatPct: 35, musclePct: 24 }), { fat: 1, muscle: -1, scale: 1 });
 });
 
 test('viewer applies pending metrics, metadata relief, material conversion, tween and motion controls', t => {
   // Tall enough at creation that the skin detail is requested (see the threshold test below).
   const env = environment(t, { clientHeight: 600 }), asset = model(t);
   const { controller, container, renderer, reduced } = env;
-  assert.deepEqual(Object.keys(controller).sort(), ['dispose', 'setBodyMetrics', 'setMotion']);
-  assert.equal(env.request.url, '/models/body.d736859b.glb');
+  assert.deepEqual(Object.keys(controller).sort(), ['dispose', 'setBodyMetrics', 'setFigure', 'setMotion']);
+  assert.equal(env.request.url, '/models/body-male.6d3e3553.glb');
   assert.equal(renderer.setPixelRatio.mock.calls[0].arguments[0], 1.75);
   assert.deepEqual([...env.textures.keys()], [
     '/assets/3d/pedestal-glow.webp', '/assets/skin/skin-detail-normal.webp', '/assets/skin/skin-detail-roughness.webp',
   ]);
   container.clientHeight = 500;
-  controller.setBodyMetrics({ bodyFatPct: 27.5, musclePct: 44, heightCm: 210 });
+  // 27.5 % fat → fat axis .5; 39.875 % muscle read at the basis 20 % fat is 44 % → muscle axis .5.
+  controller.setBodyMetrics({ bodyFatPct: 27.5, musclePct: 39.875, heightCm: 210 });
   env.request.complete({ scene: asset.scene });
   assert.equal(container.dataset.modelLoaded, 'true');
+  assert.equal(container.dataset.model, 'male');
   assert.equal(container.dataset.morphTargets, 'fat_high,fat_low,muscle_high,muscle_low');
   assert.deepEqual(asset.mesh.morphTargetInfluences, [.5, 0, .5, 0]);
   assert.equal(container.dataset.heightScale, '1.200');
@@ -154,7 +157,8 @@ test('viewer applies pending metrics, metadata relief, material conversion, twee
   reduced.matches = true; reduced.emit('change');
   controller.setMotion(true);
   controller.setBodyMetrics({ bodyFatPct: 8, musclePct: 32 });
-  assert.deepEqual(asset.mesh.morphTargetInfluences, [0, 1, 0, 1]);
+  // Lean and low-muscle together are held to the male corner limit, 1.25 in sum.
+  assert.deepEqual(asset.mesh.morphTargetInfluences, [0, .625, 0, .625]);
   renderer.frame(1700);
   assert.equal(container.dataset.rotationDegrees, '0.0');
   controller.dispose(); controller.dispose();
@@ -247,4 +251,45 @@ test('hidden document stops rotation immediately and visible document resumes it
   assert.notEqual(env.container.dataset.rotationDegrees, rotation);
   env.controller.dispose();
   assert.equal(env.doc.listeners.size, 0);
+});
+
+test('setFigure releases the shown model, fetches only the other one and ignores a stale arrival', t => {
+  const env = environment(t), first = model(t);
+  env.controller.setBodyMetrics({ weightKg: 92, bodyFatPct: 40 }); // fat_high for the female basis
+  env.request.complete({ scene: first.scene });
+  assert.equal(env.container.dataset.morphFat, '1.000'); // male basis: past its own fat_high too
+  env.controller.setFigure('male');
+  assert.equal(env.modelRequests.length, 1, 'the shown figure is not fetched again');
+  env.controller.setFigure('female');
+  assert.deepEqual(env.modelRequests.map(request => request.url), ['/models/body-male.6d3e3553.glb', '/models/body-female.02c401fc.glb']);
+  assert.equal(env.container.dataset.modelLoaded, undefined, 'the silhouette covers the swap');
+  assert.equal(first.geometryDispose.mock.calls.length, 1);
+  assert.equal(first.normalDispose.mock.calls.length, 1);
+  env.controller.setFigure('male');
+  const female = env.modelRequests[1], male = env.modelRequests[2];
+  const stale = model(t);
+  female.complete({ scene: stale.scene });
+  assert.equal(stale.geometryDispose.mock.calls.length, 1, 'a figure no longer asked for is released');
+  assert.equal(env.container.dataset.modelLoaded, undefined);
+  const next = model(t);
+  male.complete({ scene: next.scene });
+  assert.equal(env.container.dataset.model, 'male');
+  assert.equal(env.container.dataset.modelLoaded, 'true');
+  assert.deepEqual(next.mesh.morphTargetInfluences, [1, 0, 0, 1], 'remapped: heavy and low in lean mass for the male basis');
+  env.controller.dispose();
+  assert.equal(next.geometryDispose.mock.calls.length, 1);
+});
+
+test('the female figure maps the same profile against its own basis', t => {
+  const env = environment(t, { figure: 'female' }), asset = model(t);
+  assert.equal(env.request.url, '/models/body-female.02c401fc.glb');
+  env.controller.setBodyMetrics({ heightCm: 175, weightKg: 57.9, bodyFatPct: 22 });
+  env.request.complete({ scene: asset.scene });
+  assert.equal(env.container.dataset.model, 'female');
+  assert.deepEqual(asset.mesh.morphTargetInfluences, [0, 0, 0, 0]);
+  env.controller.setFigure('male');
+  env.modelRequests[1].complete({ scene: model(t).scene });
+  // 57.9 kg at 22 % is a light, low-lean body for the male basis (69.8 kg, 20 %).
+  assert.ok(Number(env.container.dataset.morphMuscle) < -.9);
+  env.controller.dispose();
 });

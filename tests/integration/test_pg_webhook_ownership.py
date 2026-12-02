@@ -11,9 +11,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from support.ownership import receive
 from webhook_ownership_records import age, ingest, processor, snapshot
 
+from app.db import ownership
 from app.google_health.client import Page
 from app.models.state import WebhookEvent, WebhookNotification
-from app.sync import ownership
 
 pytestmark = pytest.mark.integration
 

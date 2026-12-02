@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.dialect import database_operation
 from app.models.identity_constants import GUARDED_TABLES
-from app.services.shared.pg_round_trip import restored_check_matches, restored_view_matches
+from app.services.shared import restored_check_matches, restored_view_matches
 
 from .analytics_views import NORMALIZED_TABLES, view_select
 
@@ -139,7 +139,7 @@ async def verify_identity_schema(session: AsyncSession, guarded: Iterable[str]) 
     tables = sorted(guarded)
     present = set()
     security = await session.execute(_ROW_SECURITY_SQL, {"tables": tables})
-    for table, kind, enabled, forced, policies in security.tuples():
+    for table, kind, enabled, forced, policies in security:
         present.add(table)
         kind = kind.decode() if isinstance(kind, bytes) else kind
         if kind != "r":
@@ -157,7 +157,7 @@ async def verify_identity_schema(session: AsyncSession, guarded: Iterable[str]) 
     errors.extend(await verify_views(session))
     found: dict[str, dict[str, tuple]] = defaultdict(dict)
     rows = await session.execute(_CONSTRAINTS_SQL, {"tables": sorted(EXPECTED_CONSTRAINTS)})
-    for table, name, definition, validated, deferrable in rows.tuples():
+    for table, name, definition, validated, deferrable in rows:
         found[table][name] = (definition, validated, deferrable)
     for table, expected in EXPECTED_CONSTRAINTS.items():
         for name, definition in expected.items():
@@ -177,7 +177,7 @@ async def verify_identity_schema(session: AsyncSession, guarded: Iterable[str]) 
                 errors.append(f"constraint {table}.{name} was changed: {actual[0]}")
         for name, (definition, _, _) in sorted(found[table].items()):
             errors.append(f"unexpected constraint on {table}: {name} {definition}")
-    for table, rule in (await session.execute(_RULES_SQL, {"tables": sorted(guarded)})).tuples():
+    for table, rule in await session.execute(_RULES_SQL, {"tables": sorted(guarded)}):
         errors.append(f"rule {rule} on guarded table {table} (it could bypass the triggers)")
     return errors
 
@@ -194,7 +194,7 @@ async def verify_views(session: AsyncSession) -> list[str]:
     redefined: list[str] = []
     views = [f"analytics_{table}" for table in NORMALIZED_TABLES]
     columns: dict[str, list[str]] = defaultdict(list)
-    for view, column in (await session.execute(_VIEW_COLUMNS_SQL, {"views": views})).tuples():
+    for view, column in await session.execute(_VIEW_COLUMNS_SQL, {"views": views}):
         columns[view].append(column)
     savepoint = await session.begin_nested()
     try:
@@ -216,7 +216,7 @@ async def verify_views(session: AsyncSession) -> list[str]:
                     f"analytics view analytics_{table} was redefined: its columns are not "
                     f"columns of {table} (recreate it from migration 20261024_0013)"
                 )
-        found = dict((await session.execute(_VIEWS_SQL, {"views": views})).tuples().all())
+        found = dict((await session.execute(_VIEWS_SQL, {"views": views})).all())
         for table in NORMALIZED_TABLES:
             actual = found.get(f"analytics_{table}")
             expected = found.get(f"healthos_expected_{table}")

@@ -12,7 +12,7 @@ from app.core.records import RecordType
 from app.models.health import HeartRate
 from app.models.state import RawHealthData
 from app.parsers.common import number, payload_for, temporal
-from app.services.shared.finite_math import finite_number
+from app.services.shared import finite_number
 
 from . import heart_projection
 

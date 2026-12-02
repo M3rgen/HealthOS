@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import sys
 import tempfile
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import create_engine
+from sqlalchemy import URL, create_engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -35,6 +38,9 @@ def pytest_collection_modifyitems(config, items):
 # A developer .env with APP_UI_TOKEN must not put the shared test app behind the login;
 # auth tests pass the token explicitly.
 os.environ["APP_UI_TOKEN"] = ""
+# A test app built with APP_ENV=production or development must not start the Overview warm-up's
+# background reads; tests of the warm-up pass the interval explicitly.
+os.environ["OVERVIEW_WARM_INTERVAL_MINUTES"] = "0"
 
 
 # Production's default level (Settings.log_level). Importing app.main runs create_app(),
@@ -53,6 +59,48 @@ def preserved_umask() -> Iterator[None]:
         yield
     finally:
         os.umask(previous)
+
+
+def _fastapi_call_caches() -> list:
+    """FastAPI's module-level lru_caches that hold dependency callables by strong reference.
+
+    fastapi.dependencies.models classifies every dependency callable through caches keyed on
+    the callable itself (4096 entries each in 0.141). Production's callables are a fixed set of
+    module functions; tests build a new override closure per test, which keeps that test's
+    session factory, engine and SQLAlchemy compiled cache alive until 4096 later closures push
+    it out. One xdist worker grew past 2.5 GB that way (test_fastapi_cache_release.py)."""
+    import functools
+
+    from fastapi.dependencies import models
+
+    return [
+        value for value in vars(models).values() if isinstance(value, functools._lru_cache_wrapper)
+    ]
+
+
+@pytest.fixture(autouse=True)
+def released_fastapi_dependencies() -> Iterator[None]:
+    """Let a test's dependency overrides (and the engines they close over) be collected."""
+    try:
+        yield
+    finally:
+        for cache in _fastapi_call_caches():
+            cache.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def emptied_history_bounds() -> Iterator[None]:
+    """history_bounds' process LRU keys on the engine: production has one, every test a new
+    one. A later test can never hit an earlier test's entry, but up to 32 disposed engines
+    (with their compiled caches) stayed alive, about 300 MB per worker."""
+    try:
+        yield
+    finally:
+        # Not imported yet means nothing cached; importing it here would change sys.modules.
+        history_bounds = sys.modules.get("app.services.dashboard_views.history_bounds")
+        if history_bounds is not None:
+            with history_bounds._CACHE.lock:
+                history_bounds._CACHE.entries.clear()
 
 
 def _baseline_root() -> None:
@@ -106,28 +154,42 @@ def _sqlite_schema_image() -> bytes:
     global _schema_image
     if _schema_image is None:
         engine = create_engine("sqlite://", poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        _schema_image = engine.raw_connection().driver_connection.serialize()
-        engine.dispose()
+        try:
+            with engine.begin() as connection:
+                Base.metadata.create_all(connection)
+            with engine.connect() as connection:
+                _schema_image = connection.connection.driver_connection.serialize()
+        finally:
+            engine.dispose()
     return _schema_image
 
 
+@pytest.fixture
+def sqlite_database_path() -> Path | None:
+    return None
+
+
 @pytest_asyncio.fixture
-async def sessions():
+async def sessions(sqlite_database_path: Path | None):
     from support import pg_backend
 
     if pg_backend.BACKEND == "postgres":
         async with pg_backend.postgres_sessions() as factory:
             yield factory
         return
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.connect() as connection:
-        # One pooled connection holds the in-memory database, so loading it here is for good.
-        raw = (await connection.get_raw_connection()).driver_connection
-        await raw._execute(raw._conn.deserialize, _sqlite_schema_image())
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    yield factory
-    await engine.dispose()
+    database = ":memory:"
+    if sqlite_database_path is not None:
+        await asyncio.to_thread(sqlite_database_path.write_bytes, _sqlite_schema_image())
+        database = str(sqlite_database_path)
+    engine = create_async_engine(URL.create("sqlite+aiosqlite", database=database))
+    try:
+        if sqlite_database_path is None:
+            async with engine.connect() as connection:
+                raw = (await connection.get_raw_connection()).driver_connection
+                await raw._execute(raw._conn.deserialize, _sqlite_schema_image())
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture
@@ -158,6 +220,47 @@ def clock(monkeypatch):
         return current.now
 
     monkeypatch.setattr(storage, "datetime", Frozen)
+    monkeypatch.setattr(source_chain_repository, "database_now", database_now)
+    return current
+
+
+class MovedClock:
+    """How far ``moved_clock`` moves the sync path's clock ahead of the real one."""
+
+    def __init__(self) -> None:
+        from datetime import timedelta
+
+        self.offset = timedelta(0)
+
+    def advance(self, delta) -> None:
+        self.offset += delta
+
+    def now(self):
+        from datetime import UTC
+
+        return datetime.now(UTC) + self.offset
+
+
+@pytest.fixture
+def moved_clock(monkeypatch) -> MovedClock:
+    """The sync path's clock (a fetch's start, sightings, deletion marks), running but moved
+    ahead on request: two complete fetches a day apart in one test (pending_misses.py)."""
+    from app.services.archive import source_deletions, storage
+    from app.services.identities import source_chain_repository
+    from app.sync import incremental
+
+    current = MovedClock()
+
+    class Moved(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + current.offset
+
+    async def database_now(session):  # noqa: ARG001 - signature of the real one
+        return current.now()
+
+    for module in (incremental, storage, source_deletions):
+        monkeypatch.setattr(module, "datetime", Moved)
     monkeypatch.setattr(source_chain_repository, "database_now", database_now)
     return current
 

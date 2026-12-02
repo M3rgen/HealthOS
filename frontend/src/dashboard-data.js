@@ -11,6 +11,15 @@ import { paintHistoryStale } from './history-table.js';
 /** @typedef {import('./state.js').DashboardData} DashboardData */
 /** @typedef {import('./state.js').Health} Health */
 
+// Until the overview has its first data it waits longer than other requests. A cold archive (after a
+// restart or the nightly backup) can take the server most of a minute for this first answer: its
+// database reads may each run up to the API's statement limit (60 s on the reference install),
+// and the server keeps working after a browser gives up. Cut at 20 s, the reader saw "could not
+// load" and then waited for the next poll, a minute later, for data that was ready long before.
+// This is longer than that limit, so the server's own answer (data or a timeout) comes first;
+// the figures keep pulsing meanwhile. Later refreshes keep the short limit: data is on screen.
+export const FIRST_LOAD_TIMEOUT_MS = 75000;
+
 /** The fields paint code relies on. A response without them counts as a failed load. */
 /** @param {unknown} value @returns {value is DashboardData} */
 export const isDashboardPayload = value =>
@@ -124,7 +133,8 @@ export function createDashboardData({
     }
     state.busy = true;
     try {
-      const [dashboard, health] = await Promise.allSettled([request(`/api/dashboard?${query()}`), fetchHealth()]);
+      const timeout = state.data ? undefined : FIRST_LOAD_TIMEOUT_MS;
+      const [dashboard, health] = await Promise.allSettled([request(`/api/dashboard?${query()}`, {}, timeout), fetchHealth()]);
       const dashboardFailed = paintData(dashboard, { paint, notice, clearNotice, retry, report });
       paintHealth(health, { paint, onHealthFirstKnown, report });
       await reportSyncFailures({ request, notice, clearNotice }, dashboardFailed);

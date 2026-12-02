@@ -47,9 +47,11 @@ def test_source_environment_and_legacy_precedence(monkeypatch):
     selected = Settings(_env_file=None, garmin_enabled=False)
     assert selected.healthos_sources == ["garmin", "apple"]
     assert selected.garmin_enabled
+    assert selected.apple_enabled
     monkeypatch.setenv("HEALTHOS_SOURCES", "none")
     assert Settings(_env_file=None, garmin_enabled=True).healthos_sources == []
     assert not Settings(_env_file=None, garmin_enabled=True).garmin_enabled
+    assert not Settings(_env_file=None).apple_enabled
     monkeypatch.setenv("HEALTHOS_SOURCES", "google")
     assert not Settings(_env_file=None, garmin_enabled=True).garmin_enabled
 
@@ -143,6 +145,8 @@ async def test_google_free_production_lifespan_routes_jobs_and_status(
     )
     assert ("/api/garmin/status" in paths) == settings.garmin_enabled
     assert ("/api/garmin/daily" in paths) == settings.garmin_enabled
+    assert ("/api/apple/import" in paths) == settings.apple_enabled
+    assert ("/api/apple/status" in paths) == settings.apple_enabled
     async with application.router.lifespan_context(application):
         jobs = {job.id for job in runtime.scheduler.get_jobs()}
         assert jobs == {"derived-refresh"} | (
@@ -159,6 +163,7 @@ async def test_google_free_production_lifespan_routes_jobs_and_status(
                 payload = response.json()
                 assert payload["active_sources"] == settings.healthos_sources
                 assert payload["configuration"] == "healthy"
+                assert "apple_importer_not_installed" not in payload["reasons"]
                 assert payload["status"] == ("degraded" if settings.garmin_enabled else "healthy")
                 assert payload["watchdog"] == ("enabled" if settings.garmin_enabled else "disabled")
                 assert (

@@ -1,22 +1,9 @@
-"""Apple Health responses (GitHub-only extension: app/api/apple.py)."""
+"""Response schemas for the private Apple export routes."""
 
-from typing import Any, TypedDict
-
-
-class AppleReceiverResult(TypedDict):
-    """``POST /webhooks/apple-health``: one Health Auto Export request body."""
-
-    status: str  # "ok" or "duplicate"
-    records: int
-    new: int
-    rows: int
-    skipped: Any
-    invalid: Any
+from typing import TypedDict
 
 
 class AppleImportRow(TypedDict):
-    """One import (upload, CLI import or receiver request); no record content."""
-
     id: int
     channel: str
     origin: str
@@ -30,20 +17,32 @@ class AppleImportRow(TypedDict):
     rows_written: int
     export_date: str | None
     error: str | None
-    summary: dict[str, Any]
+    summary: dict
 
 
-class AppleReceiverStatus(TypedDict):
-    enabled: bool
-    token_file_present: bool
-    endpoint_configured: bool
-    path: str
+class AppleProgress(TypedDict):
+    import_id: int
+    origin: str
+    filename: str | None
+    started_at: str | None
+    bytes_read: int
+    xml_bytes: int
+    records_read: int
+    records_new: int
+    rows_written: int
+    format: str | None
+    export_date: str | None
+
+
+class AppleReceiverRow(TypedDict):
+    status: str
+    finished_at: str | None
+    error: str | None
+    summary: dict[str, int]
 
 
 class AppleStatus(TypedDict):
-    """``GET /api/apple/status``: settings, the running import, recent imports and sources."""
-
-    receiver: AppleReceiverStatus
-    running: dict[str, Any] | None
-    imports: list[dict[str, Any]]
-    sources: list[dict[str, Any]] | None
+    running: AppleProgress | None
+    imports: list[AppleImportRow]
+    receiver: list[AppleReceiverRow]
+    pending_payloads: int

@@ -1,5 +1,6 @@
 // SYNTHETIC preview fixtures. Every value here is invented; no account data.
 // The clock is frozen at NOW so screenshots are deterministic.
+const plugins = require('./plugin-fixtures.cjs');
 const NOW = '2026-10-16T14:30:00Z';
 const TODAY = NOW.slice(0, 10);
 
@@ -56,6 +57,7 @@ function day(date, i = seedOf(date)) {
     steps: Math.round((partial ? 6240 : 9100) + wave(i, 1) * 2600),
     sleep_seconds: Math.round(26400 + wave(i, 2) * 3600),
     resting_bpm: Math.round(58 + wave(i, 3) * 4),
+    hrv_definition: 'RMSSD',
     hrv_ms: 44 + Math.round(wave(i, 4) * 90) / 10,
     spo2: missingSpo2 ? null : 97 + Math.round(wave(i, 5) * 10) / 10,
     partial,
@@ -96,6 +98,25 @@ function dashboardWithSources(params) {
     charts: { ...data.charts, sources: {
       heart_rate: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin' }] },
       steps: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin' }] } } } };
+}
+
+function dashboardWithSdnn(params) {
+  const data = dashboard(params);
+  const apple = { source: 'HEALTH_KIT', label: SOURCE_LABELS.HEALTH_KIT, provider: 'APPLE' };
+  const hrv = (row, evidence) => ({ ...row, sources: { ...row.sources, hrv_ms: evidence } });
+  return { ...data, days: data.days.map(row => {
+    if (row.date === TODAY) return hrv({ ...row, hrv_ms: 72.375, hrv_definition: 'SDNN' }, {
+      ...apple, alternatives: [],
+    });
+    if (row.date === minus(TODAY, 1)) return hrv(row, {
+      ...row.sources.hrv_ms, provider: 'GOOGLE', alternatives: [
+        { source: 'GARMIN', label: 'Garmin', provider: 'GARMIN', value: 29.625, hrv_definition: 'RMSSD' },
+        { ...apple, value: 68.875, hrv_definition: 'SDNN' },
+      ],
+    });
+    if (row.date === minus(TODAY, 2)) return { ...row, hrv_definition: null };
+    return row;
+  }) };
 }
 
 function history(params) {
@@ -232,14 +253,10 @@ const webhookStatus = { checked_at: '2026-10-16T14:28:00Z', receiver: { configur
 
 // GET /api/devices: the archive's devices (app/services/devices.py). The watch was renamed by
 // Google ("Google Fitbit Air" -> "Fitbit Air"): one row, the old name under previous_names.
-// GitHub-only Apple extension: the System page's Apple Health import panel asks for its status.
-// Receiver off and no import yet, as on an installation that has not used it.
-const appleStatus = { receiver: { enabled: false, token_file_present: false, endpoint_configured: false, path: '/webhooks/apple-health' }, running: null, imports: [], sources: [] };
-
 // Each device carries its provider, source code and precedence (activity / health rank). The Garmin
 // watch is the pull-only second source: `last_seen` is its last successful pull.
 const devices = {
-  checked_at: NOW, thresholds: { connected_hours: 48, delayed_days: 7 }, google: 'ok', garmin: 'ok', apple: 'off', google_unmatched: [],
+  checked_at: NOW, thresholds: { connected_hours: 48, delayed_days: 7 }, google: 'ok', garmin: 'ok', google_unmatched: [],
   precedence: PRECEDENCE,
   note: 'Son veri, kaynağın arşivdeki en yeni kaydının fiziksel zamanı; eşitleme zamanı değil.',
   devices: [
@@ -263,13 +280,103 @@ const devices = {
   ],
 };
 
+// `groups`: one card per physical device. app/services/dashboard_views/device_groups.py decides
+// which rows join; here each card names its rows and the aggregates follow the service.
+function card(id, rows, extra = {}) {
+  const union = key => [...new Set(rows.flatMap(row => row[key]))].sort();
+  const instants = key => rows.map(row => row[key]).filter(Boolean).sort();
+  return { id, name: rows[0].name, name_key: null, kind: 'device', connection: 'google', members: rows.map(row => row.id),
+    data_types: union('data_types'), first_seen: instants('first_seen')[0] ?? null, last_seen: instants('last_seen').at(-1) ?? null,
+    last_data: instants('last_data').at(-1) ?? null, status: rows[0].status, previous_names: union('previous_names'),
+    fingerprints: union('fingerprints'), precedence: rows[0].precedence, ...extra };
+}
+const [fitbitWatch, iphoneRow, scaleRow, garminWatch] = devices.devices;
+const garminCard = card('ebe6fb83c03a', [garminWatch], { connection: 'garmin' });
+devices.groups = [card('bac183ded213', [fitbitWatch]), garminCard, card('63f00e03eb7f', [iphoneRow]), card('f6824f8dd14d', [scaleRow])];
+
+// The seven source records one Google account, a Garmin watch and Apple Health relayed by Google
+// can leave: a record without a dataSource, two forms of one watch, one named only by its platform
+// code and two Apple Health packages. Three cards: the watch, the Garmin watch and Apple Health.
+const googleRecord = (id, name, types, extra = {}) => ({ id, name, platform: null, provider: 'GOOGLE', source_code: 'GOOGLE', form_factor: null,
+  manufacturer: null, application: null, recording_method: null, previous_names: [], fingerprints: [id], data_types: types,
+  data_type_count: types.length, first_seen: '2026-06-12T08:00:00Z', last_seen: '2026-10-16T14:10:00Z', last_data: '2026-10-16T14:00:00Z',
+  status: 'bagli', precedence: { activity: 'unranked', health: 'unranked' }, ...extra });
+const fitbitForm = { platform: 'FITBIT', source_code: 'FITBIT', precedence: { activity: 'secondary', health: 'primary' } };
+const appleForm = { platform: 'HEALTH_KIT', source_code: 'HEALTH_KIT', manufacturer: 'Apple Inc.', precedence: { activity: 'secondary', health: 'secondary' } };
+const seven = [
+  googleRecord('7a0000000001', '(no dataSource)', ['body-fat', 'weight'], { last_data: '2026-10-16T13:00:00Z' }),
+  googleRecord('7a0000000002', 'Fitbit Charge 7', ['distance', 'sleep'], { ...fitbitForm, form_factor: 'WATCH' }),
+  googleRecord('7a0000000003', 'Fitbit Charge 7', ['exercise', 'vo2-max'],
+    { ...fitbitForm, form_factor: 'WATCH', first_seen: '2026-07-01T06:00:00Z', last_data: '2026-10-16T07:00:00Z' }),
+  googleRecord('7a0000000004', 'FITBIT', ['time-in-heart-rate-zone'], { ...fitbitForm, last_data: '2026-10-15T22:00:00Z' }),
+  googleRecord('7a0000000005', 'com.apple.workout', ['oxygen-saturation'],
+    { ...appleForm, application: 'com.apple.workout', last_seen: '2026-10-14T09:00:00Z', last_data: '2026-10-14T08:30:00Z', status: 'gecikmeli' }),
+  { ...garminWatch, name: 'Venu 3' },
+  googleRecord('7a0000000007', 'com.apple.mindfulsession', ['mindfulness-session'],
+    { ...appleForm, application: 'com.apple.mindfulsession', last_seen: '2026-10-12T09:00:00Z', last_data: '2026-10-12T08:00:00Z', status: 'gecikmeli' }),
+];
+const sevenRecords = { ...devices, devices: seven, groups: [
+  { ...card('5e7e00000001', [seven[1], seven[2], seven[0], seven[3]]), precedence: fitbitForm.precedence },
+  { ...garminCard, name: 'Venu 3' },
+  { ...card('5e7e00000002', [seven[4], seven[6]]), name_key: 'apple_health', kind: 'platform' },
+] };
+
+const appleHealth = { enabled: true, last_import_at: '2026-10-16T14:21:00Z', raw_records: 17 };
+const appleDone = {
+  id: 81, channel: 'export', origin: 'upload', status: 'done', filename: 'fixture-export.zip',
+  started_at: '2026-10-16T14:20:00Z', finished_at: appleHealth.last_import_at, bytes_read: 4096,
+  records_read: 17, records_new: 17, rows_written: 15, export_date: null, error: null, summary: { format: 'zip' },
+};
+const appleRunning = {
+  import_id: 82, origin: 'upload', filename: 'fixture-retry.xml', started_at: NOW, bytes_read: 5242880,
+  xml_bytes: 5242880, records_read: 2345, records_new: 1234, rows_written: 900, format: 'xml', export_date: null,
+};
+const appleStatus = { running: null, receiver: [], pending_payloads: 0, imports: [appleDone] };
+const appleBusy = { running: appleRunning, receiver: [], pending_payloads: 0, imports: [
+  { ...appleDone, id: appleRunning.import_id, filename: appleRunning.filename, started_at: NOW, finished_at: null,
+    status: 'running', bytes_read: appleRunning.bytes_read, records_read: appleRunning.records_read,
+    records_new: appleRunning.records_new, rows_written: appleRunning.rows_written, summary: { format: 'xml', xml_bytes: appleRunning.xml_bytes } },
+  appleDone,
+] };
+
+const phone = devices.devices[1];
+const applePhone = {
+  id: 'fixture-apple-phone', name: phone.name, platform: 'HEALTH_KIT', source_code: 'HEALTH_KIT',
+  provider: 'APPLE', providers: ['APPLE'], model: 'iPhone', form_factor: 'PHONE', manufacturer: 'Apple',
+  application: null, recording_method: null, previous_names: [], fingerprints: [],
+  data_types: ['HKQuantityTypeIdentifierStepCount', 'HKQuantityTypeIdentifierHeartRateVariabilitySDNN'],
+  data_type_count: 2, channels: ['export', 'hae'], records: 11, first_seen: '2026-10-13T17:19:00Z',
+  last_seen: appleHealth.last_import_at, last_data: '2026-10-13T19:10:00Z', status: 'gecikmeli', precedence: phone.precedence,
+};
+const directApplePhone = { ...applePhone, id: 'fixture-apple-direct-phone', name: 'iPhone SE', model: 'iPhone SE',
+  channels: ['export'], records: 6, data_types: ['HKQuantityTypeIdentifierStepCount'], data_type_count: 1,
+  last_data: '2026-10-16T11:05:00Z', status: 'bagli' };
+const relayedPhone = { ...phone, providers: ['GOOGLE', 'APPLE'], reports: [{ ...phone, providers: ['GOOGLE'] }, applePhone],
+  model: applePhone.model, last_seen: applePhone.last_seen, last_data: applePhone.last_data };
+const appleDevices = { ...devices, apple: 'ok', devices: [devices.devices[0], devices.devices[3], directApplePhone, relayedPhone],
+  groups: [devices.groups[0], garminCard, card('073bb07e6875', [directApplePhone], { connection: 'apple_import' }),
+    card('63f00e03eb7f', [relayedPhone], { connection: 'apple_import' })] };
+const appleOffHealth = { ...health, active_sources: ['google', 'garmin'] };
+
 // Alternate data sets for edge-case views. 'sync-error' shows the notice
 // banner; 'empty' is a fresh install: Google not set up and no records yet.
 function scenario(name) {
+  if (name === 'apple-off') return { health: appleOffHealth, devices: appleDevices };
+  if (['apple', 'apple-busy', 'apple-conflict'].includes(name)) return {
+    health: { ...appleOffHealth, active_sources: ['google', 'garmin', 'apple'], apple: appleHealth },
+    devices: appleDevices, appleStatus: name === 'apple-busy' ? appleBusy : appleStatus,
+  };
+  if (name === 'development-plugin') return {health:{...health, plugin_frontends:true},
+    pluginInventory:{...plugins.emptyInventory, development:plugins.development}};
+  if (name === 'active-plugin') return {
+    health: {...health, plugin_frontends:true}, devices:{...devices, devices:[...devices.devices,plugins.device], groups:[card('548285b9522a', [plugins.device], {connection:null}), ...devices.groups]},
+    pluginInventory:plugins.inventory, pluginReceiver:plugins.receiver,
+  };
   if (name === 'empty-plan') return { plan: { plan: null } };
   if (name === 'workout-detail') return { mapTiles: require('./synthetic-tiles.cjs').syntheticPmtiles() };
   // Two sources disagree on steps and sleep for two days: badges, toggles and the sub-row appear.
   if (name === 'kaynaklar') return { dashboard: dashboardWithSources };
+  if (name === 'sdnn') return { dashboard: dashboardWithSdnn };
   if (name === 'sync-error') return {
     health: { ...health, failed_syncs: 1 },
     syncStatus: syncStatus.map((row, i) => i === 3 ? { ...row, status: 'failed', last_error: 'Google API zaman aşımı (synthetic).' } : row),
@@ -278,14 +385,14 @@ function scenario(name) {
     const blank = (params) => {
       const data = dashboard(params);
       return { ...data, profile: {}, charts: { steps: data.charts.steps.map(() => null), heart_rate: data.charts.heart_rate.map(() => null) },
-        days: data.days.map((d) => ({ ...d, steps: null, sleep_seconds: null, resting_bpm: null, hrv_ms: null, spo2: null, status: d.partial ? 'partial' : 'empty' })) };
+        days: data.days.map((d) => ({ ...d, steps: null, sleep_seconds: null, resting_bpm: null, hrv_ms: null, hrv_definition: null, spo2: null, status: d.partial ? 'partial' : 'empty' })) };
     };
     return {
       plan: { plan: null },
       health: { ...health, configuration: 'degraded', last_sync_success: null, latest_health_write: null, last_webhook_received: null, data_freshness: {} },
       dashboard: blank, measurements: [], syncStatus: [], workouts: () => [],
       coverage: (params) => ({ ...coverage(params), supported_data_types: [], types: [], summary: { days_without_value: 0, unknown_days: 7, incomplete_days: 0 } }),
-      devices: { ...devices, google: 'unavailable', devices: [] },
+      devices: { ...devices, google: 'unavailable', devices: [], groups: [] },
       webhookStatus: { ...webhookStatus, receiver: { configured: false }, last_notification_at: null, silence: { state: 'unconfigured', warning: false, never_received: true, since: null, threshold_seconds: 604800 },
         counters: { ...webhookStatus.counters, since: null, valid: 0 } },
       history: (params) => ({ ...history(params), total_pages: 1, earliest_date: null, days: history(params).days.map((d) => ({ ...d, value: null })) }),
@@ -306,7 +413,7 @@ function scenario(name) {
         charts: { ...data.charts, sources: { heart_rate: demo, steps: demo } } };
     };
     return { health: { ...health, active_sources: [], last_sync_success: null, latest_health_write: null, data_freshness: {} },
-      dashboard: sampled, syncStatus: [], devices: { ...devices, google: 'unavailable', devices: [] },
+      dashboard: sampled, syncStatus: [], devices: { ...devices, google: 'unavailable', devices: [], groups: [] },
       workouts: (params) => workouts(params).filter((row) => row.source_code !== 'MANUAL')
         .map((row) => ({ ...row, source: 'Örnek veri', source_code: 'DEMO', provider: 'DEMO', alternatives: [] })) };
   }
@@ -315,6 +422,8 @@ function scenario(name) {
 
 // GET /api/settings/appearance on a server with nothing stored yet (app/api/settings.py).
 const appearanceSettings = { selection: {}, updated_at: null };
+// GET /api/profile of an installation where nobody has answered yet: the sex is not set.
+const userProfile = { sex: null, updated_at: null };
 
 // Synthetic upload files for the appearance views/tests (generated, no assets).
 const zlib = require('node:zlib');
@@ -357,4 +466,4 @@ const plan = { plan: require('../../docs/examples/plan.sample.json'), version: 1
 const { workoutTrack } = require('./track-fixture.cjs');
 const mapTiles = null;
 
-module.exports = { workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, dashboardWithSources, history, measurements, syncStatus, workouts, coverage, webhookStatus, devices, appleStatus, chatAnswer, chatTransfer, scenario, appearanceSettings, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg };
+module.exports = { plugins, pluginInventory:plugins.emptyInventory, pluginReceiver:plugins.emptyReceiver, workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, dashboardWithSources, history, measurements, syncStatus, workouts, coverage, webhookStatus, devices, sevenRecords, chatAnswer, chatTransfer, scenario, appearanceSettings, userProfile, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg, appleHealth, appleDone, appleStatus, appleBusy, appleDevices };

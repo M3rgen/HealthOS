@@ -9,6 +9,7 @@ export interface RawPreset {
 }
 export interface TransferRange { first?: string | null; last?: string | null }
 export interface TransferCall {
+  tool?: string; destination?: string; response_bytes?: number;
   action: string; outcome: string; counts: Record<string, number>;
   requested: TransferRange | null; timezone: string; data_dates: TransferRange | null;
   profile_dates?: TransferRange | null; metadata_dates?: TransferRange | null;

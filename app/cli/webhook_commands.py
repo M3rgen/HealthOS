@@ -7,6 +7,7 @@ import json
 import typer
 
 from app.cli._context import context
+from app.runtime import configure_sync_completions
 from app.services.synchronization.webhook_reporting import silence_report
 from app.services.synchronization.webhook_reporting import webhook_status as receipt_status
 
@@ -39,6 +40,7 @@ def webhook_replay_pending() -> None:
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             return await runtime.webhook_processor.process_pending()
         finally:
             await runtime.shutdown()

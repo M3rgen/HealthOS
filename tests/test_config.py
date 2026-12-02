@@ -5,6 +5,49 @@ from support.fixture_keys import SYNTHETIC_FERNET_KEY
 from app.core.config import Settings
 
 
+def test_apple_receiver_config_defaults(monkeypatch):
+    monkeypatch.setenv("APPLE_RECEIVER_TOKEN_FILE", "")
+    monkeypatch.setenv("APPLE_RECEIVER_ENDPOINT_URI", "")
+    settings = Settings(_env_file=None, healthos_sources="apple")
+    assert settings.apple_receiver_enabled is False
+    assert settings.apple_receiver_token_file is settings.active_apple_receiver_endpoint is None
+    assert settings.apple_receiver_endpoint_uri is None
+    assert settings.apple_receiver_max_body_bytes == 32 * 1024**2
+    assert settings.apple_receiver_requests_per_minute == 30
+
+
+@pytest.mark.parametrize(
+    "name, low, high",
+    [
+        ("apple_receiver_max_body_bytes", 1024**2, 256 * 1024**2),
+        ("apple_receiver_requests_per_minute", 1, 1000),
+    ],
+)
+def test_apple_receiver_bounds(name, low, high):
+    for valid in (low, high):
+        assert getattr(Settings(_env_file=None, **{name: valid}), name) == valid
+    for invalid in (low - 1, high + 1):
+        with pytest.raises(ValidationError, match=name):
+            Settings(_env_file=None, **{name: invalid})
+
+
+@pytest.mark.parametrize("suffix", ["?x=1", "#", "/", "%2F"])
+def test_apple_receiver_endpoint_has_a_literal_path_and_no_query_or_fragment(suffix):
+    with pytest.raises(ValidationError, match="apple_receiver_endpoint_uri"):
+        Settings(
+            _env_file=None,
+            apple_receiver_endpoint_uri="https://phone.example/webhooks/apple-health" + suffix,
+        )
+
+
+def test_apple_receiver_canonicalizes_host_only():
+    settings = Settings(
+        _env_file=None,
+        apple_receiver_endpoint_uri="https://Phone.Example:443/webhooks/apple-health",
+    )
+    assert settings.apple_receiver_endpoint_uri == "https://phone.example/webhooks/apple-health"
+
+
 def test_empty_or_placeholder_oauth_credentials_are_not_configured():
     assert not Settings(google_client_id="", google_client_secret="").credentials_configured
     assert not Settings(

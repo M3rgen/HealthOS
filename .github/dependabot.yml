@@ -18,3 +18,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Python minor/major upgrades are deliberate decisions (requires-python, CI matrix, image).
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

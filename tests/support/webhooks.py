@@ -32,6 +32,12 @@ from app.sync.webhook_processing import WebhookBatchProcessor
 from support.google_client import Tokens
 
 
+@pytest.fixture
+def sqlite_database_path(tmp_path):
+    """Concurrent webhook transactions need separate driver connections to the same database."""
+    return tmp_path / "webhooks.db"
+
+
 class Verifier:
     def __init__(self):
         self.bodies = []

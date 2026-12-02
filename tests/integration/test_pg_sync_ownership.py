@@ -13,7 +13,7 @@ from support.ownership import receive, worker
 from support.waits import until
 from sync_ownership_records import service, snapshot
 
-from app.sync import ownership
+from app.db import ownership
 from app.sync.incremental import STALE_RUNNING_AFTER
 
 pytestmark = pytest.mark.integration

@@ -1,5 +1,11 @@
 """In-container probes and migration evidence for the isolated Compose drill."""
 
+MANAGED_MIGRATION_COMMAND = [
+    "/bin/sh",
+    "-ec",
+    "python -m scripts.provision_app_role --check-only && exec alembic upgrade head",
+]
+
 # Both smoke scripts run inside the app container; APP_UI_TOKEN (the throwaway token set in
 # main()) comes from the Compose environment. Every route except /health/live and the login,
 # webhook and OAuth-callback routes needs it, so each request sends it; the explicit
@@ -81,7 +87,7 @@ def verify_completed_migration(inspection: dict) -> None:
     if state.get("Status") != "exited" or state.get("ExitCode") != 0:
         raise RuntimeError("migrate: one-shot migration did not complete successfully")
     config = inspection.get("Config", {})
-    if config.get("Cmd") != ["alembic", "upgrade", "head"]:
+    if config.get("Cmd") != MANAGED_MIGRATION_COMMAND:
         raise RuntimeError("migrate: unexpected migration command")
     if "HEALTHOS_MIGRATE_ON_START=0" not in config.get("Env", []):
         raise RuntimeError("migrate: entrypoint migration must be disabled")

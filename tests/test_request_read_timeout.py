@@ -50,7 +50,7 @@ def controls(sessions, monkeypatch):
 
 @pytest.fixture
 async def application(sessions, monkeypatch):
-    settings = Settings(_env_file=None, app_env="test", healthos_sources="google,garmin")
+    settings = Settings(_env_file=None, app_env="test", healthos_sources="google,garmin,apple")
     monkeypatch.setattr(main, "get_settings", lambda: settings)
     monkeypatch.setattr(main, "SessionLocal", sessions)
     monkeypatch.setattr(database, "SessionLocal", sessions)
@@ -152,6 +152,7 @@ async def test_sqlite_adapter_sends_no_control_sql(sessions):
         "/sync/status",
         "/backfill/status",
         "/api/garmin/status",
+        "/api/apple/status",
         "/api/garmin/daily?from=2026-11-01&to=2026-11-01",
         "/api/webhooks/status",
         "/api/status",
@@ -359,15 +360,11 @@ async def test_webhook_ingestion_is_unlimited(application, controls, monkeypatch
     assert READ_TIMEOUT_CONTROL not in controls
 
 
-def test_apple_importer_is_not_installed_and_backup_does_not_receive_the_setting():
+def test_backup_does_not_receive_the_read_timeout_setting():
     from pathlib import Path
 
     import yaml
 
-    from app.core.sources import not_installed_sources
-
-    # GitHub-only Apple extension: this tree ships the importer (app/apple/).
-    assert not_installed_sources(["apple"]) == []
     services = yaml.safe_load(Path("docker-compose.yml").read_text())["services"]
     assert "API_READ_STATEMENT_TIMEOUT_SECONDS" in services["app"]["environment"]
     assert "API_READ_STATEMENT_TIMEOUT_SECONDS" not in services["backup"]["environment"]

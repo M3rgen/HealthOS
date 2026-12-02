@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from support.waits import until
 
-from app.sync import ownership
+from app.db import ownership
 from app.sync.ownership import RUN_NAMESPACE, run_ownership
 
 pytestmark = pytest.mark.integration
@@ -193,7 +193,7 @@ async def test_parked_waiters_are_bounded_and_the_rest_retry_behind_them(
     # sleep's holder leaves first, so its retry must take it even though steps stays parked.
     release_b.set()
     await asyncio.wait_for(b_in.wait(), ACQUIRE)
-    # Its queue is cut into slices (app/sync/ownership.py, WAIT_SLICE): between two slices the
+    # Its queue is cut into slices (app/db/ownership.py, WAIT_SLICE): between two slices the
     # waiter is not in the server's queue, so one count can land in the gap on a loaded server.
     await until(lambda: _exactly(pg_sessions, 1), "the steps waiter parked again")
     assert not a_in.is_set()

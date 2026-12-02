@@ -4,7 +4,7 @@ import { NeutralToneMapping, SRGBColorSpace, VSMShadowMap, WebGLRenderer } from 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createSkinDetail } from './body-detail.js';
-import { metricsToMorphs, DEFAULT_NORMAL_RELIEF } from './body-metrics.js';
+import { metricsToMorphs, DEFAULT_NORMAL_RELIEF, figureOf } from './body-metrics.js';
 import { MORPHS, prepareModel } from './body-model.js';
 import { createMorphAnimator } from './body-morphs.js';
 import { createStage } from './body-scene.js';
@@ -15,18 +15,27 @@ import './body.css';
 // Preserve the public viewer API while keeping profile calculations independent of three.js.
 export { metricsToMorphs, DEFAULT_NORMAL_RELIEF, normalReliefScale } from './body-metrics.js';
 
-// Locally bundled body model (see public/models/PROVENANCE.md). glTF Y-up, feet at y=0,
-// facing +Z, ~1.75 m at basis, carrying the morph targets below on every deforming mesh.
-// Meshopt-compressed (EXT_meshopt_compression + KHR_mesh_quantization, WebP normal map); the file
-// name carries a content hash so /models can be cached as immutable. Rename it when the model changes.
-const MODEL_URL = '/models/body.d736859b.glb';
+// Locally bundled body models, one per figure (see public/models/PROVENANCE.md). glTF Y-up, feet at
+// y=0, facing +Z, 1.75 m at basis, carrying the morph targets below on every deforming mesh.
+// Meshopt-compressed (EXT_meshopt_compression + KHR_mesh_quantization, WebP textures); the file
+// names carry a content hash so /models can be cached as immutable. Rename one when its model changes.
+// Only the shown figure is fetched.
+/** @type {Readonly<Record<import('./body-metrics.js').Figure, string>>} */
+const MODEL_URLS = Object.freeze({
+  male: '/models/body-male.6d3e3553.glb',
+  female: '/models/body-female.02c401fc.glb',
+});
 const START_TURN = .35; // front three-quarter view (radians)
 
 const SILHOUETTE = 'M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10'
   + 'l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z';
 
 /** @typedef {import('./body-metrics.js').BodyMetrics} BodyMetrics */
-/** @typedef {{setMotion: (value: boolean) => void, setBodyMetrics: (metrics: BodyMetrics) => void, dispose: () => void}} BodyViewer */
+/** @typedef {import('./body-metrics.js').Figure} Figure */
+/**
+ * @typedef {{setMotion: (value: boolean) => void, setBodyMetrics: (metrics: BodyMetrics) => void,
+ *   setFigure: (figure: Figure) => void, dispose: () => void}} BodyViewer
+ */
 /** @typedef {{disposed: boolean, loaded: boolean, contextLost: boolean, dirty: boolean}} ViewerFlags */
 /** @typedef {ReturnType<typeof createStage>} Stage */
 /** @typedef {ReturnType<typeof createMorphAnimator>} MorphAnimator */
@@ -44,7 +53,7 @@ function staticFallback(container) {
   svg.append(path);
   fallback.append(svg);
   container.replaceChildren(fallback);
-  return { setMotion() {}, setBodyMetrics() {}, dispose() {} };
+  return { setMotion() {}, setBodyMetrics() {}, setFigure() {}, dispose() {} };
 }
 
 /** @param {import('./body-types').Object3D} root a three.js object */
@@ -76,34 +85,40 @@ function configureRenderer(renderer) {
 }
 
 /**
- * Fetches the figure. A missing or invalid model calls onFailed instead (the silhouette stays).
+ * Fetches one figure. A missing or invalid model calls onFailed instead (the silhouette stays).
+ * `current()` is false once another figure was asked for or the viewer was disposed; a model that
+ * arrives then is released unused.
  * @param {object} parts
+ * @param {Figure} parts.figure
  * @param {HTMLElement} parts.container
  * @param {Stage} parts.stage
  * @param {import('./body-types').SkinUniforms} parts.skinUniforms
  * @param {import('./body-model.js').Figure} parts.parts
  * @param {ViewerFlags} parts.flags
  * @param {MorphAnimator} parts.morphs
+ * @param {() => boolean} parts.current
+ * @param {(model: import('./body-types').Object3D) => void} parts.onLoaded
  * @param {() => void} parts.onFailed
  */
-function loadFigure({ container, stage, skinUniforms, parts, flags, morphs, onFailed }) {
+function loadFigure({ figure, container, stage, skinUniforms, parts, flags, morphs, current, onLoaded, onFailed }) {
   const { contacts, normalizer } = stage;
   // The meshopt decoder is bundled from three (WebAssembly, so the CSP needs 'wasm-unsafe-eval').
-  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(MODEL_URL, (/** @type {{scene: import('./body-types').Object3D}} */ { scene: model }) => {
-    if (flags.disposed) { disposeTree(model); return; }
+  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(MODEL_URLS[figure], (/** @type {{scene: import('./body-types').Object3D}} */ { scene: model }) => {
+    if (!current()) { disposeTree(model); return; }
     const { relief, found } = prepareModel(model, { normalizer, contacts, skinUniforms, figure: parts });
     morphs.setRelief(relief);
-    container.dataset.model = 'body';
+    container.dataset.model = figure;
     container.dataset.morphTargets = [...found].join(',');
     if (found.size !== MORPHS.length) {
-      console.warn(`body.glb is missing morph targets: ${MORPHS.filter(name => !found.has(name)).join(', ')}`);
+      console.warn(`${MODEL_URLS[figure]} is missing morph targets: ${MORPHS.filter(name => !found.has(name)).join(', ')}`);
     }
     normalizer.add(model);
+    onLoaded(model);
     flags.loaded = true;
     morphs.refresh();
     container.dataset.modelLoaded = 'true';
   }, undefined, () => {
-    if (!flags.disposed) onFailed();
+    if (current()) onFailed();
   });
 }
 
@@ -219,8 +234,49 @@ function startTurning({ renderer, stage, container, flags, morphs, reducedMotion
   };
 }
 
-/** @param {HTMLElement} container @param {boolean} motionEnabled @returns {BodyViewer} */
-export function createBody(container, motionEnabled) {
+/**
+ * Which figure is shown, and swapping it: the shown model and its bookkeeping are dropped, and the
+ * silhouette covers the canvas until the next figure has loaded. Materials and textures belong to
+ * the model and go with it. A model that arrives after another figure was asked for is released.
+ * @param {Omit<Parameters<typeof loadFigure>[0], 'figure' | 'current' | 'onLoaded'>} parts
+ */
+function createFigureSwitch({ container, stage, skinUniforms, parts, flags, morphs, onFailed }) {
+  /** @type {Figure} */
+  let shown = 'male';
+  let request = 0;
+  /** @type {import('./body-types').Object3D | null} */
+  let model = null;
+  function unload() {
+    if (model) { stage.normalizer.remove(model); disposeTree(model); model = null; }
+    parts.skinMaterials.length = 0; parts.reliefMaterials.length = 0; parts.bindings.length = 0;
+    parts.shape = createShape();
+    stage.contacts.forEach(decal => { decal.visible = false; });
+    flags.loaded = false;
+    delete container.dataset.modelLoaded;
+    flags.dirty = true;
+  }
+  return {
+    get shown() { return shown; },
+    /** @param {Figure} figure */
+    show(figure) {
+      if (request) unload();
+      shown = figure;
+      const ticket = ++request;
+      loadFigure({
+        figure, container, stage, skinUniforms, parts, flags, morphs, onFailed,
+        current: () => ticket === request && !flags.disposed,
+        onLoaded(loaded) { model = loaded; },
+      });
+    },
+  };
+}
+
+/**
+ * @param {HTMLElement} container @param {boolean} motionEnabled
+ * @param {Figure} [initialFigure] 'male' (default) or 'female'
+ * @returns {BodyViewer}
+ */
+export function createBody(container, motionEnabled, initialFigure = 'male') {
   /** @type {import('./body-types').Renderer} three.js WebGLRenderer */
   let renderer;
   try { renderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' }); }
@@ -239,8 +295,11 @@ export function createBody(container, motionEnabled) {
   const skinDetail = createSkinDetail({ renderer, container, skinUniforms, parts, flags });
   const morphs = createMorphAnimator({ container, stage, parts, flags, defaultRelief: DEFAULT_NORMAL_RELIEF });
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  /** @type {BodyMetrics} */
+  let metrics = {};
 
-  loadFigure({ container, stage, skinUniforms, parts, flags, morphs, onFailed() { dispose(); staticFallback(container); } });
+  const figures = createFigureSwitch({ container, stage, skinUniforms, parts, flags, morphs, onFailed() { dispose(); staticFallback(container); } });
+  figures.show(figureOf(initialFigure));
   const stopWatchingContext = watchContext(renderer, container, stage, flags);
   const resize = watchSize(container, renderer, morphs, skinDetail, flags);
   const turning = startTurning({ renderer, stage, container, flags, morphs, reducedMotion, motionEnabled });
@@ -268,11 +327,21 @@ export function createBody(container, motionEnabled) {
   return {
     /** @param {boolean} value */
     setMotion(value) { turning.setEnabled(value); flags.dirty = true; },
-    /** Accepts {heightCm, weightKg, bodyFatPct, musclePct}; missing values keep the basis. @param {BodyMetrics} metrics */
-    setBodyMetrics(metrics) {
+    /** Accepts {heightCm, weightKg, bodyFatPct, musclePct}; missing values keep the basis. @param {BodyMetrics} value */
+    setBodyMetrics(value) {
+      metrics = value;
       const animate = flags.loaded && !reducedMotion.matches;
-      morphs.moveTo(metricsToMorphs(metrics), animate);
+      morphs.moveTo(metricsToMorphs(metrics, figures.shown), animate);
       if (animate) turning.animate();
+    },
+    /** Shows the 'male' or 'female' figure; anything else means 'male'. @param {Figure} value */
+    setFigure(value) {
+      const next = figureOf(value);
+      if (next === figures.shown || flags.disposed) return;
+      // The same profile reads differently against the other figure's basis; the new shape is set
+      // before its model arrives, so it appears in its final shape without a tween.
+      figures.show(next);
+      morphs.moveTo(metricsToMorphs(metrics, next), false);
     },
     dispose,
   };

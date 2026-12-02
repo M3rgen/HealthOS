@@ -2,209 +2,237 @@
 
 Part of the [technical reference](../REFERENCE.md).
 
-## Apple Health (GitHub version)
+## Apple Health
 
-Apple Watch and iPhone data can be brought into HealthOS directly, through two gates. Both are
-part of the published (GitHub) version only; they are kept apart from the main line, merged only
-into the published snapshot, and are not installed on the maintainer's own server, which receives
-Apple data, if at all, through Google Health (`HEALTH_KIT` records). Neither gate is a new external
-service: HealthOS fetches nothing from Apple. Gate 2 is a file the owner exports from the Health
-app; gate 1 is a request the owner's own phone sends (Health Auto Export is an app on the phone,
-not a cloud API), so the rule against new external services is not touched.
+Apple Health is a built-in source. Add `apple` to `HEALTHOS_SOURCES` and restart
+HealthOS, recreating the app container for Compose. Export your data from the Health app.
+Open **System › My devices** (**Sistem › Cihazlarım**) in HealthOS, select the ZIP or its main
+XML file in the Apple Health import card, and start the import. The card shows committed
+progress and recent imports. File import requires no Apple credentials or network calls to
+Apple. [Sources](sources.md#sources)
 
-| Gate | What arrives | Default | Endpoint |
-|---|---|---|---|
-| 1. Health Auto Export receiver | JSON from the [Health Auto Export](https://help.healthyapps.dev/en/health-auto-export/export-format) iOS app's *REST API* automation (paid feature of that app) | **off** | `POST /webhooks/apple-health` |
-| 2. Manual export upload | the Health app's `export.zip` (or the `export.xml` inside it) | available | System › "Apple Sağlık içe aktar", `POST /api/apple/import`, or `healthos apple-import PATH` |
+Upgrades from v0.2.2 through v0.2.5 preserve the original Apple archive in place after
+verifying its tables and append-only guards. The upgrade applies even if the installation
+never used Apple Health. [Upgrade from v0.2.2–v0.2.5](../RUNBOOK.md#upgrade-from-v022v025)
 
-**Gate 2: export.zip.** In the Health app: profile picture › *Export All Health Data*. The
-archive is a zip with `apple_health_export/export.xml` (its name is localized in some languages;
-the importer finds the file by its content: the first `.xml` entry other than `export_cda.xml`
-whose first 64 KiB contain `<HealthData`), `export_cda.xml`, workout routes (`.gpx`) and ECG
-files. Only the main XML is read; the other entries are skipped (their file names are kept in a
-workout's `routes`). The upload is streamed: the zip is read in arrival order (local file headers,
-deflate or stored, zip64), the XML is parsed with an expat push parser (no tree is built, memory
-stays constant: a 50 MB synthetic stream peaks at a few MB in the tests), and every 2,000 records
-are archived, normalized and committed. Nothing is written to disk or held whole in memory, so a
-multi-gigabyte `export.xml` works; the request simply runs until the file is read. Unzipping and
-parsing run in a worker thread, one batch of records at a time, so the rest of the API (`/health`,
-the dashboard) keeps answering while an import runs. The XML's
-internal DTD (ELEMENT/ATTLIST declarations) is accepted; any `<!ENTITY` declaration, an external
-DTD and undeclared entities are refused (no entity expansion, no external fetch). Limits:
-`APPLE_IMPORT_MAX_UPLOAD_BYTES` (default 8 GiB) for the upload; against zip bombs,
-`APPLE_IMPORT_MAX_UNCOMPRESSED` (default 16 GiB; real exports are a few GB) decompressed per zip
-and at most 100 decompressed bytes per zip byte read once the first 64 MiB are out (real exports
-compress about 10–20:1, a deflate bomb about 1000:1); past either the upload answers 413 (the CLI
-import holds the same limits). Encrypted entries and stored entries with a data descriptor are
-refused. One
-import runs at a time per process (a second upload answers 409). If the upload breaks off, the
-records committed so far stay and the import row is marked `failed`; **uploading the same export
-again (or a newer one) adds only what is missing**: every record version is stored once.
+### What is imported
 
-From `export.xml`: every `<Record>` (quantity, category and other types, with its
-`MetadataEntry` children and HRV beat-to-beat lists), `<Correlation>` (blood pressure; its child
-records are also records of their own), `<Workout>` (attributes, metadata, events, statistics,
-route file names; unknown nested elements under `children`) and `<ActivitySummary>`. `<Me>` (date
-of birth, sex, blood type), `<ExportDate>` (kept as the import's `export_date`),
-`ClinicalRecord`, `Audiogram`, `VisionPrescription` and other top-level elements are counted as
-skipped, not stored.
+| XML element | What the record archive keeps |
+|---|---|
+| `Record` | Attributes, metadata, HRV beat lists and other nested elements |
+| `Correlation` | Attributes and child record digests, with each child record archived separately |
+| `Workout` | Attributes, metadata, events, statistics, route references and other nested elements |
+| `ActivitySummary` | Summary attributes and nested elements, keyed by the date in `dateComponents` |
 
-**Gate 1: Health Auto Export.** The receiver is off unless `APPLE_RECEIVER_ENABLED=true`, and even
-then it answers only requests carrying `Authorization: Bearer <token>` with the token kept in
-`APPLE_RECEIVER_TOKEN_FILE` (default `~/.config/healthos/apple-receiver-token`, at least 32
-characters, read at every request, so replacing the file rotates it without a restart; never in
-`.env`, the database or a log). `healthos apple-token` writes a new token (directory 700, file
-600; `--rotate` to replace one, `--file PATH` for another location) and prints the header line
-once. The route is exempt from `APP_UI_TOKEN` (it has its own token) and from no other check:
+`ExportDate` sets the import's `export_date`. The parser counts skipped elements such as
+`Me`, `ClinicalRecord`, `Audiogram` and `VisionPrescription`. The ZIP reader looks for the
+first XML member other than `export_cda.xml` with a HealthData marker in its first 64 KiB,
+so localized filenames work. It imports the main XML and retains workout route references
+from that XML. The ZIP itself and separate files such as GPX or ECG files are outside the
+record archive.
 
-| Order | Check | Answer |
-|---|---|---|
-| 1 | `APPLE_RECEIVER_ENABLED` is false | 404 |
-| 2 | request budget, authorized and unauthorized counted apart (`APPLE_RECEIVER_REQUESTS_PER_MINUTE`, default 30 each) | 429 |
-| 3 | token file missing, unreadable or shorter than 32 characters | 503 |
-| 4 | no single `Authorization: Bearer` header equal to the token (constant-time comparison) | 401 |
-| 5 | body over `APPLE_RECEIVER_MAX_BODY_BYTES` (default 32 MiB; use the app's *Batch Requests* for large ranges) | 413 |
-| 6 | body not strict JSON (UTF-8, no duplicate keys, no NaN/Infinity) or no `data` object | 400 (the authenticated body is still kept) |
-| — | otherwise | 200 `{"status": "ok" \| "duplicate", "records", "new", "rows", "skipped", "invalid"}` |
+File imports write the `export` channel. Phone deliveries write the `hae` (Health Auto
+Export) channel. Channel is part of record identity.
+[Record identity and versions](identity-and-versions.md#apple-record-identity-and-versions)
 
-Every authenticated body is kept byte for byte in `apple_payloads` with its SHA-256 and the app's
-descriptive headers (`automation-name`, `automation-id`, `automation-aggregation`,
-`automation-period`, `session-id`, `content-type`, `user-agent`; never `Authorization`); a body
-sent again is not stored twice and answers `duplicate`, also when the app delivers the same body
-twice at the same moment (the second request waits for the first and stores, archives and
-overwrites nothing). From `data.metrics[]` every data point
-becomes a record (`{metric, units, aggregation, point}`), from `data.workouts[]` every workout
-(version 1 or 2); `stateOfMind`, `ecg`, `medications`, `symptoms`, `cycleTracking`,
-`heartRateNotifications` stay in the stored body only and are counted as skipped. A metric
-point's identity is its metric, the automation's aggregation, its dates and its source: when the
-app re-sends a running day total with a larger value, the new value is a new version of the same
-record and the readers take the newest.
+Recognized records project into the shared tables with `provider = 'APPLE'`.
 
-> [!NOTE]
-> The receiver follows Health Auto Export's published format
-> ([export format](https://help.healthyapps.dev/en/health-auto-export/export-format),
-> [health metrics](https://help.healthyapps.dev/en/health-auto-export/export-format/health-metrics),
-> [workouts](https://help.healthyapps.dev/en/health-auto-export/export-format/workouts),
-> [REST API automation](https://help.healthyapps.dev/en/health-auto-export/automations/rest-api)).
-> It has not been tested against a payload from a real phone: the test fixtures are synthetic,
-> built from the documented field names. Metric names the documentation does not list
-> explicitly (`resting_heart_rate`, `heart_rate_variability`, `blood_oxygen_saturation`,
-> `weight_body_mass`, …) follow the app's snake_case naming; an unrecognized name is still
-> archived and normalized into `scalar_metrics` as `apple:<name>`, never dropped. Reports from
-> real use are welcome.
+| Data | Projection |
+|---|---|
+| Steps and distance | `steps` and `distance` (metres) |
+| Active and basal energy | `energy_expenditure` (kcal), with the type in the source record ID |
+| Heart rate and resting heart rate | `heart_rate` and `resting_heart_rate` |
+| Heart rate variability | `heart_rate_variability`, with SDNN in `metrics.sdnn_ms` and `rmssd` left null |
+| Oxygen saturation, respiratory rate and VO₂ max | `oxygen_saturation`, `respiratory_rate` and `vo2_max` |
+| Weight and body or wrist temperature | `weight` (kg) and `temperature` (°C) |
+| Sleep stages and retained sleep summaries | `sleep_sessions` |
+| Workouts | `exercise_sessions` |
+| Activity summaries and other supported measurements or categories | `scalar_metrics` with metric names of the form `apple:<type>[:<field>]` |
 
-**Reaching the receiver.** The app stays bound to `127.0.0.1` (rule 4). The phone needs an https
-address, which the owner provides with their own tunnel or reverse proxy that forwards **only**
-`POST /webhooks/apple-health` to `127.0.0.1:8000` and keeps the public `Host` header (the
-[Cloudflare Tunnel](../CLOUDFLARE_TUNNEL.md) setup of the Google webhook works the same way with an
-ingress rule for this path; Caddy or Tailscale Funnel work too). Set `APPLE_RECEIVER_ENDPOINT_URI`
-to that https URL (it must end in `/webhooks/apple-health`): the host validation then admits that
-host for `POST /webhooks/apple-health` only; every other path and method from it answers 400, and
-a request reaching the receiver over loopback works without it. In Compose, mount the token file
-read-only and point `APPLE_RECEIVER_TOKEN_FILE` at the mount (commented example in
-`docker-compose.yml`); the file must be readable by the container user (uid 10001), e.g.
-`chown 10001 <file> && chmod 600 <file>` on the host.
+Records or parts without a valid projection stay in the raw archive. Correlation child records
+are projected individually where supported. Dashboard readers apply the shared `HEALTH_KIT`
+precedence rules to Apple readings. [Source precedence](source-precedence.md#apple-health)
 
-**Health Auto Export settings** (Automations › new › *REST API*): URL = the endpoint URI;
-*HTTP Headers*: `Authorization` = `Bearer <token>`; *Export Format*: JSON; *Export Version*: 2;
-*Data Type*: Health Metrics (a second automation for Workouts); *Summarize Data*: on (smaller
-requests; sleep then arrives as one night per point) or off (raw samples and sleep stages);
-*Time Grouping*: minutes or hours; *Date Range*: Since Last Sync; *Batch Requests*: on. The app's
-run log (*View Activity Logs*) shows the receiver's answer.
+With Apple enabled, imported weight can fill the dashboard profile's `weight` field.
+The latest measurement before the end of the selected day supplies the value. For example,
+an Apple measurement of 12.34 kg at 09:00 supersedes a Google measurement at 08:00.
+An existing Google or manual measurement at 09:00 or later keeps its usual precedence.
+The profile response labels the Apple value `Apple Sağlık` and excludes quarantined weights.
 
-**Tables** (migration `20261107_a001`, only new tables): `apple_payloads` and `apple_raw_records`
-are append-only (UPDATE/DELETE/TRUNCATE refused by trigger, checked by `healthos verify`);
-`apple_raw_records` holds one row per record version (unique channel, kind, key and body
-SHA-256; `channel` `export` or `hae`, `kind` `quantity`/`category`/`record`/`workout`/
-`activity-summary`/`hae-metric`/`hae-workout`, `type` the HealthKit identifier or the metric
-name, the body as received, source name, device model, start and end). `apple_imports` (status,
-progress and counts of each upload, CLI import or receiver request) and `apple_sources` (per
-Health source: device model, first and last import, newest data, data types, channels) are
-bookkeeping. The downgrade refuses while any of the four tables holds a row: the archive tables
-by their own guard, the import history and the source summary by the general downgrade guard
-(`app/db/downgrade_guard.py`), since neither can be rebuilt once dropped.
+SDNN values in seconds or milliseconds are normalized to milliseconds. Missing or
+unsupported units stay in the raw archive and count as skipped. The dashboard response
+identifies direct Apple values as `SDNN`.
 
-**Normalization.** Records go into the shared normalized tables with `provider = 'APPLE'`
-(`app/services/providers/apple_normalize.py`), idempotent by comparison like Garmin's: a second run writes
-nothing; when several versions of one record arrive, the newest wins.
-`healthos apple-normalize [--since YYYY-MM-DD]` rebuilds the rows from the archive.
+Supported direct Apple readings can appear in dashboard daily values and the top-level fields
+of Umay's `health_archive daily` response. The `analytics_*` views and Umay's `inventory`,
+`records` and `daily.derived` provider evidence currently use the Google raw archive.
+Their scope deliberately excludes direct Apple imports and phone deliveries. A day can
+therefore show an Apple value on the dashboard while the analytics and Umay evidence
+surfaces have no corresponding record. Apple data relayed by Google follows the Google
+archive's rules. [Analytics compatibility](analytics.md#analytics-compatibility) ·
+[Umay daily data](../ARCHITECTURE.md#source-separated-daily-foundation)
 
-| Apple type (export identifier without `HK…TypeIdentifier` / Health Auto Export name) | Table | Notes |
-|---|---|---|
-| `StepCount` / `step_count` | `steps` | |
-| `DistanceWalkingRunning`, `DistanceCycling`, `DistanceSwimming`, `DistanceWheelchair`, `DistanceDownhillSnowSports` / `*_distance` | `distance` | metres (from m, km, mi, ft, yd, cm) |
-| `ActiveEnergyBurned` / `active_energy`, `BasalEnergyBurned` / `basal_energy_burned` | `energy_expenditure` | kcal (from kcal, Cal, kJ, J, cal); active and basal told apart by the type in `source_record_id` |
-| `HeartRate` / `heart_rate` | `heart_rate` | Health Auto Export: `Avg` (Min/Max stay in the archive) |
-| `RestingHeartRate` / `resting_heart_rate` | `resting_heart_rate` | |
-| `HeartRateVariabilitySDNN` / `heart_rate_variability` | `heart_rate_variability` | **SDNN, not RMSSD**: `rmssd` stays NULL, the value is `metrics.sdnn_ms` |
-| `OxygenSaturation` / `blood_oxygen_saturation` | `oxygen_saturation` | percent (a fraction ≤ 1 is multiplied by 100) |
-| `RespiratoryRate`, `VO2Max`, `BodyMass` | `respiratory_rate`, `vo2_max`, `weight` | weight in kg (from lb, g, oz, st) |
-| `BodyTemperature`, `AppleSleepingWristTemperature` | `temperature` | °C (from °F) |
-| `SleepAnalysis` / `sleep_analysis` (export, and Health Auto Export with Summarize Data off) | `sleep_sessions` | one row per segment; the stage (`core`, `deep`, `rem`, `awake`, `asleep`, `in_bed`) is the last part of `source_record_id` |
-| `sleep_analysis` with Summarize Data on | `sleep_sessions` | one row per night (`sleepStart`–`sleepEnd`, else the in-bed times), stage hours as seconds |
-| `Workout` / Health Auto Export workouts (v1, v2) | `exercise_sessions` | type without `HKWorkoutActivityType`, or the app's name; calories and distance from the attributes, the workout statistics or the app's `activeEnergyBurned`/`distance` |
-| every other quantity or metric, `ActivitySummary`, other category records, blood pressure | `scalar_metrics` as `apple:<type>[:<field>]` | with its unit; nothing silently dropped |
+For steps, a phone daily total takes precedence over timed samples from the same channel
+and device within its source day. All representations remain in the archive. When the
+point supplies a valid IANA zone in `timeZone` or `timezone`, the daily bucket runs from
+local midnight to the next local midnight, including 23- and 25-hour days. The chart
+allocates totals uniformly by elapsed time because the source supplies no timing within a
+bucket. A dashboard in a different display zone can show portions of this known interval
+on different dates. With only a UTC offset, the whole total stays on the date in the
+sender's offset and has no hourly breakdown. For overlap with such totals, each timed
+sample's own offset determines its civil day. An undivided daily value competes with the
+channel's timed total. When a daily bucket participates, the strongest channel total
+still supplies the day. With only finer-grained records, hours covered by either channel
+contribute. For example, 1,000 from the file export at 08:00 and 1,500 from Health Auto
+Export at 10:00 give 2,500 with both hours shown. If both channels report the 08:00 hour,
+the chart and day use the larger count for that hour.
 
-A record without a usable time or value is counted as skipped; correlations are skipped because
-their child records are normalized themselves. An Apple row's `google_data_point_id` is
-`apple:<channel>:<kind>:<key>[:<part>]` (no Google id can equal it), `source_record_id`
-`<channel>:<type>:<key>[:<part>]`, `device` the Health source name (`sourceName`; the model is in
-`apple_sources` and Cihazlarım) and `source_timezone` the record's UTC offset. As for Garmin,
-every Google reader stays Google-only (an Apple row has no `raw_health_data` row).
+Within a channel and hour, 1,000 steps from a Watch at 08:00–08:30 and 1,000 from a phone
+at 08:30–09:00 give 2,000. If the intervals overlap, the reader keeps the largest device
+total for the overlapping observations. If a bucket gives no timing within the hour, the
+largest device total for the hour supplies that value. The chart's uniform allocation
+does not establish timing evidence.
 
-**No double counting.** Apple's export holds overlapping samples from several sources (the Watch
-and the iPhone both count steps), and an owner may use both gates. The Apple readers
-(`app/services/providers/apple_readers.py`) therefore never add sources or gates together:
+The sleep reader groups stage fragments from the same source and channel when the gap is
+less than one hour. A gap of one hour or more starts a new session. Each session counts on
+the local day it ends. A phone summary with no asleep quantity stays in the archive and
+contributes no daily value, even when it contains in-bed bounds or awake time. Overlapping
+phone summaries with the same ending instant, source, channel, device and aggregation are
+treated as revisions. The most recently archived version supplies the value. Independent
+naps can contribute on the same day across devices and channels. A Watch session
+from 00:00–07:00 and a phone nap from 13:00–14:00 give eight hours. Competing sessions
+whose bounds overlap use the largest measured duration for that coverage. Within a
+stage session, overlapping asleep intervals count once.
 
-- steps: per gate, each sample is split proportionally into local hours; per hour the single
-  source with the most steps counts; the day is the sum of its hours and the larger of the two
-  gates' totals;
-- sleep: per gate and source, the union of asleep segments only (never in-bed or awake);
-  segments less than 3 hours apart are one night, assigned to the local day it ends (the
-  dashboard's rule); a summarized night counts by its `totalSleep`; the source with the most
-  sleep, then the larger gate;
-- resting heart rate: the newest record of the local day; HRV (SDNN) and SpO₂: the daily mean,
-  one sample per timestamp across both gates; heart-rate samples: one per timestamp;
-- workouts: an export workout and a Health Auto Export workout overlapping by at least half of
-  the shorter one are one workout (the export copy is kept).
+### Versions, retries and limits
 
-**Precedence and Cihazlarım.** Apple values take part in [Source precedence](source-precedence.md#source-precedence)
-with the source code `HEALTH_KIT` (shown as "Apple Sağlık"), the same code Google uses for the
-Apple data it relays, so the policy has one name for Apple whichever way the data came; `provider`
-(`APPLE` or `GOOGLE`) tells the ways apart. When Google relays a `HEALTH_KIT` value for the same
-day, Google's is shown first and the direct Apple value is its alternative (never summed); the
-hourly heart chart takes Apple samples only in minutes Google's `HEALTH_KIT` samples leave empty,
-and an Apple workout overlapping a Google `HEALTH_KIT` workout by at least half of the shorter one
-is folded under it as `secondary`. Cihazlarım lists every Health source (`id: apple-…`,
-`provider: APPLE`, `source_code: HEALTH_KIT`, the device model, the last import and the newest
-data); a source whose name matches a Google `HEALTH_KIT` device (the same comparison as Google's
-paired devices: brand prefix dropped, one name containing the other) is merged into that row
-(`providers: ["GOOGLE", "APPLE"]`, the newer `last_data`); names that do not match, for example
-after a device was renamed, stay two rows. The response says `apple: ok|off`. Umay's
-`health_archive` reads the same values (`daily`, `devices`).
+`apple_raw_records` keeps one row per `(channel, kind, key, body_sha256)`. The digest is
+SHA-256 of canonical JSON for the parsed record. Export records, correlations and workouts
+use that digest as their key. An activity summary uses its day as identity, so changed
+content for that day appends a version. Reimporting the same records creates a new import
+receipt and leaves existing record versions and projections in place. Replay uses the
+latest raw row ID for each identity. Delivery and replay reconcile the full set of
+projections for that identity, removing obsolete unquarantined projections for rejected
+versions or missing parts. Archived versions and manual quarantine are preserved. Replay
+updates older stored projections using the current unit and bucket rules. [Data safety](data-safety.md#what-is-preserved-where)
 
-**Status and CLI.**
+HTTP and CLI imports stream the file and commit raw versions, projections and progress
+together in batches of up to 2,000 records. A failed import keeps earlier committed batches.
+Reimport the file to pick up records that were missed. An import error or cancellation
+records failure when the archive and writer lock are available. After a process crash or
+loss of the writer lock, an abandoned file import can show as
+`running` until an Apple-enabled application startup or the next file import acquires the
+import lock and marks it interrupted. An active import retains the lock.
+
+| Limit | Default or ceiling |
+|---|---|
+| `APPLE_IMPORT_MAX_UPLOAD_BYTES` | 8 GiB of input, configurable from 1 MiB to 64 GiB |
+| `APPLE_IMPORT_MAX_UNCOMPRESSED` | 16 GiB of XML or decompressed ZIP output, configurable from 1 MiB to 64 GiB |
+| ZIP expansion ratio | 100:1 once decompressed output exceeds 64 MiB |
+| Parsed records | 10,000,000 per import |
+| Nested XML elements | 1,000,000 per top-level record. A larger record is rejected as malformed input |
+| XML record depth | 64 levels including the top-level record. Deeper records are rejected as malformed input before their children are converted |
+
+The ZIP reader supports stored and deflated members and ZIP64. It refuses encryption and
+stored members with a data descriptor. XML may have an internal DTD with declarations such
+as `ELEMENT` and `ATTLIST`. External DTDs and entity declarations are refused.
+[Configuration](config.md#configuration)
+
+### CLI
 
 ```sh
-healthos apple-token [--rotate] [--file PATH]        # receiver token: written once, printed once
-healthos apple-import PATH                           # export.zip or export.xml (native installs; no size limit)
-healthos apple-status                                # receiver settings and the last 10 imports (JSON)
-healthos apple-normalize [--since YYYY-MM-DD]        # rebuild the normalized Apple rows from the archive
+healthos apple-import PATH
+healthos apple-status
+healthos apple-normalize [--since YYYY-MM-DD]
+healthos apple-replay-pending
 ```
 
-`GET /api/apple/status` (UI token) returns `receiver` (`enabled`, `token_file_present`,
-`endpoint_configured`, `path`), `running` (the live progress of an import in this process, or
-null), the last ten `imports` and the Health `sources`; no record values, no secrets. In Docker
-prefer the System page upload (the container's `/tmp` is a memory-backed tmpfs and its
-filesystem is read-only); an import row left `running` by a crash stays so (it is not failed at
-startup, which could wrongly fail a concurrent CLI import).
+`apple-import` reads a local ZIP or XML file with the same limits as the upload. `apple-status`
+prints the file import and receiver status as JSON. `apple-normalize` replays the latest raw record
+versions into the normalized tables, optionally limiting replay to records starting at or after
+midnight UTC on the supplied day. `apple-replay-pending` processes stored phone bodies still awaiting
+a receipt. These commands require `apple` to be selected. Import and both kinds of replay share the
+exclusive writer lock. On PostgreSQL this also excludes another process using the same database.
 
-**Keeping the Apple branch current (maintainers).** `eklenti/apple` takes `main` by merge, never
-rebase. Migrations: `20261107_a001` follows `20261107_0025`; when `main` gains a revision, add a
-merge revision on the branch with `down_revision = ("<Apple head>", "<main head>")`; never edit an
-existing revision (the current one is `20261111_a002`, joining `20261109_0029`; the main line's
-empty bridge `20261109_p001` never stands in for the real `20261107_a001` here).
-`tests/test_apple_migration.py` and the snapshot script fail while there are
-two heads. The lines the branch changes in shared files (`tests/test_migrations.py` table count,
-`scripts/verify_compose.py` expected revision, the table lists of a few migration tests) are the
-expected merge conflicts.
+### Local API
+
+Both routes are registered when `apple` is selected and require a login session or bearer UI
+token when authentication is configured. Successful responses use `Cache-Control: no-store`.
+
+| Route | Request and response |
+|---|---|
+| `POST /api/apple/import` | Raw ZIP or XML body with `X-HealthOS-Request: 1` and a same-origin request if an Origin is supplied. Accepts `application/zip`, `application/xml`, `text/xml` and `application/octet-stream`. Optional `X-Apple-Export-Filename` carries the percent-encoded filename. Returns HTTP 200 with the finished import receipt. |
+| `GET /api/apple/status` | Returns `running` with committed progress or null, `imports` with up to ten recent web or CLI file receipts, `receiver` with up to ten recent completed phone receipts, newest first, and `pending_payloads` with the total number of phone bodies awaiting a receipt. |
+
+An upload returns `400` for malformed input or an invalid Content-Length, `409` when another
+Apple import or replay holds the lock, `413` for a size, expansion or record-count limit,
+`415` for an unsupported media type and `503` if the archive cannot be written. The status
+contains filenames, dates, counts and safe errors. `/health` separately reports the latest
+successful file import time and the count of retained raw record versions.
+[Local API](api.md#local-api)
+
+### Phone receiver
+
+The receiver is off by default. Three conditions register the route at startup.
+
+1. Select `apple` in `HEALTHOS_SOURCES`.
+2. Set `APPLE_RECEIVER_ENABLED=true`.
+3. Configure the exact public HTTPS URL in `APPLE_RECEIVER_ENDPOINT_URI` and a dedicated token
+   file in `APPLE_RECEIVER_TOKEN_FILE`. With Compose, set `APPLE_RECEIVER_TOKEN_HOST_FILE`
+   and select `docker-compose.apple.yml` to supply the app's file path.
+
+Run `healthos apple-token --file <private-file>` to create the credential. The command
+writes a private file and prints a confirmation. Use `--rotate` to replace an existing file
+and update the sender with the new value. Set up the ingress and recreate the app when using
+an atomic replacement on a Compose file bind. [Receiver configuration](config.md#apple-phone-receiver)
+
+The installer displays a newly created bearer value once in a terminal. Terminal output
+recording captures the value too, whether through `script`, PowerShell `Start-Transcript`,
+in-session redirection, terminal logging or an assistant's transcript. If the installation
+ran with recording, use `healthos apple-token --file <private-file> --rotate` and update the sender.
+
+Send a REST `POST` to the exact configured authority and literal `/webhooks/apple-health`
+path with one `Authorization: Bearer <token>` header. The parser accepts a UTF-8 JSON object
+with a `data` object. It reads `data.metrics` as a list of objects with a nonempty `name`,
+a `data` list of measurement objects and optional `units`. It reads `data.workouts` as a list
+of objects with a nonempty `name`. The optional `Automation-Aggregation` header contributes
+to metric identity. The parser skips unsupported sections and malformed list entries.
+
+Each worker has separate fixed 60-second budgets for authorized and unauthorized attempts
+(30 each by default, range 1–1,000). Missing or malformed bearer headers spend the
+unauthorized budget before the token file is read. A well-formed bearer is refused before
+file access when both budgets are full. Otherwise it is compared with the current token
+to choose its budget. Replacing the token file takes effect on the next
+request and preserves both budgets. An authorized request takes one delivery slot before
+checking the declared length and counting the received bytes in the stream (default 32 MiB,
+range 1–256 MiB). Body reception has a total deadline of 120 seconds. If it expires, the
+receiver returns `408`, discards the partial body and releases the delivery slot. The slot
+normally stays held through archive and processing. A spent budget yields
+`429` with `Retry-After`. A busy slot yields `503` with `Retry-After: 30` before body reception.
+An unavailable or invalid configured credential file yields `503`. [Settings](config.md#configuration)
+
+HealthOS commits the exact admitted body to `apple_payloads` before parsing. Processing
+takes the same Apple writer lock as a file import or CLI replay. If the lock is busy,
+the body stays archived and the receiver returns `503` with `Retry-After: 30`. Resend the
+same bytes after the delay or run `healthos apple-replay-pending` locally. The SHA-256 of
+the exact body identifies a delivery and the first delivery's archived aggregation header
+governs retries.
+Successful processing returns `200 {"status":"ok"}`. A delivery already recorded as
+finished, including one previously recorded as malformed, returns `200 {"status":"duplicate"}`.
+The initial malformed document returns `400` and its body remains archived.
+
+Local replay reads the original body and headers from the archive and processes pending
+bodies in payload ID order. Each body commits independently with its receipt. The command
+prints `processed` and `invalid` counts. A malformed body gets a finished receipt with
+the `format` error. A repeat run skips completed bodies.
+[Recover pending Apple phone deliveries](../RUNBOOK.md#recover-pending-apple-phone-deliveries)
+
+Each entry in the private status response's `receiver` list contains a completion time,
+status, a fixed error code when applicable, and summary counts. `accepted` counts parsed
+records, `invalid` counts malformed parts (or one rejected envelope), and `skipped` counts
+entries in unsupported sections. `normalization_skipped` counts newly archived records
+skipped during projection. A repeat delivery preserves the original receipt and counts.
+Older receipts can have an empty summary. See [Webhooks](webhooks.md#apple-health-receiver).
+
+The receiver was tested with synthetic requests. It has yet to be tested with a physical
+phone or a live tunnel. [Deployment](../DEPLOYMENT.md#apple-phone-receiver)

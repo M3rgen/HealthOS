@@ -5,7 +5,7 @@ from argparse import Namespace
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
-from support.migration_chain import HEAD
+from support.migration_chain import CORE_0042, HEAD, PLUGIN_SENDING, RECEIVER_GRANTS
 
 pytestmark = pytest.mark.integration
 PREVIOUS = "20261025_0020"
@@ -79,7 +79,13 @@ def test_0021_keeps_rows_and_refuses_downgrade_over_body_only_rows(database_url,
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
             assert _archive(connection) == archived
         with pytest.raises(RuntimeError, match="checked before an online downgrade"):
-            command.downgrade(alembic_config, f"{HEAD}:{PREVIOUS}", sql=True)
+            command.downgrade(alembic_config, f"{CORE_0042}:{PREVIOUS}", sql=True)
+        with pytest.raises(
+            RuntimeError, match="Plugin evidence requires an online downgrade check"
+        ):
+            command.downgrade(alembic_config, f"{RECEIVER_GRANTS}:{PREVIOUS}", sql=True)
+        with pytest.raises(RuntimeError, match="provider width requires an online downgrade check"):
+            command.downgrade(alembic_config, f"{PLUGIN_SENDING}:{PREVIOUS}", sql=True)
     finally:
         engine.dispose()
 

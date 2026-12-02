@@ -6,16 +6,21 @@ Part of the [technical reference](../REFERENCE.md).
 
 Copy `.env.example` to `.env`; never commit `.env`.
 
+HealthOS keeps FastAPI's built-in OpenTelemetry disabled. Neither `OTEL_*` nor
+`FASTAPI_OTEL_AUTO_CONFIGURE` can enable it or configure its exporters.
+
 | Variable | Purpose |
 |---|---|
 | `APP_ENV`, `APP_HOST` | `production` (or `prod`) turns on the startup guard and hides `/docs`; `development` and `test` are the other accepted values (any case), and anything else, including surrounding spaces or an empty value, is a startup error; `docker-compose.yml` forces `production` and binds `0.0.0.0` inside the container, published on `127.0.0.1` only. Default `development`, `127.0.0.1` |
 | `APP_PORT` | Port Uvicorn binds (default 8000). Under Compose the container always listens on 8000; `APP_PORT` sets only the host port it is published on |
 | `LOG_LEVEL` | Logging level of the app's JSON logs (default `INFO`) |
 | `API_READ_STATEMENT_TIMEOUT_SECONDS` | PostgreSQL statement limit for HTTP GET/HEAD database sessions (dashboard, history, workouts, coverage and other API/status reads), in seconds; default `25`, `0` disables it without sending a control statement. Applied with `SET LOCAL statement_timeout` in every transaction; SQLite ignores it. Scheduler jobs (including reconciliation and identity backfill), CLI, migrations, backups, webhook ingestion and FIT/Apple imports are unaffected. A cancelled read rolls back and returns HTTP 504 with a short `detail`, except `GET /health`, which keeps its HTTP 503 report with `database` `unavailable`; the limit bounds each statement, not the total HTTP request. |
-| `POSTGRES_PASSWORD` | Password of the Compose database owner; `.env` only, read by Compose. Compose builds the owner `DATABASE_URL` from it for `migrate`, `provision-app-role` and `backup`; the app only receives it when `POSTGRES_APP_*` are unset |
-| `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD` | Non-superuser login the Compose app uses at runtime. The one-shot `provision-app-role` service creates or refreshes the role and its grants after every migration, and the schema stays owned by the migration role. Set both: the user is a plain lower-case identifier that names no privileged or owner role, and the password is 24–512 URL-safe characters. `.env.example` sets `healthos_app`. With both removed, a database that holds records keeps connecting as the owner, which production refuses when it is a superuser (see `HEALTHOS_ALLOW_SUPERUSER_UNTIL`), and a new, empty one stops at `provision-app-role` |
+| `OVERVIEW_WARM_INTERVAL_MINUTES` | Minutes between the Overview warm-ups (default `10`, range `0`–`1440`; `0` switches them off). At startup and then on this interval (scheduler job `overview-warm`) the app reads what the Overview asks for first (the 7-day dashboard, the current month of the history panel and page 1 of the steps, sleep and heart histories) in the saved display time zone (UTC when it is `auto` or unknown), through the API's own read functions, and rolls every read back: it writes nothing. After a restart or the nightly backup, whose full read empties the page cache, the reader then finds those pages warm instead of waiting for a cold read. One warm-up runs at a time; each statement has its own 300 s limit, not `API_READ_STATEMENT_TIMEOUT_SECONDS`, so a statement that cold takes longer than the API allows still completes and is warm afterwards. Logs `OVERVIEW_WARMED` with `seconds` and `failed`, and `OVERVIEW_WARM_FAILED` (value-free) for a read that failed. Never runs with `APP_ENV=test`. |
+| `POSTGRES_PASSWORD` | PostgreSQL owner password. Compose supplies the database, migration, provisioning and database backup services. The managed web application and plugin helper use distinct restricted logins. |
+| `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD` | Required together for managed Compose deployments. Provisioning creates or refreshes the application login after migrations. The owner retains the core schema. The migration helper gets its own private credential file. See [deployment](../DEPLOYMENT.md#plugin-runtime). |
 | `HEALTHOS_ALLOW_SUPERUSER_UNTIL` | An upgrade aid, not a setting to keep: a date (`YYYY-MM-DD`) at most 30 days ahead until which production still starts while the database login is a superuser, with a warning and the `/health` reason `database_role_superuser_grace`. Unset (the default), a past date or a later one: production refuses a superuser login and names the `POSTGRES_APP_*` step |
-| `POSTGRES_ALLOW_OWNER_RUNTIME` | `1` lets a new, empty database start without `POSTGRES_APP_*`, running the app as the database owner. Read only by `provision-app-role`; leave unset unless you decided that on purpose |
+| `HEALTHOS_PROFILE_SEX` | Optional answer to the profile's sex at deployment: `male` or `female` (any case; empty means not given), for example written by an installer. At every start it is stored only while the profile has never been answered (no `user_profile` row), so a choice made later in the dashboard, clearing it included, is never replaced; any other value is a startup error. It only picks the dashboard's 3D body figure (male while not set) and is never logged; the stored value is read and changed through `GET`/`PUT /api/profile` ([API](api.md)) |
+| `POSTGRES_ALLOW_OWNER_RUNTIME` | Legacy standalone provisioning option. Managed Compose requires a restricted web login on every installation. |
 | `APP_UI_TOKEN` | Single-user access key for the UI and API (32–512 printable characters; production also applies the [strength check](#secret-strength)). Required in production; empty disables login only outside production with loopback `APP_HOST`. Tokenless private requests require a loopback client address; a loopback listener alone is not enough. Sent as `Authorization: Bearer …` or exchanged for a cookie at `/login` |
 | `APP_PUBLIC_URL` | UI URL; default empty. Empty or `healthos.localhost`: page navigations on plain `localhost` move to `healthos.localhost`; any other address (for example `http://localhost:8000`) keeps the interface there. HTTPS forces Secure session cookies. Leave empty for local HTTP; never use the Cloudflare webhook tunnel URL (see [UI auth](../UI_AUTH.md)) |
 | `APP_TRUST_PROXY_HEADERS` | Default `false`; trust `X-Forwarded-Proto` only behind a controlled proxy that replaces it. Run Uvicorn with `--no-proxy-headers` so the application owns this decision |
@@ -64,18 +69,56 @@ Copy `.env.example` to `.env`; never commit `.env`.
 | `AUTOMATIC_RECOVERY_ENABLED`, `AUTOMATIC_RECOVERY_MAX_DAYS` | Enable bounded reconciliation recovery and cap its lookback; defaults to 7 days |
 | `RECOVERY_COOLDOWN_MINUTES` | Minimum time between automatic recovery attempts; defaults to 360 minutes |
 | `DEVICES_CONNECTED_HOURS`, `DEVICES_DELAYED_DAYS` | **Cihazlarım** status thresholds: a device whose newest record is at most `DEVICES_CONNECTED_HOURS` old (default 48) is `bagli`, older than `DEVICES_DELAYED_DAYS` (default 7) `kopuk`, `gecikmeli` in between |
-| `HEALTHOS_SOURCES` | Which sources run: comma-separated `google`, `garmin`, `apple` (trimmed, duplicates ignored), or `none` alone. `.env.example` sets `none`; a `.env` with the line removed behaves as `google`, plus Garmin with the older `GARMIN_ENABLED=true`. What each selection does, and what is not in this tree, is on [Sources](sources.md#sources). Production always requires a non-default database password and `APP_UI_TOKEN`; Google secrets and an HTTPS webhook URI only with `google`, a readable `GARMIN_API_KEY_FILE` only with `garmin`. The active list is `active_sources` in `/health` and `/api/status` |
+| `HEALTHOS_PLUGINS_ENABLED` | Defaults to true. Exposes the authenticated local plugin API. A fresh installation has an empty plugin list. |
+| `HEALTHOS_PLUGINS_SAFE_MODE` | Starts the host with an empty capability registry and permits core-only repair. Defaults to false. The managed supervisor also honors its persistent safe-mode marker. |
+| `HEALTHOS_PLUGIN_REGISTRY` | Catalog origin. Defaults to the HealthOS plugins index in `.env.example`. An absolute local directory uses its own catalog and archives. The value `off` disables catalog refresh. |
+| `HEALTHOS_PLUGIN_CODE_DIR`, `HEALTHOS_PLUGIN_STATE_DIR`, `HEALTHOS_PLUGIN_SECRETS_DIR` | Deployment-owned directories for promoted code, writable host state and private file secrets. The Compose defaults are the `code`, `state` and `secrets` directories under `/var/lib/healthos/plugins`. |
+| `HEALTHOS_PLUGIN_MIGRATION_SOCKET`, `HEALTHOS_PLUGIN_HELPER_UID` | Unix socket and expected helper user. Defaults are `/run/healthos-plugins/migrate.sock` and UID 10002. Only the helper receives `HEALTHOS_PLUGIN_MIGRATION_DSN_FILE`. |
+| `HEALTHOS_PLUGIN_MANAGED_RESTART` | `auto` enables a verified supervisor and helper to coordinate activation. `off` disables managed restarts. |
+| `HEALTHOS_PLUGIN_DEV_DIR` | Local development directory passed by `healthos plugin dev`. Safe mode takes precedence. Production excludes development plugins. |
+| `HEALTHOS_SOURCES` | Comma-separated `google`, `garmin`, `apple` (trimmed, duplicates ignored), or `none` alone. `.env.example` sets `none`. With the line removed the default is `google`, plus Garmin with the older `GARMIN_ENABLED=true`. Production always requires a non-default database password and `APP_UI_TOKEN`. Google secrets and an HTTPS webhook URI are required with `google`, and a readable `GARMIN_API_KEY_FILE` with `garmin`. The active list is `active_sources` in `/health` and `/api/status`. [Sources](sources.md#sources) |
+| `APPLE_IMPORT_MAX_UPLOAD_BYTES` | Maximum Apple Health export file size in bytes (default 8 GiB, range 1 MiB–64 GiB) |
+| `APPLE_IMPORT_MAX_UNCOMPRESSED` | Maximum Apple Health export XML size or total bytes decompressed by the ZIP reader (default 16 GiB, range 1 MiB–64 GiB) |
+| `APPLE_RECEIVER_ENABLED` | Defaults to `false`. Enable the iPhone Health Auto Export REST receiver by selecting `apple` in `HEALTHOS_SOURCES` and configuring both settings below. |
+| `APPLE_RECEIVER_TOKEN_FILE` | Dedicated bearer credential file. Defaults to unset. A configured file that is unavailable or invalid causes HTTP 503 on the active endpoint. |
+| `APPLE_RECEIVER_ENDPOINT_URI` | Exact public HTTPS URL ending in `/webhooks/apple-health`. Defaults to unset. Requests must use this authority, the literal path and POST. |
+| `APPLE_RECEIVER_MAX_BODY_BYTES` | Apple body limit in bytes, default 32 MiB (1–256 MiB). After authentication, the receiver checks the declared length and counts bytes as it reads the stream. Google settings have no effect on this limit. |
+| `APPLE_RECEIVER_REQUESTS_PER_MINUTE` | Capacity of each per-worker Apple attempt budget, default 30 (1–1,000). Authorized and unauthorized attempts have separate fixed 60-second windows. The app returns 429 with `Retry-After` when the applicable budget fills. |
 | `GARMIN_API_KEY_FILE`, `GARMIN_PULL_INTERVAL_MINUTES`, `GARMIN_LOOKBACK_DAYS` | Read-only pull from the Garmin Connect Personal API when `HEALTHOS_SOURCES` includes `garmin` (the key is read from a file, default `~/.config/garmin/connect-personal-api-key`; every 120 minutes outside 02:00–03:59 UTC; the last 3 days; see [Garmin Connect Personal API](garmin.md#garmin-connect-personal-api)) |
 | `GARMIN_ACTIVITY_FILES_PER_RUN`, `GARMIN_ACTIVITY_FILE_INTERVAL_SECONDS` | Original activity-file downloads after each successful activity-list pull: at most this many activities per run (default `10`, 1–100) and this many seconds between two activities (default `5`, 1–300, on top of the client's one-second pacing); see [Original activity files](garmin.md#original-activity-files) |
 | `GARMIN_ENABLED` | Older switch, read only when `HEALTHOS_SOURCES` is absent (default `false`); with `HEALTHOS_SOURCES` present it is ignored |
 | `GARMIN_DEVICE_NAME` | What **Cihazlarım** calls the Garmin source (default `Garmin`; the Personal API exposes no device model) |
-| `APPLE_RECEIVER_ENABLED`, `APPLE_RECEIVER_TOKEN_FILE`, `APPLE_RECEIVER_ENDPOINT_URI` | Health Auto Export receiver (GitHub version; off by default; bearer token read from a file, default `~/.config/healthos/apple-receiver-token`; the optional https endpoint URI admits its host for `POST /webhooks/apple-health` only; see [Apple Health](apple.md#apple-health-github-version)) |
-| `APPLE_RECEIVER_MAX_BODY_BYTES`, `APPLE_RECEIVER_REQUESTS_PER_MINUTE`, `APPLE_IMPORT_MAX_UPLOAD_BYTES`, `APPLE_IMPORT_MAX_UNCOMPRESSED` | Receiver body limit (default 32 MiB) and request budget (default 30 per minute, authorized and unauthorized apart); largest `export.zip` upload (default 8 GiB); most bytes a zip may decompress to (default 16 GiB; a 100:1 ratio guard also holds) |
 | `MAP_TILES_FILE` | Path of your own PMTiles basemap for the workout map, served from `GET /api/map/tiles.pmtiles` (default unset: the map draws the route without a basemap; read at start, the file itself can be replaced while running; Compose: `docker-compose.map.yml`; see [Workout map](maps.md#basemap)) |
 | `SOURCE_PRECEDENCE_ACTIVITY`, `SOURCE_PRECEDENCE_HEALTH` | Which source is shown first when several report the same data: sport activities `GARMIN,FITBIT,HEALTH_KIT`, every other health metric `FITBIT,GARMIN,HEALTH_KIT` by default; the others stay visible as alternatives, nothing is summed; reverse a line to reverse the rule (see [Source precedence](source-precedence.md#source-precedence)) |
 | `CODEX_BRIDGE_BIND_HOST`, `CODEX_BRIDGE_URL`, `CODEX_BRIDGE_TOKEN` | Optional Umay bridge address and token; manual launcher preserves configured URLs, service reads existing credentials. The launcher accepts as `CODEX_BRIDGE_BIND_HOST` only loopback, `docker0` and Compose `br-*` bridge addresses, never `0.0.0.0`. In production the URL must be `ws`/`wss` on loopback or the Docker host gateway, and a configured token must pass the [strength check](#secret-strength) (empty keeps Umay off). The URL is dialled as `wss://` to the bridge's TLS front ([details](../ARCHITECTURE.md#local-codex-chat-umay-bridge)) |
 | `CODEX_BRIDGE_ALLOW_NON_LOCAL_BIND` | Read by the bridge launcher only (process environment or `.env`), default off. `1` lets `CODEX_BRIDGE_BIND_HOST` name an address that is neither loopback nor a Docker bridge, with a warning at every start; restrict port 8766 with the firewall. `0.0.0.0` stays refused |
 | `HEALTHOS_ALLOW_LEGACY_SECRETS` | Default `false`. Keeps a secret that passes only the previous [strength](#secret-strength) rule, warning at every start, so an upgrade cannot stop an installation before its secrets are rotated. A secret below that rule is never accepted |
+
+### Apple phone receiver
+
+Create the bearer with `healthos apple-token --file <private-file>`. The command writes a
+mode-0600 file and prints a confirmation. `--rotate` atomically replaces an existing file.
+Set the Health Auto Export REST automation's `Authorization` header to `Bearer <token>`
+using the contents of that file. The receiver rejects a file containing the UI credential
+or the Google webhook credential.
+
+For Compose, select `docker-compose.apple.yml` along with the base file. Set
+`APPLE_RECEIVER_TOKEN_HOST_FILE` to the operator-owned file path and give the container user
+read access. On Linux, a UID-10001-owned file can keep mode 0600. A host group can instead
+have read access with mode 0640 and its numeric GID in `APPLE_RECEIVER_TOKEN_HOST_GID`.
+The overlay sets `APPLE_RECEIVER_TOKEN_FILE` to `/run/secrets/apple-receiver-token`.
+The bind is read-only and Compose must find the file at the configured host path.
+Recreate the app container after atomic replacement of the host file so the bind sees the
+new inode. Reapply group-readable ownership and mode if using a shared group.
+
+Stage the exact HTTPS ingress with the same authority and path. The ingress renderer accepts
+an explicit `--apple-endpoint`. Omit `--google-endpoint` when deploying only Apple.
+Preserve the Host header. Cloudflared matches host and path, and the application
+checks the method, exact path and authority. The default ingress stays closed to
+phone deliveries. [Tunnel configuration](../CLOUDFLARE_TUNNEL.md#stage-the-apple-phone-receiver)
+
+The [Apple phone receiver reference](apple.md#phone-receiver) describes the limits,
+processing order and retry responses.
 
 ### Secret strength
 

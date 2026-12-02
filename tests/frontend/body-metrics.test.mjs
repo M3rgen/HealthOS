@@ -1,34 +1,94 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { metricsToMorphs, DEFAULT_NORMAL_RELIEF, normalReliefScale, parseHealthos, reliefParams } from '../../frontend/src/body-metrics.js';
+import { metricsToMorphs, DEFAULT_NORMAL_RELIEF, FIGURE_BASES, figureOf, normalReliefScale, parseHealthos, reliefParams } from '../../frontend/src/body-metrics.js';
 
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≠ ${expected}`);
-// Recorded from the original body.js before extraction; values are synthetic profiles.
+// Recorded from the per-figure calibration of 21 Nov 2026 (measured volumes); synthetic profiles.
 const profiles = [
-  [{}, { fat: 0, muscle: 0, scale: 1 }],
-  [{ heightCm: 175, weightKg: 70, bodyFatPct: 20, musclePct: 40 }, { fat: 0, muscle: 0, scale: 1 }],
-  [{ heightCm: 180, weightKg: 90, bodyFatPct: 30, musclePct: 45 },
-    { fat: .5787545787545785, muscle: .46769841269841267, scale: 1.0285714285714285 }],
-  [{ weightKg: 90 }, { fat: .20094191522762947, muscle: 1, scale: 1 }],
-  [{ weightKg: 50 }, { fat: -.43537414965986415, muscle: -1, scale: 1 }],
-  [{ heightCm: 160, weightKg: 55, bodyFatPct: 12, musclePct: 38 },
-    { fat: -.6644345238095242, muscle: -.10035714285714306, scale: .9142857142857143 }],
-  [{ bodyFatPct: 35, musclePct: 48 }, { fat: 1, muscle: 1, scale: 1 }],
-  [{ bodyFatPct: 8, musclePct: 32 }, { fat: -1, muscle: -1, scale: 1 }],
-  [{ heightCm: 100, weightKg: 350, bodyFatPct: 70, musclePct: 75 }, { fat: 1, muscle: 1, scale: .82 }],
-  [{ heightCm: 250, weightKg: 25, bodyFatPct: 2, musclePct: 10 }, { fat: -1, muscle: -1, scale: 1.2 }],
+  [{}, 'male', { fat: 0, muscle: 0, scale: 1 }],
+  [{ heightCm: 175, weightKg: 69.8, bodyFatPct: 20, musclePct: 40 }, 'male', { fat: 0, muscle: 0, scale: 1 }],
+  [{ heightCm: 175, weightKg: 57.9, bodyFatPct: 22, musclePct: 31 }, 'female', { fat: 0, muscle: 0, scale: 1 }],
+  [{ heightCm: 180, weightKg: 90, bodyFatPct: 30, musclePct: 45 }, 'male',
+    { fat: .5135865541240928, muscle: .46361486895510995, scale: 1.0285714285714285 }],
+  [{ heightCm: 180, weightKg: 90, bodyFatPct: 30, musclePct: 45 }, 'female',
+    { fat: .5365978227408835, muscle: .6, scale: 1.0285714285714285 }],
+  [{ weightKg: 90 }, 'male', { fat: .17947578853842744, muscle: .7625093891909432, scale: 1 }],
+  [{ weightKg: 50 }, 'male', { fat: -.3676470588235294, muscle: -.8823529411764707, scale: 1 }],
+  [{ weightKg: 50 }, 'female', { fat: -.2928884395011796, muscle: -.5485288129781623, scale: 1 }],
+  [{ heightCm: 160, weightKg: 55, bodyFatPct: 12, musclePct: 38 }, 'male',
+    { fat: -.6380989254524412, muscle: -.300513364860206, scale: .9142857142857143 }],
+  [{ heightCm: 160, weightKg: 55, bodyFatPct: 26, musclePct: 30 }, 'female',
+    { fat: .1833991098039626, muscle: .10389233227793343, scale: .9142857142857143 }],
+  [{ bodyFatPct: 35, musclePct: 48 }, 'male', { fat: 1, muscle: 1, scale: 1 }],
+  [{ bodyFatPct: 8, musclePct: 32 }, 'male', { fat: -.625, muscle: -.625, scale: 1 }],
+  [{ bodyFatPct: 40, musclePct: 20 }, 'female', { fat: 1, muscle: -.7142857142857143, scale: 1 }],
+  [{ heightCm: 100, weightKg: 350, bodyFatPct: 70, musclePct: 75 }, 'male', { fat: 1, muscle: 1, scale: .82 }],
+  [{ heightCm: 250, weightKg: 25, bodyFatPct: 2, musclePct: 10 }, 'female', { fat: -.525, muscle: -.525, scale: 1.2 }],
 ];
 
-for (const [profile, expected] of profiles) {
-  test(`morph results remain unchanged for ${JSON.stringify(profile)}`, () => {
+for (const [profile, figure, expected] of profiles) {
+  test(`${figure} morph results stay as recorded for ${JSON.stringify(profile)}`, () => {
     const input = Object.freeze(profile);
-    const actual = metricsToMorphs(input);
+    const actual = metricsToMorphs(input, figure);
     assert.deepEqual(Object.keys(actual), ['fat', 'muscle', 'scale']);
     for (const key of Object.keys(expected)) close(actual[key], expected[key]);
     const strings = Object.fromEntries(Object.entries(input).map(([key, value]) => [key, String(value)]));
-    assert.deepEqual(metricsToMorphs(strings), actual);
+    assert.deepEqual(metricsToMorphs(strings, figure), actual);
   });
 }
+
+// Each morph target's measured volume at 1.75 m (litres taken as kg) and nominal prompt fat %: a
+// profile equal to one reaches exactly that target and leaves the other axis at the basis, except
+// where a limit applies (the woman's muscle_high stops at 0.6).
+const targets = {
+  male: { fat_high: [104.2, 35], fat_low: [55.7, 8], muscle_high: [86.8, 15], muscle_low: [59.8, 20] },
+  female: { fat_high: [91.4, 40], fat_low: [48.6, 14], muscle_high: [74.9, 20], muscle_low: [48.1, 26] },
+};
+const reach = { male: { muscle_high: 1 }, female: { muscle_high: .6 } };
+for (const [figure, shapes] of Object.entries(targets)) {
+  test(`${figure} measured shapes reach their own morph target`, () => {
+    for (const [target, [weightKg, bodyFatPct]] of Object.entries(shapes)) {
+      const { fat, muscle } = metricsToMorphs({ heightCm: 175, weightKg, bodyFatPct }, figure);
+      const [axisName, sign] = target === 'fat_high' ? ['fat', 1] : target === 'fat_low' ? ['fat', -1] : target === 'muscle_high' ? ['muscle', 1] : ['muscle', -1];
+      close(axisName === 'fat' ? fat : muscle, sign * (reach[figure][target] ?? 1));
+      if (axisName === 'fat') close(muscle, 0); // the fat targets carry their own lean mass
+    }
+  });
+}
+
+test('lean and low-muscle together stay within the figure\'s corner limit, in proportion', () => {
+  assert.equal(FIGURE_BASES.male.leanLowMuscleLimit, 1.25);
+  assert.equal(FIGURE_BASES.female.leanLowMuscleLimit, 1.05);
+  for (const figure of /** @type {const} */ (['male', 'female'])) {
+    for (const profile of [{ heightCm: 175, weightKg: 42, bodyFatPct: 8 }, { heightCm: 175, weightKg: 40, bodyFatPct: 12 },
+      { bodyFatPct: 4, musclePct: 15 }, { heightCm: 190, weightKg: 45, bodyFatPct: 6, musclePct: 20 }]) {
+      const { fat, muscle } = metricsToMorphs(profile, figure);
+      assert.ok(fat < 0 && muscle < 0, `${figure} ${JSON.stringify(profile)} is in the corner`);
+      close(fat + muscle, -FIGURE_BASES[figure].leanLowMuscleLimit);
+    }
+  }
+  // Only the corner is bounded: one thinning axis alone, or thin with more muscle, is kept.
+  assert.deepEqual(metricsToMorphs({ bodyFatPct: 8 }), { fat: -1, muscle: 0, scale: 1 });
+  const { fat, muscle } = metricsToMorphs({ bodyFatPct: 8, musclePct: 48 });
+  assert.equal(fat, -1); assert.ok(muscle > 0);
+});
+
+test('the woman\'s muscle_high stops at 0.6, the man\'s at 1', () => {
+  const strong = { heightCm: 175, weightKg: 95, bodyFatPct: 15 };
+  assert.equal(metricsToMorphs(strong, 'female').muscle, .6);
+  assert.equal(metricsToMorphs(strong, 'male').muscle, 1);
+  assert.equal(FIGURE_BASES.female.muscleHighMax, .6);
+});
+
+test('figure bases differ, unknown figures mean male and the default is male', () => {
+  assert.notDeepEqual(FIGURE_BASES.male, FIGURE_BASES.female);
+  for (const value of [undefined, null, '', 'other', 'MALE', 'Female']) assert.equal(figureOf(value), 'male');
+  assert.equal(figureOf('female'), 'female');
+  const profile = { heightCm: 175, weightKg: 57.9, bodyFatPct: 22 };
+  assert.deepEqual(metricsToMorphs(profile), metricsToMorphs(profile, 'male'));
+  assert.deepEqual(metricsToMorphs(profile, /** @type {any} */ ('other')), metricsToMorphs(profile, 'male'));
+  assert.deepEqual(metricsToMorphs(profile, 'female'), { fat: 0, muscle: 0, scale: 1 });
+});
 
 test('missing, nonfinite and implausible values independently fall back to the basis', () => {
   const basis = { fat: 0, muscle: 0, scale: 1 };
@@ -41,7 +101,7 @@ test('missing, nonfinite and implausible values independently fall back to the b
     }
   }
   assert.deepEqual(metricsToMorphs({ heightCm: 'invalid', weightKg: 90 }), metricsToMorphs({ weightKg: 90 }));
-  assert.deepEqual(metricsToMorphs({ weightKg: 0, bodyFatPct: 35, musclePct: 32 }), { fat: 1, muscle: -1, scale: 1 });
+  assert.deepEqual(metricsToMorphs({ weightKg: 0, bodyFatPct: 35, musclePct: 24 }), { fat: 1, muscle: -1, scale: 1 });
 });
 
 test('normal relief keeps its original curve, floor, low-fat gain and cap', () => {

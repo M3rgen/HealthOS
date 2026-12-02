@@ -1,4 +1,4 @@
-"""export.zip streaming, format detection, the upload pipeline, the CLI path reader and a
+"""export.zip streaming, format detection, the shared import pipeline and a
 constant-memory run over a generated ~50 MB export.
 
 Archives are built in memory with ``zipfile`` (or generated on the fly) from synthetic
@@ -25,7 +25,15 @@ from apple_fixtures import (
 )
 
 from app.apple.export_xml import ExportFormatError
-from app.apple.export_zip import ZipExportReader, open_export_path
+from app.apple.export_zip import (
+    DATA_DESCRIPTOR,
+    DEFAULT_MAX_OUTPUT,
+    MAX_RATIO,
+    RATIO_GRACE,
+    ExportTooLarge,
+    OutputGuard,
+    ZipExportReader,
+)
 from app.apple.records import QUANTITY
 from app.apple.upload import ExportUpload, detect_format
 
@@ -128,17 +136,30 @@ def test_a_damaged_member_fails_its_crc_or_inflate():
         unzip(bytes(data))
 
 
-def test_decompressed_output_is_limited():
+def test_a_damaged_zip64_descriptor_fails_its_crc():
+    data = bytearray(b"".join(streamed_zip(MEMBER, [full_export()])))
+    crc_offset = data.index(DATA_DESCRIPTOR) + len(DATA_DESCRIPTOR)
+    data[crc_offset] ^= 0x01
+    with pytest.raises(ExportFormatError, match="CRC"):
+        unzip(bytes(data))
+
+
+@pytest.mark.parametrize(
+    "route_data, limit",
+    [(b"plain fixture data" * 150, 1024), (b"synthetic route " * (1 << 18), 1 << 20)],
+    ids=["small", "large"],
+)
+def test_decompressed_output_is_limited(route_data, limit):
     data = zip_bytes([(MEMBER, export_xml(*(record(value=str(n)) for n in range(50))))])
     with pytest.raises(ExportFormatError, match="more than 4096 bytes"):
         unzip(data, max_output=4096)
-    entries = [("apple_health_export/workout-routes/bomb.gpx", b"\0" * (4 << 20))]
+    entries = [("apple_health_export/workout-routes/route.gpx", route_data)]
     # An entry that cannot be the export and states its size is skipped unread...
     with pytest.raises(ExportFormatError, match="no Apple Health"):
-        unzip(zip_bytes(entries), 1000, max_output=1 << 20)
+        unzip(zip_bytes(entries), 1000, max_output=limit)
     # ...one with a data descriptor has to be inflated to find its end: limited too.
     with pytest.raises(ExportFormatError, match="more than"):
-        unzip(zip_bytes(entries, streaming=True), 1000, max_output=1 << 20)
+        unzip(zip_bytes(entries, streaming=True), 1000, max_output=limit)
 
 
 def test_not_a_zip():
@@ -146,11 +167,16 @@ def test_not_a_zip():
         unzip(b"PK\x03\x05" + b"\0" * 40)
 
 
-def test_iter_feed_bounds_each_output_piece():
+@pytest.mark.parametrize("first_chunk_size", [None, 2000])
+def test_iter_feed_bounds_each_output_piece(first_chunk_size):
     xml = b"".join(generated_export(4000))
     data = zip_bytes([(MEMBER, xml)])
     reader = ZipExportReader()
-    pieces = list(reader.iter_feed(data)) + list(reader.iter_close())
+    chunks = (
+        (data,) if first_chunk_size is None else (data[:first_chunk_size], data[first_chunk_size:])
+    )
+    pieces = [piece for chunk in chunks for piece in reader.iter_feed(chunk)]
+    pieces.extend(reader.iter_close())
     assert b"".join(pieces) == xml
     assert max(len(piece) for piece in pieces) <= 256 * 1024
 
@@ -221,28 +247,6 @@ def test_upload_errors_from_the_parser_and_the_zip_surface():
         upload(zip_bytes([("a.txt", b"x")]), 64)
 
 
-# -- the CLI path reader --------------------------------------------------------------------
-
-
-def test_open_export_path_reads_a_zip_and_a_bare_xml(tmp_path):
-    xml = full_export()
-    archive = tmp_path / "export.zip"
-    archive.write_bytes(export_zip(xml, name="apple_health_export/exportación.xml"))
-    bare = tmp_path / "export.xml"
-    bare.write_bytes(xml)
-    assert b"".join(open_export_path(archive, chunk_size=100)) == xml
-    assert b"".join(open_export_path(bare, chunk_size=100)) == xml
-    assert max(len(chunk) for chunk in open_export_path(bare, chunk_size=100)) <= 100
-    missing = tmp_path / "other.zip"
-    missing.write_bytes(zip_bytes([("apple_health_export/export_cda.xml", CDA)]))
-    with pytest.raises(ExportFormatError, match="no Apple Health export.xml"):
-        list(open_export_path(missing))
-    broken = tmp_path / "broken.zip"
-    broken.write_bytes(export_zip(xml)[:200])
-    with pytest.raises(ExportFormatError, match="cannot be read"):
-        list(open_export_path(broken))
-
-
 # -- constant memory ------------------------------------------------------------------------
 
 # ~49 MB of export.xml (about 376 bytes per record).
@@ -266,7 +270,7 @@ def _rechunk(chunks, size):
 # default 60 s. The claim is the memory peak, not the duration.
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("kind", ["xml", "zip"])
-def test_a_50_mb_export_streams_in_constant_memory(kind):
+def test_a_50_mb_export_streams_in_constant_memory(kind, record_property):
     source = generated_export(RECORDS)
     if kind == "zip":
         source = streamed_zip(MEMBER, source)
@@ -285,6 +289,9 @@ def test_a_50_mb_export_streams_in_constant_memory(kind):
     assert seen == RECORDS == target.counts[QUANTITY]
     assert target.xml_bytes > 45_000_000
     assert peak < PEAK_LIMIT, f"peak {peak / 1e6:.1f} MB"
+    record_property("records", seen)
+    record_property("xml_bytes", target.xml_bytes)
+    record_property("peak_bytes", peak)
 
 
 def test_zlib_raw_stream_matches_the_generator():
@@ -296,3 +303,48 @@ def test_zlib_raw_stream_matches_the_generator():
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         assert archive.read(MEMBER) == xml
         assert archive.getinfo(MEMBER).CRC == zlib.crc32(xml)
+
+
+def test_ratio_and_grace_are_measured_against_the_same_compressed_count():
+    assert DEFAULT_MAX_OUTPUT == 16 * 1024**3
+    assert RATIO_GRACE == 64 * 1024**2 and MAX_RATIO == 100
+    guard = OutputGuard(max_output=2000, max_ratio=2, grace=1000)
+    guard.add(1000, 1)  # At the grace boundary the ratio is still ignored.
+    guard.add(10, 505)  # Equality at 2:1 is allowed.
+    with pytest.raises(ExportTooLarge) as error:
+        guard.add(1, 505)
+    assert (error.value.reason, error.value.limit) == ("ratio", 2)
+
+
+def test_zip_reader_checks_the_decompressed_output_limit():
+    with pytest.raises(ExportTooLarge) as error:
+        unzip(export_zip(full_export()), max_output=200)
+    assert (error.value.reason, error.value.limit) == ("output", 200)
+
+
+def test_ratio_limit_applies_to_the_streaming_reader_after_grace():
+    data = export_zip(full_export())
+    reader = ZipExportReader(max_ratio=1, ratio_grace=32)
+    with pytest.raises(ExportTooLarge) as error:
+        for chunk in chunked(data, 512):
+            list(reader.iter_feed(chunk))
+        list(reader.iter_close())
+    assert (error.value.reason, error.value.limit) == ("ratio", 1)
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_large_xml_preamble_stays_bounded_before_the_first_record(bom):
+    target = ExportUpload()
+    space = b" " * (64 * 1024)
+    target.feed(bom)
+    tracemalloc.start()
+    try:
+        for _ in range(64):
+            assert not target.feed(space)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    records = target.feed(export_xml(record(), doctype=False).split(b"?>", 1)[1]) + target.close()
+    assert peak < 2 * 1024**2
+    assert len(records) == 1 and target.format == "xml"
+    assert target.xml_bytes == target.bytes_in

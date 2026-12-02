@@ -249,3 +249,24 @@ def test_check_unconfigured_exits_2(repo: Repo) -> None:
     assert "refusing to report clean" in result.stderr
     repo.git("config", "--unset-all", "healthos.extensionMarker")
     assert repo.run("check_no_extension.sh").returncode == 2
+
+
+def test_core_installers_publish_without_github_only_extensions(repo: Repo) -> None:
+    repo.git("config", "--unset-all", "healthos.githubExtension")
+    repo.git("config", "--unset-all", "healthos.githubExtensionMarker")
+    repo.git("branch", "-m", "eklenti/apple", "archive/old-extension")
+    installers = {
+        "install.sh": 'HEALTHOS_INSTALLER_VERSION="1.0.0"\n',
+        "install.ps1": "# Installer\n",
+    }
+    repo.commit("core installers", installers)
+    repo.git("branch", "-f", "dev", "main")
+    assert repo.run("check_no_extension.sh", "main", "dev").returncode == 0
+    result = repo.run("github_snapshot.sh", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "merged:" not in result.stdout
+    # A core installer does not exempt any private extension from the regular check.
+    repo.commit("private leak", {"app/private_ext.py": "SECRETWORD = 1\n"})
+    result = repo.run("check_no_extension.sh", "main", "dev")
+    assert result.returncode == 1
+    assert "app/private_ext.py" in result.stdout

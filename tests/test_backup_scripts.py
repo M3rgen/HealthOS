@@ -46,7 +46,7 @@ def test_old_host_python_fails_before_docker(fake_age):
         '  echo "Python 3.9.6" >&2; exit 0\nfi\nexit 1\n'
     )
     python.chmod(0o755)
-    # The installer extension's backup.sh picks any Python 3.11+ it finds: name only the old one.
+    # backup.sh picks any Python 3.11+ it finds: name only the old one.
     fake_age["BACKUP_PYTHON"] = str(python)
 
     result = run("backup.sh", fake_age)
@@ -339,7 +339,7 @@ def test_publication_error_preserves_output_and_success_evidence(fixed_age):
     binary = Path(fixed_age["PATH"].split(os.pathsep)[0]) / "python3"
     real_python = shutil.which("python3")
     binary.write_text(
-        f'#!/usr/bin/env bash\n[ "${{3:-}}" != publish ] || exit 1\nexec "{real_python}" "$@"\n'
+        f'#!/usr/bin/env bash\n[ "${{2:-}}" != publish ] || exit 1\nexec "{real_python}" "$@"\n'
     )
     binary.chmod(0o755)
     result = run("backup.sh", fixed_age)

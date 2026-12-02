@@ -27,74 +27,74 @@ from app.services.identities.source_precedence import Policy
 from app.services.providers.garmin_normalize import normalize_window
 from app.services.readers.dashboard_queries import DashboardQuery
 
-# Platform candidates and selected hourly evidence intentionally change these digests.
+# Frozen response includes the definitions of selected and alternative HRV values.
 EXPECTED = {
-    ("UTC", False, "live"): "bd44ad79d2d70c2c98dc954498140d13776ae88e2e27fb9c13e42454ea4c11dd",
+    ("UTC", False, "live"): "502afc0479fcdbe4b8dce3eb299b6afc02cfa1c7fbf09f7ec98dc538c088e629",
     (
         "Europe/Paris",
         False,
         "live",
-    ): "0124abc0fa75d7e7ccae5d003e382bb1a9b16e9b4587835e15483dc6ef61d333",
+    ): "73407f6c9a39ebf036c4c6b83edb3bd622843d8d9536b83bccf4b9fd60ccc49b",
     (
         "America/New_York",
         False,
         "live",
-    ): "8c5bd086de182fcb18d6cd509d127cddfa3d0d85543f88d62cce85910e984988",
-    ("UTC", True, "live"): "49573af5ad9fe1422dfa8607d6584d83f3a946495a3c993a370961bf802a4a48",
+    ): "6fdc6fcfa44a43e1f20a97185e070261a0bb2c0ee405740d877fb7f565777d2a",
+    ("UTC", True, "live"): "9e77909c66fffcf74028ab2848d231d9786e6976dbcf5fd5cd3d9bb4470f7f05",
     (
         "Europe/Paris",
         True,
         "live",
-    ): "aaf05b6322842a47e532e56e63aa4d65d5ba58148442d217f62bd776dcaff09d",
+    ): "2c34bdeb02977257ef5cace4e7f31b3f7f9d4c256b617235613ba6a199225952",
     (
         "America/New_York",
         True,
         "live",
-    ): "20f0572c2ce9d59ba60e2963c732cf4ac4f5d1364bafd8b89687f0b993431311",
-    ("UTC", False, "deleted"): "fb0e1f29948688a176651e4ded5be9a8c3070c287a8e5d673e68291e0a2601fa",
+    ): "553458a240d0efd0a3c3fd6e064d80448af6d27550dffbc31fa14990f73496e9",
+    ("UTC", False, "deleted"): "8668927d2ed2a447c78cbaba66221947b2f89328ba6463a4717ba9dbdfcca26c",
     (
         "Europe/Paris",
         False,
         "deleted",
-    ): "707834a1c1d6d1652dc2bfab2da3329349c3be373b9e3824b82986b1cca76563",
+    ): "282779b3c6d571b6e099a98b5d9b6368ccfb3c0e6fc3dbe4ecf9f98686ba95f6",
     (
         "America/New_York",
         False,
         "deleted",
-    ): "d6a963fbc4693df1790fbf36eef090d46f9481efafe3316fa04af5b7dc76dedd",
-    ("UTC", True, "deleted"): "27c496c266d60b7e4aa84aa46819852af95ea69916f841bf02330c290ac5a520",
+    ): "b87706c7b165b364efd814811e7c3b338f4bb7a6162da6bea4e76fc4d061a02c",
+    ("UTC", True, "deleted"): "a4ac5a82e270ef8162cf589f31b9b35b38e4a67c63a627546bfe2eb3b08e37c1",
     (
         "Europe/Paris",
         True,
         "deleted",
-    ): "d2fb296537f82d7097ad6207a2f966b43ec1580b5ce84dd0ab90d226cf156372",
+    ): "dd3fa7dfd09095ebcf272ced0da7c4e8fc599afd531836d325ea5048437943f8",
     (
         "America/New_York",
         True,
         "deleted",
-    ): "749f5f881a6a5c6ca157611c4d1ca2e565ffb9bfdf2c2e2c484ae5bb18644f4c",
-    ("UTC", False, "valid"): "bd44ad79d2d70c2c98dc954498140d13776ae88e2e27fb9c13e42454ea4c11dd",
+    ): "ad7b95acae458fcb873182b1f35841d7a525030fb662406602b572f9406fa6f1",
+    ("UTC", False, "valid"): "502afc0479fcdbe4b8dce3eb299b6afc02cfa1c7fbf09f7ec98dc538c088e629",
     (
         "Europe/Paris",
         False,
         "valid",
-    ): "0124abc0fa75d7e7ccae5d003e382bb1a9b16e9b4587835e15483dc6ef61d333",
+    ): "73407f6c9a39ebf036c4c6b83edb3bd622843d8d9536b83bccf4b9fd60ccc49b",
     (
         "America/New_York",
         False,
         "valid",
-    ): "8c5bd086de182fcb18d6cd509d127cddfa3d0d85543f88d62cce85910e984988",
-    ("UTC", True, "valid"): "49573af5ad9fe1422dfa8607d6584d83f3a946495a3c993a370961bf802a4a48",
+    ): "6fdc6fcfa44a43e1f20a97185e070261a0bb2c0ee405740d877fb7f565777d2a",
+    ("UTC", True, "valid"): "9e77909c66fffcf74028ab2848d231d9786e6976dbcf5fd5cd3d9bb4470f7f05",
     (
         "Europe/Paris",
         True,
         "valid",
-    ): "aaf05b6322842a47e532e56e63aa4d65d5ba58148442d217f62bd776dcaff09d",
+    ): "2c34bdeb02977257ef5cace4e7f31b3f7f9d4c256b617235613ba6a199225952",
     (
         "America/New_York",
         True,
         "valid",
-    ): "20f0572c2ce9d59ba60e2963c732cf4ac4f5d1364bafd8b89687f0b993431311",
+    ): "553458a240d0efd0a3c3fd6e064d80448af6d27550dffbc31fa14990f73496e9",
 }
 
 

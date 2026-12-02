@@ -38,12 +38,13 @@ from app.core.ingestion_stats import NormalizeStats, StoreStats
 from app.core.logging import event
 from app.core.normalization import payload_hash as record_digest  # noqa: F401 - public import
 from app.core.provenance import new_context_id, provenance
+from app.core.sync_completion import RecordCompletion, completion
 from app.core.timeutil import as_utc
 from app.db.contracts import OwnershipLost, RunOwnership, TransactionSessions
 from app.garmin.client import GarminClient
 from app.models.garmin import GarminApiResponse, GarminPullState, GarminRawRecord
 from app.schemas.status import GarminDaily, GarminStatus
-from app.services.identities.source_precedence import Policy, category
+from app.services.identities import Policy, category
 
 from .garmin_activity_files import ActivityFiles, FilePullResult
 from .garmin_checkpoints import Checkpoints, Fenced
@@ -129,6 +130,14 @@ class KindResult:
         }
 
 
+@dataclass(frozen=True)
+class FetchedKind:
+    result: KindResult
+    attempted: datetime
+    record: RecordCompletion
+    final_chunk_start: date | None = None
+
+
 @dataclass
 class PullSummary:
     context_id: str
@@ -190,6 +199,7 @@ class GarminPull:
         self.clock = clock or (lambda: datetime.now(UTC))
         self._ownership: RunOwnership | None = None
         self.checkpoints = Checkpoints(self.clock)
+        self.record_completion: RecordCompletion | None = None
         self.backend: GarminSource | None = None
         if source is None:
             self.backend = GarminSource(settings, sessions, client=client, clock=self.clock)
@@ -228,6 +238,7 @@ class GarminPull:
         start = end - timedelta(days=self.settings.garmin_lookback_days)
         summary = PullSummary(new_context_id("garmin-pull"), start, end)
         started = self.clock()
+        fetched: dict[str, FetchedKind] = {}
         for kind in self._kinds(kinds):
             result = KindResult()
             summary.kinds[kind.name] = result
@@ -237,9 +248,18 @@ class GarminPull:
                         for chunk_start, chunk_end in plan(kind, start, end):
                             await self._check(owned)
                             await self._fetch(
-                                owned, kind, chunk_start, chunk_end, summary.context_id, result
+                                owned,
+                                kind,
+                                day_window(chunk_start, chunk_end),
+                                summary.context_id,
+                                result,
                             )
-                        await self.checkpoints.mark(owned, kind.name, success=True)
+                        if self.record_completion is None:
+                            await self.checkpoints.mark(owned, kind.name, success=True)
+                        else:
+                            fetched[kind.name] = FetchedKind(
+                                result, self.clock(), self.record_completion
+                            )
                     except OwnershipLost:
                         raise
                     except Exception as exc:
@@ -253,6 +273,13 @@ class GarminPull:
         summary.normalized = await self.normalize(start, end, seen_since=started)
         listed = "activities" in summary.kinds and not summary.kinds["activities"].error
         summary.activity_files = await self._files_after_list(listed)
+        for name, outcome in fetched.items():
+            if outcome.result.error:
+                continue
+            try:
+                await self._finish_kind(name, start, end, outcome, summary.activity_files)
+            except OwnershipLost:
+                outcome.result.error = OWNERSHIP_LOST
         event(
             logger,
             "GARMIN_PULL_COMPLETED",
@@ -325,6 +352,7 @@ class GarminPull:
             "kinds": {},
             "normalized": None,
         }
+        pending: dict[str, FetchedKind] = {}
         for kind in self._kinds(kinds):
             chunks = plan(kind, since, until)
             entry: dict[str, Any] = {
@@ -340,8 +368,9 @@ class GarminPull:
             report["kinds"][kind.name] = entry
             if dry_run:
                 continue
-            await self._backfill_kind(kind, since, until, context_id, entry)
-        report["failed"] = any(entry["error"] for entry in report["kinds"].values())
+            final = await self._backfill_kind(kind, since, until, context_id, entry)
+            if final is not None:
+                pending[kind.name] = final
         if not dry_run:
             # Once, over the whole window (an interrupted run normalizes what it fetched when
             # it is resumed with the same bounds): one pass reads each day's kinds together.
@@ -351,15 +380,24 @@ class GarminPull:
             # periodic ``run()`` keeps reading only the activities its own pull archived.
             report["normalized"] = (await self.normalize(since, until)).as_dict()
             listed = "activities" in report["kinds"] and not report["kinds"]["activities"]["error"]
-            if files := await self._files_after_list(listed):
+            files = await self._files_after_list(listed)
+            if files:
                 report["activity_files"] = files.as_dict()
+            for name, outcome in pending.items():
+                entry = report["kinds"][name]
+                try:
+                    entry["complete"] = await self._finish_kind(name, since, until, outcome, files)
+                except OwnershipLost:
+                    entry["error"] = OWNERSHIP_LOST
+        report["failed"] = any(entry["error"] for entry in report["kinds"].values())
         return report
 
     async def _backfill_kind(
         self, kind: Kind, since: date, until: date, context_id: str, entry: dict[str, Any]
-    ) -> None:
-        """One kind's chunks under its ownership: the bounds and the checkpoint stay this run's."""
+    ) -> FetchedKind | None:
+        """Keep the final chunk retryable until normalization and file processing succeed."""
         result = KindResult()
+        final = None
         try:
             async with self._owned(kind.name) as owned:
                 try:
@@ -367,15 +405,25 @@ class GarminPull:
                     if resume is None:
                         entry["complete"] = True
                         entry["requests_planned"] = 0
-                        return
+                        return None
                     if resume != since:
                         entry["resumed_from"] = iso(resume)
                     for chunk_start, chunk_end in windows(resume, until, kind.max_days):
                         await self._check(owned)
-                        await self._fetch(owned, kind, chunk_start, chunk_end, context_id, result)
-                        await self.checkpoints.advance(owned, kind.name, since, until, chunk_end)
-                    await self.checkpoints.mark(owned, kind.name, success=True)
-                    entry["complete"] = True
+                        await self._fetch(
+                            owned, kind, day_window(chunk_start, chunk_end), context_id, result
+                        )
+                        if chunk_end == until and self.record_completion is not None:
+                            final = FetchedKind(
+                                result, self.clock(), self.record_completion, chunk_start
+                            )
+                        else:
+                            await self.checkpoints.advance(
+                                owned, kind.name, since, until, chunk_end
+                            )
+                    if final is None:
+                        await self.checkpoints.mark(owned, kind.name, success=True)
+                        entry["complete"] = True
                 except OwnershipLost:
                     raise
                 except Exception as exc:
@@ -389,6 +437,41 @@ class GarminPull:
         entry.update(
             requests=result.requests, records=result.records, new_records=result.new_records
         )
+        return None if entry["error"] else final
+
+    async def _finish_kind(
+        self,
+        name: str,
+        start: date,
+        end: date,
+        outcome: FetchedKind,
+        files: FilePullResult | None,
+    ) -> bool:
+        result, first_day = outcome.result, outcome.final_chunk_start
+        window = day_window(start, end)
+        counts = {
+            "records": result.records,
+            "new": result.new_records,
+            "invalid": result.unstorable,
+        }
+        file_failure = False
+        if name == "activities" and files is not None:
+            counts["files"] = files.downloaded
+            file_failure = bool(files.failed or files.stopped)
+        if file_failure and first_day is not None:
+            return False  # Leave the last backfill chunk resumable.
+        notification = None
+        if not file_failure:
+            notification = outcome.record, completion("garmin", window.start, window.end, counts)
+        async with self._owned(name) as owned:
+            await self.checkpoints.finish(
+                owned,
+                name,
+                outcome.attempted,
+                notification,
+                (start, end, first_day) if first_day is not None else None,
+            )
+        return True
 
     def _kinds(self, names: Sequence[str] | None) -> list[Kind]:
         if not names:
@@ -402,8 +485,7 @@ class GarminPull:
         self,
         owned: TransactionSessions,
         kind: Kind,
-        start: date,
-        end: date,
+        window: FetchWindow,
         context_id: str,
         result: KindResult,
     ) -> None:
@@ -425,7 +507,7 @@ class GarminPull:
             async for page, stats in ingest_pages(
                 self.source,
                 kind,
-                day_window(start, end),
+                window,
                 commit,
                 controls=FetchControls(on_request=attempted),
             ):
@@ -467,7 +549,7 @@ class GarminPull:
                         func.max(GarminRawRecord.key),
                     ).group_by(GarminRawRecord.kind)
                 )
-            ).tuples()
+            )
         }
         responses = await session.scalar(select(func.count(GarminApiResponse.id))) or 0
         states = {state.kind: state for state in (await session.scalars(select(GarminPullState)))}

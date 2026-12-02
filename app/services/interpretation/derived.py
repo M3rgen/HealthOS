@@ -14,7 +14,11 @@ from app.db.dialect import database_operation, dialect_insert
 from app.db.postgres import BUILD_LOCK
 from app.models.derived import DerivedDay
 from app.models.identity_queries import plan_each_query
-from app.services.readers import refresh_heart_hours
+from app.services.readers import (
+    refresh_coverage_hours,
+    refresh_heart_hours,
+    refresh_step_hours,
+)
 
 from .canonical_daily import METHOD, bounds, canonical_day
 
@@ -383,6 +387,10 @@ class DerivedRefresh:
         so it cannot hold the queue; a later source change makes it pending again.
         """
         await refresh_heart_hours(self.sessions)
+        # Step hour packets: repair, then a bounded slice of the initial fill (never a request).
+        await refresh_step_hours(self.sessions)
+        # Coverage hour cells: repair, then a bounded slice of the initial fill.
+        await refresh_coverage_hours(self.sessions)
         async with self.sessions() as session:
             keys = (
                 await session.execute(

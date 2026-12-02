@@ -50,9 +50,9 @@ keeps the old views.
 Fast: empty tables, their indexes and triggers, view definitions, and one partial index on
 `raw_health_data` (its source-deleted rows, so the views never scan the whole table), built
 `CONCURRENTLY` first, in a step of its own outside the transaction (writers never wait for it).
-It is only started while no other session of the database holds a transaction or snapshot
-open, and it is never given a timeout (no lock or statement timeout, whatever the role or
-database sets): a build that fails leaves an invalid index behind, so none is started that
+It is only started while no other client session of the database holds a transaction or
+snapshot open, and it is never given a timeout (no lock or statement timeout, whatever the role
+or database sets): a build that fails leaves an invalid index behind, so none is started that
 could, and a dump started meanwhile is waited for. Otherwise (or when an
 invalid copy exists) the upgrade goes on without it, printing the statement; verify notes it
 (and any invalid index on `raw_health_data`). No ALTER of an existing table, so a running
@@ -705,7 +705,7 @@ def _deleted_index() -> None:
     blocked, however large the table) in its own non-transactional step.
 
     A concurrent build that fails (a timeout, a cancel) leaves an invalid index behind, so
-    none is started that could: only while no other session of this database holds a
+    none is started that could: only while no other client session of this database holds a
     transaction or a snapshot open (however briefly) or a lock on ``raw_health_data`` beyond
     reading it, and with no lock or statement timeout (a dump started during the build is
     waited for: the writers are not; a role's or database's ``statement_timeout`` does not
@@ -740,10 +740,12 @@ def _deleted_index() -> None:
                 f"transaction runs: REINDEX INDEX CONCURRENTLY {DELETED_INDEX} (docs/RUNBOOK.md)."
             )
             return
+        # A concurrent build does not wait for autovacuum (20261116_0041 counts the same way):
+        # only client backends hold it back.
         busy = bind.scalar(
             sa.text(
                 "SELECT count(*) FROM pg_stat_activity a WHERE a.pid <> pg_backend_pid() "
-                "AND a.datname = current_database() "
+                "AND a.datname = current_database() AND a.backend_type = 'client backend' "
                 "AND (a.backend_xid IS NOT NULL OR a.backend_xmin IS NOT NULL "
                 "OR EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid "
                 "AND l.relation = 'raw_health_data'::regclass AND l.mode <> 'AccessShareLock'))"

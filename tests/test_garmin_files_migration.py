@@ -11,8 +11,8 @@ from fit_factory import fit_file
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import DBAPIError
 from support import sqlite_guards
-from support.apple_main_line import main_line_migrations  # noqa: F401
 from support.garmin_files import NOW
+from support.migration_chain import upgrade_through_plugin_tables, without_raw_seen_views
 from test_garmin_migration import SCHEMA
 from test_garmin_migration import database as database
 
@@ -23,10 +23,6 @@ from app.models.garmin import GarminRawRecord
 PREVIOUS = "20261115_0037"
 REVISION = "20261115_0038"
 MIGRATION = import_module("migrations.versions.20261115_0038_garmin_activity_files")
-
-# GitHub-only Apple extension: these tests pin the main line's chain; in this tree "head" also
-# joins the Apple line, whose tables a main-line downgrade keeps (support/apple_main_line.py).
-pytestmark = pytest.mark.usefixtures("main_line_migrations")
 
 
 def insert_evidence(connection, *, unavailable=False, outcome=None):
@@ -78,21 +74,19 @@ def test_file_upgrade_preserves_every_existing_row_and_empty_downgrade(database)
                 first_seen_at=NOW,
             )
         )
-        schema = set(connection.execute(SCHEMA).tuples())
+        schema = set(connection.execute(SCHEMA))
         before = connection.execute(text("SELECT * FROM garmin_raw_records")).all()
     tables = set(inspect(engine).get_table_names())
-    command.upgrade(config, "head")
-    command.check(config)
-    assert set(inspect(engine).get_table_names()) - tables == set(
-        garmin_files.TABLES + garmin_tracks.TABLES
+    upgrade_through_plugin_tables(
+        config, engine, tables, set(garmin_files.TABLES + garmin_tracks.TABLES) | {"user_profile"}
     )
     with engine.connect() as connection:
-        assert schema <= set(connection.execute(SCHEMA).tuples())
+        assert without_raw_seen_views(schema) <= set(connection.execute(SCHEMA))
         for table in garmin_files.TABLES:
             assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
     command.downgrade(config, PREVIOUS)
     with engine.connect() as connection:
-        assert set(connection.execute(SCHEMA).tuples()) == schema
+        assert set(connection.execute(SCHEMA)) == schema
         assert connection.execute(text("SELECT * FROM garmin_raw_records")).all() == before
 
 

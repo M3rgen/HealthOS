@@ -18,7 +18,7 @@ from support.identity_forms import (
     values,
 )
 
-from app.services.archive.source_deletions import deferred_deletions
+from app.services.identities import read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 from app.services.identities.identity_verification import verify_identities
 
@@ -33,7 +33,7 @@ async def test_a_field_added_and_dropped_again_marks_nothing(pg_sessions, clock)
     await mark(pg_sessions, HEART, T0 - HOUR, T0 + 2 * HOUR, since)
     assert await marked(pg_sessions) == []
     async with pg_sessions() as session:
-        assert sum(entry["deferred"] for entry in await deferred_deletions(session)) == 4
+        assert sum(entry["deferred"] for entry in await read_deferred_deletions(session)) == 4
     clock.now = T0 + 9 * HOUR
     stats = (await identity_backfill(pg_sessions))[HEART.name]
     assert [entry["fingerprints"] for entry in stats.review] == [[fp(old)[:12], fp(new)[:12]]]

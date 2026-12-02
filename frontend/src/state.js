@@ -8,17 +8,21 @@
 //   selectedDate  the calendar day shown (null = today)
 //   activePage    the visible page: overview, measurements, system or sports
 /**
+ * @typedef {'SDNN' | 'RMSSD' | null} HrvDefinition
+ * @typedef {{source: string, label?: string, value: number | null, hrv_definition?: HrvDefinition}} DayAlternative
  * @typedef {{date: string, partial?: boolean, status?: string, steps?: number|null, sleep_seconds?: number|null,
- * resting_bpm?: number|null, hrv_ms?: number|null, spo2?: number|null, sources?: Record<string, {source: string, label?: string, alternatives?: {source: string,
- * label?: string, value: number | null}[]}>}} DayRow
+ * resting_bpm?: number|null, hrv_ms?: number|null, hrv_definition?: HrvDefinition, spo2?: number|null,
+ * sources?: Record<string, {source: string, label?: string, alternatives?: DayAlternative[]}>}} DayRow
  * @typedef {{value: number, measured_at: string}} Measurement
  * @typedef {{days: DayRow[], charts: {steps: number[], heart_rate: number[]}, profile: Record<string, Measurement | undefined>,
- *   start_date: string, end_date: string, timezone: string}} DashboardData
+ *   start_date: string, end_date: string, timezone: string,
+ *   unavailable_readers?: import('./notice.js').UnavailableReader[]}} DashboardData
  * @typedef {{status: string, failed_syncs?: number, failed_notifications?: number, pending_notifications?: number,
  *   latest_health_write?: string | null, last_sync_success?: string | null, last_backup_success?: string | null, reasons?: string[], checked_at?: string | null, database?: string,
  *   scheduler?: string, data_freshness?: Record<string, string | null>, stale_streams?: string[],
- *   active_sources?: string[], configuration?: string, ui_login_disabled?: boolean,
- *   garmin?: {last_success_at?: string | null, last_error_at?: string | null} | null}} Health
+ *   active_sources?: string[], plugin_frontends?: boolean, configuration?: string, ui_login_disabled?: boolean,
+ *   garmin?: {last_success_at?: string | null, last_error_at?: string | null} | null,
+ *   apple?: {enabled: boolean, last_import_at: string | null, raw_records: number}}} Health
  */
 
 export const state = {

@@ -33,7 +33,7 @@ from app.services.dashboard_views import history_bounds
 from app.services.interpretation import google_daily_readers
 from app.services.readers import dashboard_sources
 from app.services.shared.query_ranges import CivilDateRange
-from app.services.synchronization import coverage_raw, coverage_reading
+from app.services.synchronization import coverage_raw, coverage_reading, retrieval_coverage
 from app.services.synchronization.retrieval_coverage import coverage_report
 
 T0 = datetime(2026, 3, 2, 6, tzinfo=UTC)
@@ -164,7 +164,7 @@ def id_counted_of_type(raw, data_type):
 def use(monkeypatch, lookup, counted) -> None:
     for module in (identity_queries, eligibility, dashboard_sources):
         monkeypatch.setattr(module, "key_held_elsewhere", lookup)
-    for module in (google_daily_readers, coverage_reading, coverage_raw):
+    for module in (google_daily_readers, coverage_reading, coverage_raw, retrieval_coverage):
         monkeypatch.setattr(module, "raw_counted_of_type", counted)
     monkeypatch.setattr(history_bounds, "_CACHE", history_bounds.BoundsCache())
 

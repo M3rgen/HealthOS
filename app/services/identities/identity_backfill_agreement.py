@@ -120,7 +120,7 @@ async def record_agreement(
             .where(table.data_type == data_type, among(session, table.identity_key, chunk))
             .order_by(table.id)
         )
-        for first, second, key, same in rows.tuples():
+        for first, second, key, same in rows:
             latest[((first, second), key)] = same
     changed = {name: same for name, same in found.items() if latest.get(name) is not same}
     if not changed:
@@ -234,7 +234,7 @@ async def summed_agreement(
         query = query.where(table.data_type == data_type)
     query = query.group_by(table.data_type, table.first_fingerprint, table.second_fingerprint)
     found: dict[str, dict[tuple[str, str], tuple[int, int]]] = defaultdict(dict)
-    for name, first, second, agree, disagree in (await session.execute(query)).tuples():
+    for name, first, second, agree, disagree in await session.execute(query):
         found[name][(first, second)] = (agree, disagree)
     return found
 

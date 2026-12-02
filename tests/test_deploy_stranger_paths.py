@@ -14,6 +14,7 @@ from scripts import verify_compose as verifier
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 DEV = yaml.safe_load((ROOT / "docker-compose.dev.yml").read_text(encoding="utf-8"))
+APPLE = yaml.safe_load((ROOT / "docker-compose.apple.yml").read_text(encoding="utf-8"))
 # Settings Compose sets itself on the app service.
 PINNED = {
     "APP_ENV",
@@ -35,9 +36,13 @@ def test_the_app_container_gets_a_list_of_names_not_the_whole_env_file(service):
 
 def test_app_environment_passes_every_setting_the_app_reads():
     environment = COMPOSE["services"]["app"]["environment"]
+    apple = APPLE["services"]["app"]["environment"]
     wanted = {name.upper() for name in Settings.model_fields} - PINNED
-    missing = sorted(wanted - set(environment))
-    assert not missing, f"docker-compose.yml app environment omits {missing}"
+    receiver = {name for name in wanted if name.startswith("APPLE_RECEIVER_")}
+    assert set(apple) == receiver
+    assert not any(name.startswith("APPLE_RECEIVER_") for name in environment)
+    missing = sorted(wanted - set(environment) - set(apple))
+    assert not missing, f"Compose app environments omit {missing}"
 
 
 @pytest.mark.parametrize(

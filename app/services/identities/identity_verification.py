@@ -98,7 +98,7 @@ async def _chain_rows(session: AsyncSession) -> dict[str, list[_ChainRow]]:
             RawSourceChain.created_at,
         ).order_by(RawSourceChain.id)
     )
-    for data_type, old, new, decided_by, evidence, created in rows.tuples():
+    for data_type, old, new, decided_by, evidence, created in rows:
         found[data_type].append(_ChainRow(old, new, decided_by, evidence, as_utc(created)))
     return found
 
@@ -113,7 +113,7 @@ async def _decision_rows(session: AsyncSession) -> dict[int, tuple]:
             RawSourceDecision.second_fingerprint,
         )
     )
-    return {row[0]: tuple(row[1:]) for row in rows.tuples()}
+    return {row[0]: tuple(row[1:]) for row in rows}
 
 
 async def verify_identities(session: AsyncSession) -> tuple[int, list[str], list[str]]:
@@ -179,13 +179,13 @@ async def _missing_tables_error(session: AsyncSession, missing: list[str]) -> li
 
 
 async def _verify_raw_links(session: AsyncSession, errors: list[str], notes: list[str]) -> None:
-    for data_type, key in (await session.execute(_ALIAS_MISMATCH_SQL)).tuples():
+    for data_type, key in await session.execute(_ALIAS_MISMATCH_SQL):
         errors.append(f"identity alias {data_type}/{key} does not match its raw row")
-    for (raw_id,) in (await session.execute(_LINK_MISMATCH_SQL)).tuples():
+    for (raw_id,) in await session.execute(_LINK_MISMATCH_SQL):
         errors.append(f"supersession of raw row {raw_id} does not match its rows")
-    for (raw_id,) in (await session.execute(_LINK_CYCLE_SQL)).tuples():
+    for (raw_id,) in await session.execute(_LINK_CYCLE_SQL):
         errors.append(f"supersession of raw row {raw_id} forms a cycle")
-    for (raw_id,) in (await session.execute(_MERGED_WITHOUT_LINK_SQL)).tuples():
+    for (raw_id,) in await session.execute(_MERGED_WITHOUT_LINK_SQL):
         errors.append(
             f"raw row {raw_id} has an identity-merged event but no supersession link "
             "(the supersession table lost rows or was replaced)"
@@ -315,7 +315,7 @@ async def _index_notes(session: AsyncSession) -> list[str]:
             "transaction runs (docs/RUNBOOK.md)"
         )
     notes.extend(await _reader_index_notes(session))
-    for (name,) in (await session.execute(_INVALID_INDEXES_SQL)).tuples():
+    for (name,) in await session.execute(_INVALID_INDEXES_SQL):
         if name in READER_INDEXES:
             continue  # named above, with its own statements
         if name == "ix_raw_health_data_source_deleted":
@@ -360,7 +360,7 @@ def reader_index_statement(name: str) -> str:
 
 async def _reader_index_notes(session: AsyncSession) -> list[str]:
     """Each reader index missing or invalid, with the statements that build it."""
-    valid = dict((await session.execute(_READER_INDEXES_SQL)).tuples().all())
+    valid = dict((await session.execute(_READER_INDEXES_SQL)).all())
     notes = []
     for name in READER_INDEXES:
         if valid.get(name) is True:
@@ -417,7 +417,7 @@ async def _foreign_history(session: AsyncSession) -> list[str]:
     """A row without a Google id holds the payloads of one source only: a payload written onto
     another source's row would hide one source's history in another's."""
     found: dict[str, list[uuid.UUID]] = defaultdict(list)
-    for data_type, raw_id in (await session.execute(_FOREIGN_HISTORY_SQL)).tuples():
+    for data_type, raw_id in await session.execute(_FOREIGN_HISTORY_SQL):
         found[data_type].append(raw_id)
     return [
         f"{len(set(raw_ids))} raw row(s) of {data_type} hold payloads of more than one source "

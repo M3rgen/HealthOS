@@ -28,7 +28,7 @@ from sqlalchemy import select
 from app.models.identity_tables import IdentityDeferredDeletion
 from app.models.state import RawHealthData
 from app.parsers.identity import source_fingerprint
-from app.services.archive.source_deletions import deferred_deletions
+from app.services.identities import read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 from app.services.identities.identity_decisions import decide_sources
 from app.services.identities.identity_options import SourceDecision
@@ -139,7 +139,7 @@ async def test_deferrals_of_a_pair_linked_since_are_resolved(sessions, clock) ->
     await store(sessions, HEART, *(heart(60, at=at, name=WATCH) for at in keys))
     await mark(sessions, HEART, T0, T0 + HOUR, since)
     async with sessions() as session:
-        assert [entry["deferred"] for entry in await deferred_deletions(session)] == [3]
+        assert [entry["deferred"] for entry in await read_deferred_deletions(session)] == [3]
     await decide_sources(
         sessions,
         "heart-rate",
@@ -151,7 +151,7 @@ async def test_deferrals_of_a_pair_linked_since_are_resolved(sessions, clock) ->
         request=SourceDecision("link", fp(A1)[:12], fp(WATCH)[:12]),
     )
     async with sessions() as session:
-        assert await deferred_deletions(session) == []
+        assert await read_deferred_deletions(session) == []
     clock.advance(minutes=10)
     since = clock.now
     later = T0 + 30 * HOUR

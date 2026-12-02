@@ -16,6 +16,8 @@ the host side of the published port changes when you set another.
 
 ## Update the application
 
+Run the Git update with `sudo` on a root-owned checkout.
+
 ```sh
 make backup
 git pull --ff-only
@@ -35,7 +37,7 @@ sudo install -m 644 deploy/systemd/healthos-backup.service deploy/systemd/health
 sudo systemctl daemon-reload
 
 # Umay bridge: its project dependencies, then its process.
-UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev
+sudo env UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev
 sudo systemctl restart healthos-bridge
 ```
 
@@ -50,10 +52,11 @@ default `./backup-status`): create the directory once before `docker compose up`
 starts with the deploy user and is not created by Docker:
 
 ```sh
-install -d -m 755 backup-status   # or the absolute BACKUP_STATUS_HOST_DIR shared with the timer
+sudo install -d -m 755 -o "$(id -u)" backup-status
 ```
 
-If it is missing, Compose creates it owned by root (`create_host_path`) and the app still
+Use the absolute `BACKUP_STATUS_HOST_DIR` if it differs. If the directory is missing, Compose
+creates it owned by root (`create_host_path`) and the app still
 starts. The backup unit takes both `backups` and `backup-status` for root before every run
 ([details](DEPLOYMENT.md#8-encrypted-backups)), so no `chown` is needed either way. `GET /health/backup`
 reports `missing` until the next backup run.
@@ -66,48 +69,63 @@ address needs these steps once, in this order:
 1. Run `make backup`, then check the current database role ([Application database role](#application-database-role)).
 2. Set `POSTGRES_APP_USER=healthos_app` and a generated `POSTGRES_APP_PASSWORD` in `.env`; remove any
    owner/privileged role membership before provisioning.
-3. Validate existing secrets against the [production requirements](DEPLOYMENT.md#3-fill-in-env); if
-   role migration must wait, set `HEALTHOS_ALLOW_SUPERUSER_UNTIL=<YYYY-MM-DD>` at most 30 days
-   ahead, then remove it after migration.
+3. Validate existing secrets against the [production requirements](DEPLOYMENT.md#3-fill-in-env).
+   Keep the previous service and configuration until restricted credentials are available.
 4. Build and start (`docker compose build app`, `docker compose up -d`); confirm the app uses
-   `healthos_app` and `/health` has no `database_role_*` reason (temporary grace reports
-   `database_role_superuser_grace`).
+   `healthos_app` and `/health` has no `database_role_*` reason.
 5. Reopen `healthos.localhost:8000` and log in, keep an explicit existing `GOOGLE_REDIRECT_URI` in
    `.env` or register the new `http://healthos.localhost:8000/auth/google/callback` default in
    Google Cloud Console first, and restart the host bridge after the update
    ([Restart the Umay bridge](#restart-the-umay-bridge)).
+
+The managed `migrate` service checks both restricted role settings before starting Alembic.
+Missing or invalid settings stop the service before any schema or revision change. Correct
+them in `.env` and rerun `docker compose up -d`. Role creation and database privilege
+checks run after migration in `provision-app-role`.
 
 ### Upgrade from v0.2.2
 
 After upgrading from v0.2.2 (to 0.2.2.1 or later), Google sync pauses until you use "Connect Google" once for fresh offline
 consent. Pre-upgrade tokens cannot be read even with the same root. Records and backups are preserved.
 
-v0.2.2's Apple extension stamped databases `20261107_a001`; trees without it failed with `Can't locate revision`.
-This tree translates that stamp to empty bridge `20261109_p001` before `alembic upgrade head`, then merges at `20261109_0029`.
-An installed real Apple revision is never translated or skipped; all `apple_*` tables, rows and guards remain.
-This tree declares no Apple schema, so `healthos verify` reports shared protective functions on those unregistered tables;
-their names grant no exemption. Verify extension guards with a tree declaring them. Afterwards
-`alembic current` prints the newest revision (`20261112_0034 (head)` when this was written).
+Existing installations also need both restricted login settings for managed Compose. Check the
+[application database role](#application-database-role) before cutover, then
+[restart the Umay bridge](#restart-the-umay-bridge).
+
+Before upgrading, check the [application login](#application-database-role). Production rejects
+owner or privileged role membership (including manual `GRANT health TO healthos_app`) and
+privileged attributes. Compose provisioning rejects those memberships and resets the attributes
+on every `up`.
+
+#### Upgrade from v0.2.2–v0.2.5
+
+Before switching releases, take a backup and check the current revision using the installed
+release:
 
 ```sh
 make backup
-git fetch origin
-git checkout <release commit>   # or: git pull --ff-only, if your branch descends from v0.2.2
-docker compose up -d --build    # migrate runs 20261107_a001 -> 20261109_0029
 docker compose exec app alembic current
-docker compose exec app healthos verify
 ```
 
-Tested on a real v0.2.2 database by replacing the tree at the release commit, not with `git pull`, and
-the development branch is not a descendant of the v0.2.2 tag: if `git pull --ff-only` refuses, use the
-explicit checkout. The v0.2.2 `.env` worked unchanged. Without `POSTGRES_APP_*` an install that holds
-records keeps running as the owner ([Application database role](#application-database-role)); a Umay
-bridge must be restarted once ([Restart the Umay bridge](#restart-the-umay-bridge)).
+These releases carry an Apple revision even on installations that never imported Apple
+Health data. Run the regular online upgrade. It translates a single historical Apple stamp
+from `a001` through `a009` to its corresponding core revision after checking the archive.
+The migration log shows both revision IDs. [Historical stamp mapping](MIGRATIONS.md#historical-apple-stamps)
 
-- Before upgrading, check the [application login](#application-database-role): production now
-  refuses owner/privileged-role membership (including manual `GRANT health TO healthos_app`)
-  and privileged attributes. Compose roles created by `provision-app-role` are unaffected; it
-  already rejects these memberships and resets attributes on every `up`.
+The four Apple tables must have their original definitions and append-only guards.
+On PostgreSQL, all three Apple ID sequences must be logged. Only
+`20261107_a001` also accepts an entirely absent archive because older installations used
+that ID for an empty placeholder. If a historical stamp is unknown, shares the version table
+with another row, or has an incomplete or changed archive, the upgrade stops before writing.
+Keep the existing installation and backup if the upgrade stops. Do not manually change the stamp.
+
+A database on the core bridge `20261109_p001` or the merged core line follows the same online
+procedure. If its online upgrade plan includes `20261125_0048_apple_core`, the upgrade checks
+the archive before the first write or commit. It refuses a partial or changed archive
+with the starting revision, schema and rows intact. Revision `0048` repeats the check before
+adopting an intact archive and creates the four tables if all are absent. Upgrades to earlier
+targets, downgrades, read-only commands and offline SQL skip this preflight.
+[Apply migrations](#apply-migrations) · [Apple archive migration](MIGRATIONS.md#apple-archive--20261125_0048_apple_core)
 
 ## Apply migrations
 
@@ -122,10 +140,13 @@ update (the app's role can read the revision, but only the owner can change the 
 ```sh
 docker compose exec app alembic current
 docker compose exec app alembic heads
-docker compose run --rm migrate alembic upgrade head   # or: docker compose up -d migrate && docker compose up -d app
+docker compose run --rm migrate
 ```
 
 If migration fails, app startup is blocked; inspect `docker compose logs migrate`, then retry.
+Online PostgreSQL migration commands that can write are serialized per database. If another
+migration is running, wait for it to finish before retrying. An overlapping invocation
+gives up after 30 seconds without writing.
 Migrations are additive (no destructive `DROP` outside `downgrade()`); some downgrades cannot fully
 undo PostgreSQL enum additions, so roll back with a restore rather than `alembic downgrade` on the
 live archive. A downgrade that would lose rows [refuses](MIGRATIONS.md#downgrades-that-would-lose-data-are-refused).
@@ -148,21 +169,23 @@ Notes on every revision from `20261020_0010` on (what it changed, locks, rollbac
 | <a id="google-records-jsonb-cannot-hold--20261102_0023"></a>Google records jsonb cannot hold — 20261102_0023 | [Google records jsonb cannot hold — 20261102_0023](MIGRATIONS.md#google-records-jsonb-cannot-hold--20261102_0023) |
 | <a id="deferred-derived-day-invalidation--20261108_0028"></a>Deferred derived-day invalidation — 20261108_0028 | [Deferred derived-day invalidation — 20261108_0028](MIGRATIONS.md#deferred-derived-day-invalidation--20261108_0028) |
 | Google heart chart packets — 20261114_0036 | [Google heart chart projection](reference/heart-projection.md#maintenance) |
+| Google step packets — 20261128_0050 | [Google step packets](reference/heart-projection.md#google-step-packets) |
+| Raw record sightings — 20261128_0051 | [Raw record sightings](MIGRATIONS.md#raw-record-sightings--20261128_0051_raw_seen), then the one-time [reorganization](#reorganize-the-raw-archive-once) |
 
-Applying a revision needs nothing beyond [Update the application](#update-the-application) unless its notes say otherwise; `20261020_0011` and `20261031_0021` stop after 30 seconds, changing nothing, when a nightly `pg_dump` is running, so update outside the backup window. `20261114_0036` waits at most 5 seconds for an open sync, and its packets are used only after the [initial heart fill](reference/heart-projection.md#maintenance), which you start by hand: until then the dashboard reads the raw archive as before.
+Applying a revision needs nothing beyond [Update the application](#update-the-application) unless its notes say otherwise; `20261020_0011` and `20261031_0021` stop after 30 seconds, changing nothing, when a nightly `pg_dump` is running, so update outside the backup window. `20261114_0036` waits at most 5 seconds for an open sync, and its packets are used only after the [initial heart fill](reference/heart-projection.md#maintenance), which you start by hand: until then the dashboard reads the raw archive as before. `20261128_0050` waits at most 5 seconds the same way; its step packets fill themselves in the `derived-refresh` job. `20261128_0051` waits at most 5 seconds as well; the one-time [reorganization](#reorganize-the-raw-archive-once) of the raw table follows it after at least one night. `20261128_0053` waits at most 5 seconds too; for a day after it no record without a Google id is marked deleted (the first miss is only noted).
 
 ## Guards and the database superuser
 
 Production's `health` role (`POSTGRES_USER` of the official image) is a **superuser** and owns
 every table. It is used by `migrate`, `provision-app-role` and `backup`; the app itself connects as
-the non-superuser role described in [Application database role](#application-database-role) on every
-install that sets it. Triggers stop `DELETE`, `TRUNCATE`, `UPDATE` and `session_replication_role = replica`
+the non-superuser role described in [Application database role](#application-database-role).
+Triggers stop `DELETE`, `TRUNCATE`, `UPDATE` and `session_replication_role = replica`
 from any role, but no trigger can stop the owner's or a superuser's DDL: `DROP TABLE`, `ALTER TABLE
 ... DISABLE TRIGGER`, `DROP TRIGGER`, `CREATE OR REPLACE FUNCTION`, or a trigger recreated with
 `WHEN (false)`. `healthos verify` detects every change to the guards (missing, disabled,
 redefined, extra triggers, replaced functions) and the backups recover dropped data. The
-application role cannot issue that DDL. Without `POSTGRES_APP_*` (older installs that have not opted
-in) the app still connects as the owner, and only the triggers, `verify` and backups apply.
+application role cannot issue that DDL. Before upgrading an older owner-operated installation,
+configure both restricted role settings as described in [Existing installations](#existing-installations-migrate-before-updating).
 
 If `verify` reports a guard as `disabled` or `enabled (not ALWAYS)` (for example after a
 `pg_restore --disable-triggers` data-only restore), re-enable it with the `ALTER TABLE ... ENABLE
@@ -193,7 +216,9 @@ docker compose exec app healthos verify
 docker compose exec app healthos history --data-type heart-rate-variability --no-payload
 ```
 
-`restore.sh` never touches `health` and decrypts `.gpg` files with the passphrase in
+`restore.sh` restores into a scratch database and reads `health` for comparison. Use it only
+with backups you made, following the [restore drill precautions](#backup-verify-and-restore-drill).
+It decrypts `.gpg` files with the passphrase in
 `BACKUP_KEY_FILE` (default `/etc/healthos/backup.key`) and `.age` files with
 `BACKUP_AGE_IDENTITY`; the decrypted dump is streamed into `pg_restore` and never written to disk.
 Each import prints JSON per source database: `imported` versions added, `already_present`,
@@ -225,9 +250,11 @@ backup drill.
 Runtime access uses `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD`; `health` owns the schema.
 The provisioned login cannot disable triggers, truncate, alter tables, change `session_replication_role` or use `COPY ... PROGRAM`. Passwords reach PostgreSQL as SCRAM verifiers.
 `provision-app-role` runs additively on every `docker compose up`, without changing data.
-New databases require both settings; `POSTGRES_ALLOW_OWNER_RUNTIME=1` explicitly overrides this.
-Existing records or a `monitoring_started` event identify an earlier install that keeps its owner
-login until opt-in. Production refuses superusers (`DATABASE_ROLE_SUPERUSER_REFUSED`).
+Managed Compose requires both settings for existing and new databases. If either is missing,
+stop the rollout and restore the previous service and configuration, or correct the restricted
+credentials and rerun provisioning. The owner login is reserved for trusted administration.
+
+For standalone core deployments, production refuses superusers (`DATABASE_ROLE_SUPERUSER_REFUSED`).
 A direct non-superuser owner stays warning-only: `DATABASE_ROLE_UNRESTRICTED`,
 `database_role_schema_owner`; status is unchanged.
 Production also refuses direct or indirect membership of an owner or privileged role, regardless
@@ -252,11 +279,217 @@ SELECT r.rolname FROM pg_roles r WHERE r.rolname = current_user AND (
                       'pg_write_server_files', 'pg_database_owner')
       OR b.oid IN (SELECT relowner FROM pg_class WHERE relnamespace = 'public'::regnamespace))));
 ```
-After a backup, add the settings below to `.env`, then run `docker compose up -d`. Revert by removing both and setting the dated exception (an empty new database also needs `POSTGRES_ALLOW_OWNER_RUNTIME=1`); the role remains. Rotate the password in `.env` and rerun `docker compose up -d`. After restoring a backup, reapply grants before starting: `docker compose run --rm --no-deps provision-app-role`.
+After a backup, set both values in the private `.env` before running the managed stack.
+For rotation, stop the app and helper, update the password, and run the owner provisioning job
+before restarting. After restoring a database with plugin projections, also restore their
+[per-object permissions and file volumes](#plugin-recovery-point).
 ```sh
 pw="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 printf 'POSTGRES_APP_USER=healthos_app\nPOSTGRES_APP_PASSWORD=%s\n' "$pw" >> .env
 ```
+
+## Plugin recovery point
+
+Make a paired recovery point before changing the core schema, migrating a legacy source or
+removing a plugin. Record the trusted core revision, the installed plugin IDs and release
+digests, their settings generations and applied migration revisions. Record the external paths of
+operator-adopted secret files. Preserve those files, the private environment, encryption keys,
+and the service/proxy configuration in the existing protected operator backup.
+
+1. Quiesce every writer. Stop the legacy phone sender/receiver and scheduled imports or syncs.
+   Revoke outside delivery at the origin and remove its ingress rule. Stop the web app and
+   migration helper, including native systemd instances or independent workers. Keep PostgreSQL
+   running for the dump. A pre-plugin Compose release only has the app to stop.
+2. Capture the database with the normal encrypted procedure. On a plugin installation,
+   capture its three named volumes while the same writers remain stopped. Use a trusted host
+   account with Docker access and read access to the private backup configuration.
+
+   ```sh
+   docker compose stop app plugin-migrations
+   dump="$(bash scripts/backup.sh)"
+   python3 scripts/plugin_volume_backup.py save "$dump"
+   ```
+
+   The companion archive sits beside the dump and is bound to its encrypted bytes by SHA-256.
+   It preserves numeric owners, file modes, promoted release trees and receipts, the private
+   state directory and managed secrets. Pair both encrypted files when transferring or retiring
+   a recovery point. The regular database timer and its retention rules continue independently.
+   Size the destination for both archives. Socket files are recreated at startup. The web app
+   and helper have no mount for the backups or their decryption key.
+   Use the same database and private plugin state directory for the web app and all local
+   plugin commands. Never connect a second installation with a copy of the state directory
+   to the same database. There is no shared serving-worker claim across installations, so
+   both can start a worker for the same plugin. A running worker holds a lease on its verified
+   executable tree. Wait for exit before retiring that tree.
+3. On an isolated trusted restore host with the matching core image and role names, verify the
+   recovery point before cutover. Bring up PostgreSQL, run the matching core migrations and
+   `provision-app-role` to create the runtime and DDL logins. The bootstrap writes a fresh private
+   helper credential into its own volume on a new cluster. When keeping an existing cluster,
+   provision using its matching private helper credential. A standalone deployment should copy
+   its protected code, state and secret directories with numeric ownership during the same
+   quiesced interval and separately secure its helper credential.
+4. On the trusted host run the scratch restore. Check the core Alembic head and per-table counts.
+   The general restore deliberately omits object ownership and grants. Replay the projection
+   schema from the **same trusted dump**, then recover the file archive into fresh named volumes.
+
+   ```sh
+   bash scripts/restore.sh "$dump" health_restore
+   python3 scripts/plugin_volume_backup.py restore-projection "$dump" --database health_restore
+   python3 scripts/plugin_volume_backup.py restore "$dump"
+   ```
+
+   The projection command verifies the target schema and restricted logins before replacing
+   the dumped projection objects in one PostgreSQL transaction. For the live target, stop the
+   app, the helper and other holders of their volumes, and close their database sessions.
+   It restores the DDL role's ownership, per-table runtime DML, identity sequence usage and
+   read-only version tables. It then reapplies the two schema grants. For an actual cold
+   replacement follow the [database restore procedure](reference/data-safety.md), using the
+   reviewed target name in the projection command once the core database is restored and before
+   any writer starts. Run `docker compose run --rm --no-deps provision-app-role` on the restored
+   stack. Preserve the same OAuth encryption key for stored refresh tokens.
+5. The file restore prints the three new volume names. In a private Compose override, assign
+   each printed name to its matching top-level volume as `external: true` with `name: <name>`.
+   Validate the combined files with `docker compose config --quiet` and inspect the restored
+   container's mounts with `docker inspect --format '{{json .Mounts}}' <container-id>`.
+   Keep the previous volumes for rollback. Check release tree receipts/owners, settings and
+   applied revisions, actual projection ownership/role rights, and private secret readability.
+   Restore and remount each adopted host file at the same private path. A reference inside the
+   settings volume does not contain that external file's bytes.
+   Check the durable activation operation, boot generation and active pointer together
+   after restore or upgrade. Failed upgrades can leave additive migrations applied.
+   Recovery to an earlier trusted artifact requires the matching core and a compatible
+   schema or restoration of the paired recovery point.
+   Back up and restore `worker-failures/` with the plugin state directory and its matching
+   database dump. A valid marker that does not match an active database publication is
+   discarded without changing the database. If the database records the plugin as active
+   and the matching marker is missing, ordinary startup can load the failed release again.
+6. Start in safe mode, run `healthos verify` and check the loopback health API, archive counts,
+   installed inventory and startup operations. Restore a legacy sender or old writers only when
+   rolling back the whole matched recovery point. For a core upgrade, keep legacy writers
+   quiesced until the supported migration has completed and a single selected writer has been
+   tested with synthetic data. Re-enable the public receiver only after verifying its rotated
+   token, active handler, limits, approved host/path and current ingress rule.
+
+### A stopped plugin or an incomplete reader response
+
+When the host detects a terminal fault in a serving worker, it withdraws the plugin's public
+receivers, private extensions and browser assets. The core continues serving. After the
+failure is recorded, the installed list shows **Plugin stopped (failed)** and the code.
+The failed plugin is disabled. There is no automatic worker restart. Inspect **Operation
+status** when available, fix the cause,
+then use **Installed → Enable** to review the same version and request a managed restart.
+Resolve required settings, secrets, compatibility and release eligibility checks before
+confirming. Keep the archived data when repairing or disabling the plugin.
+
+The host writes a small owner-only file in `worker-failures/` under the plugin state directory
+before trying to record the failure in the database. The marker contains only the plugin and
+operation IDs, generation, boot generation, fencing token, release version, archive and
+manifest digests, and a fixed fault code. It contains no health data or secrets. At the next
+managed startup, a matching marker blocks plugin loading. The host records `failed` and
+removes the marker after the database transaction succeeds. A marker with a valid name and
+unreadable contents is handled by its name: the host records `worker_crashed` for the active
+installation with that operation ID, or removes the marker when a newer operation owns the
+plugin. **Do not delete markers by hand.**
+Deleting one before reconciliation can let the failed plugin start without approval.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `worker_crashed` | The child exited unexpectedly. Check the recorded operation and application logs. |
+| `worker_timeout` | Startup or an in-flight call exceeded its deadline. Check the workload or hook that stalled. |
+| `worker_limit` | A resource limit was reached or a required Linux limit could not be applied. A kill signal alone does not identify an out-of-memory exit. |
+| `worker_protocol` | The child and host could not exchange valid messages. Check the core and approved plugin versions. |
+| `worker_start_failed` | Launch or startup failed. Check the reviewed release and its startup requirements. |
+| `stop_failed` | The audit records an unconfirmed stop. Check completion before retiring code or restoring state. |
+| `outcome_unknown` | A durable write or external effect may have happened. Reconcile before retrying. |
+| `sdk_unavailable` | The requested SDK operation is unavailable in the current call. Check its registration and scope. |
+| `worker_in_use` | The same application process already holds a worker claim for this plugin and state directory. Check for duplicate host composition in that process. |
+
+The dashboard and devices responses can include `unavailable_readers`, a list of
+`{plugin_id, reason}` items describing incomplete plugin reads for this response.
+`unavailable` means the selected reader could not be used, `capacity` means admission
+was refused and `timeout` means the reader deadline was reached. The screen reports the
+affected IDs while available data remains visible. Missing measurements stay missing.
+A later request can omit a withdrawn plugin entirely. Check **Installed** for its
+durable status. History and workout response formats are unchanged.
+
+### Reconcile an uncertain plugin outcome
+
+Use `healthos plugin outcome-unknown <id>` to list retained uncertain outcomes. Use the
+exact `kind`, `receipt_id` and, when required, `scope` from the listing. Check retained
+archive evidence and the destination before reopening. Reopening can repeat a side
+effect that already happened. Neither starting the app nor re-enabling the plugin
+automatically reopens a recorded uncertain outcome.
+
+```sh
+healthos plugin outcome-unknown <id>
+healthos plugin reopen-outcome <id> <kind> <receipt-id>
+healthos plugin reopen-outcome <id> <kind> <receipt-id> --scope <scope>
+```
+
+| Kind | Receipt identity | What reopening allows |
+| --- | --- | --- |
+| `import` | File operation UUID. Omit `--scope`. | The old receipt stays incomplete with `operator_reopened`. Its evidence remains. Select the original file for a new `healthos plugin import` operation. |
+| `webhook` | Full `id:` or `body:` delivery key from the listing. Use the handler ID as `--scope`. | The same delivery can resume on an authorized redelivery that meets the normal receiver checks. |
+| `job` | Job-run UUID. Omit `--scope`. | The same receipt returns to the pending queue. |
+| `event` | Event UUID. Use the subscriber ID as `--scope`. | That subscriber's delivery returns to the pending queue. |
+
+The command records an audit entry for one matching uncertain receipt. If the app exits
+before recording an outcome, a receipt can still be running. An expired job or event
+lease can then allow another delivery. Retain stable deduplication keys across retries.
+
+`healthos plugin status <id>` reads recorded state through the core without running plugin
+Python. Local `import` and `replay` open their own short-lived worker for a ready release
+while the web app can continue serving its published plugin. The worker runs as the same
+user with the same full access. See the [plugin trust notice](plugins/STANDARD.md#1-scope-trust-and-stability).
+
+`healthos plugin import <id> <handler> <path>` exits with a fixed code on stderr for a
+worker failure. When a valid file receipt exists, the diagnostic includes
+`operation_id=<uuid>`. Match it to recent imports in `healthos plugin status <id>`.
+`worker_unavailable` means the worker is no longer available to the import. `runtime_capacity` indicates temporary
+admission or checkout refusal. `callback_timeout` means the caller's time budget expired.
+`outcome_unknown` means processing may have committed. Check the receipt and effects
+before retrying incomplete work. Only a successful import prints a final summary on stdout.
+Replay reports `replay_unavailable` for worker admission or checkout failure and
+`outcome_unknown` when its commit result cannot be confirmed.
+
+### Stalled restart or suspected plugin compromise
+
+Inspect the operation ID, stage, boot generation and last heartbeat from a private terminal.
+For a stuck child stop its managed Compose service or systemd unit and wait for termination.
+The supervisor forwards the graceful stop signal only to the server. The app closes admissions
+and sends `STOP` to its workers during orderly shutdown. The app shares up to 10 seconds across
+all worker stops and respects an earlier supervisor deadline. Uvicorn has 5 seconds for graceful
+request shutdown. At its 15-second stop deadline the supervisor kills the serving process group
+if it is still running. Compose allows the app 20 seconds and the systemd app unit 25 seconds.
+Healthy plugins stay enabled after an orderly stop or a planned restart. A forced exit or a
+database interruption can prevent the app from recording a `stop_failed` audit warning.
+The Linux runtime applies a worker address-space limit of 768 MiB or the lower inherited
+limit.
+When verifying a managed stop, check both the service exit and worker cleanup. A zero
+container exit code alone does not establish that a plugin's stop hook completed.
+Use `HEALTHOS_PLUGINS_SAFE_MODE=true` for recovery and recreate the service with the operator's
+trusted configuration. An independent CLI reads the shared `safe-mode` marker and checks
+its own `HEALTHOS_PLUGINS_SAFE_MODE` setting. In safe mode local `import` and `replay` return
+`safe_mode_active`. Core commands `healthos plugin status <id>`, `healthos plugin disable <id>`
+and `healthos plugin remove <id>` remain available. Confirm the operation result and the
+preserved archive before clearing safe mode. Respect an ambiguous legacy Alembic stamp.
+Only enable normal startup once the cause of the hang has been addressed.
+
+A worker fault can go unrecorded if the app dies before observing it or if the marker and
+database writes cannot complete. An abruptly killed standalone CLI can leave the worker's
+working directory in temporary storage. Compose mounts `/tmp` on tmpfs and the systemd app
+unit uses `PrivateTmp=true`. Native macOS plugin workers have no memory ceiling.
+
+For a suspected compromise, stop the app and helper, suspend external ingress, and retain a
+private copy for investigation. Restore a pre-incident pair on a trusted host from the matching
+reviewed image. Generate fresh runtime, UI, per-handler and external provider credentials.
+Create the helper role and its private credential together on the clean cluster. If retaining
+that role, the administrator must rotate its PostgreSQL password and update the matching
+helper-only connection file as UID 10002 with mode 0600 while both processes are stopped.
+Keep the core-owner login exclusively in the trusted migration/bootstrap. Rotate each adopted
+secret at its protected host source and recreate the read-only mount after an atomic file
+replacement. Verify the restricted PostgreSQL roles and raw-data guards, then confirm that
+older bearer credentials and public routes are inactive before resuming delivery.
 
 ## Update images and cloudflared
 
@@ -274,6 +507,7 @@ architecture, verify its checksum, replace `/usr/local/bin/cloudflared`, then
 | --- | --- | --- |
 | `APP_UI_TOKEN` | Yes | Put a new value in `.env`, then `docker compose up -d --force-recreate app`. The restart ends every login session (sessions are kept in memory); log in again. |
 | `GOOGLE_HEALTH_WEBHOOK_AUTHORIZATION` | Yes, with a gap | The app accepts exactly one value; there is no overlap period. Update the subscriber's authorization with Google and `.env` back to back, then recreate the app. Deliveries in between get 401; Google retries them and reconciliation covers anything lost. Run `healthos webhook-readiness` afterwards. |
+| Apple phone receiver bearer file | Yes | Run `healthos apple-token --file PATH --rotate` on the host file, restore the app's read access, recreate the app for a Compose file bind, and update the sender's header. The receiver accepts one token at a time. [Receiver settings](reference/config.md#apple-phone-receiver) |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` | Yes, requires consent | Take a backup. Generate a new Fernet-format root, set it as `GOOGLE_TOKEN_ENCRYPTION_KEY`, then `docker compose up -d --force-recreate app`. The stored Google connection becomes unreadable; use "Connect Google" once to grant fresh offline consent. Retired roots are never read, even when listed in `GOOGLE_TOKEN_ENCRYPTION_KEYS_OLD`. |
 | `CODEX_BRIDGE_TOKEN` | Yes | Stop the bridge (below). For systemd, change the private service environment and app `.env` to the same new value, then restart the service and recreate the app. Manual mode: remove the old token file and configured token, rerun the launcher, then recreate the app. |
 | `POSTGRES_PASSWORD` | Manual | The image only reads it when the data directory is first created. Change the role first, `docker compose exec postgres psql -U health -d health -c '\password health'`, then update `.env` and run `docker compose up -d` (the app needs it only without `POSTGRES_APP_*`). |
@@ -306,6 +540,8 @@ publishes the complete dump with an atomic hard link that cannot replace an exis
 same-second collisions add a unique suffix before `.dump.age` or `.dump.gpg`. The backup
 filesystem must support hard links, otherwise publication fails and old backups stay intact.
 Discovery, restore and explicitly enabled retention accept both naming forms.
+The database dump includes retained plugin metrics (`plugin_metric_results`), even after a
+plugin is removed. Treat any separately exported JSON or NDJSON as private health data.
 
 The timer runs daily at 03:30 UTC, with up to five minutes of random delay, regardless of the
 host's time zone. Check backup status weekly and after any failure: start with the protected
@@ -399,14 +635,21 @@ and the unit fails; it never deletes old backups to make room. Fix it by adding 
 
   Keep at least the newest backups on the host, and keep the backup key with the archive.
 
-Restore drill, monthly and after every change to backups or keys. It never touches the live
-`health` database: it drops and recreates a scratch database, restores into it, and prints row
-counts across the union of tables plus the restored Alembic revision. Each table is
+Run the restore drill monthly and after every change to backups or keys. Use only backups you
+made. The archive's SQL runs in the live PostgreSQL service as the database owner, a superuser
+in the bundled setup. Do not restore archives of unknown origin.
+
+Both `scripts/restore.sh` and `scripts/restore.ps1` drop and recreate a scratch database and
+read the live `health` database for comparison. Before reporting success they require
+the complete Alembic revision lists to match. If they differ, the command fails and leaves the
+scratch copy for inspection. Use a matching application and migrations in an isolated environment.
+After a match, the scripts print the revision and row counts across the union of tables. Each table is
 `equal`, `different`, `restored_only` or `live_only`; query/invalid-output errors and a
 restored copy without tables fail the command instead of appearing equal. Count differences are informational: an old
 snapshot and a changing live archive normally differ, and equal counts alone do not
 prove content integrity. The isolated Compose drill freezes synthetic data and fails
-unless every table matches. No comparison restores into the live database. The drill requires free space equal to the live database size on the PostgreSQL data volume, which the script checks before touching the scratch database.
+unless every table matches. Both scripts check for free space equal to the live database size
+on the PostgreSQL data volume before touching the scratch database.
 
 ```sh
 BACKUP_AGE_IDENTITY=/path/to/healthos-backup.age \
@@ -419,9 +662,108 @@ If the age identity lives only off the server (recommended), copy it in for the 
 afterwards. Replacing the live database is a separate, destructive procedure; see the
 [backup reference](reference/data-safety.md#database-backup-and-restore).
 
+## Reorganize the raw archive once
+
+Before migration `20261128_0051` every sync rewrote each raw row it received, and every rewrite
+moved the row to a random free place in `raw_health_data`: the rows of recent days lie scattered
+over the whole table, and a cold read of one week touches thousands of pages. `0051` stops the
+rewrites ([raw record sightings](MIGRATIONS.md#raw-record-sightings--20261128_0051_raw_seen)) but
+leaves the existing rows where they are. One `CLUSTER` puts them in data type and time order.
+It is an operator step in a maintenance window, not a migration; nothing is deleted or changed.
+
+**Order.** Deploy `0051` first and let at least one night pass with it (the nightly
+reconciliation and backup, ideally a weekly 90-day reconciliation too), and check that the
+deletion marks look as before (`healthos status`, the `SOURCE_DELETIONS_MARKED` events). Only
+then cluster: with the old write path the rows a sync returns would scatter again within days.
+
+**Window.** `CLUSTER` holds `ACCESS EXCLUSIVE` on the table for its whole run, so reads wait too
+and the app must be stopped. Its time grows with the table: measured on copies of a 10 GB table,
+17 to 32 minutes for `CLUSTER` and about 2 minutes for the `VACUUM`; plan a 60-minute window.
+Start it after the nightly backup (03:30 UTC, see above) has finished and been checked and after
+the nightly reconciliation, for example at 04:30 UTC. Never start it on a Sunday morning: the
+weekly 90-day reconciliation starts at 03:00 UTC and can run into the afternoon, and the app
+must not be stopped under it. Pick another weekday and check the reconciliation and backup
+have ended (`healthos status`, `docker compose logs app`). It needs free disk of about twice
+the size `pg_total_relation_size('raw_health_data')` reports (new table, sort files and new
+indexes before the old ones are dropped); it is transactional, so a failure or an interruption
+leaves the table exactly as it was.
+
+Run it detached. A run of 17 to 32 minutes over a plain ssh session is cancelled when the
+connection drops. Put the commands in a script on the host and start it with `setsid`, then
+follow the log.
+
+```sh
+# Before: last night's backup is complete and copied off the host, and the disk has room.
+sudo cat "$BACKUP_HOST_DIR/last-backup-status.json"   # result "success", timestamp from last night
+df -h /var/lib/docker
+docker compose exec -T postgres psql -U health -d health -c \
+  "SELECT pg_size_pretty(pg_total_relation_size('raw_health_data'))"
+
+docker compose stop app
+docker compose exec -T postgres psql -U health -d health -c \
+  "SELECT count(*) FROM pg_stat_activity WHERE datname = 'health' AND pid <> pg_backend_pid()"
+
+cat > cluster-raw.sh <<'SCRIPT'
+#!/bin/bash
+# lock_timeout: fail fast if something still holds the table. statement_timeout = 0: the
+# CLUSTER must not be cut off by a configured limit.
+date -u +'start %FT%TZ'
+docker compose exec -T postgres psql -X -U health -d health -v ON_ERROR_STOP=1 < /dev/null \
+  -c "SET statement_timeout = 0" \
+  -c "SET lock_timeout = '10s'" \
+  -c "SET maintenance_work_mem = '512MB'" \
+  -c "SELECT 'before', pg_relation_filenode('raw_health_data'), pg_relation_size('raw_health_data')" \
+  -c '\timing on' \
+  -c "CLUSTER raw_health_data USING ix_raw_health_data_type_start" \
+  -c "SELECT 'after', pg_relation_filenode('raw_health_data'), pg_relation_size('raw_health_data')"
+rc=$?
+date -u +"end %FT%TZ rc=$rc"
+echo "$rc" > cluster-raw.rc
+SCRIPT
+setsid -f nohup bash cluster-raw.sh > cluster-raw.log 2>&1 < /dev/null
+
+tail -f cluster-raw.log    # "end ... rc=0" and cluster-raw.rc holding 0 mean it finished
+docker compose start app   # only after rc=0, or after an abort
+# Online (reads and writes go on); refreshes the statistics and the visibility map. Run it
+# detached the same way if you do not want to wait for it.
+docker compose exec -T postgres psql -U health -d health \
+  -c "SET statement_timeout = 0" -c "VACUUM (ANALYZE) raw_health_data"
+```
+
+**Abort.** To stop a run that takes too long, cancel the backend; do not kill the process or the
+container:
+
+```sh
+docker compose exec -T postgres psql -U health -d health -c \
+  "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+   WHERE datname = 'health' AND query LIKE 'CLUSTER raw_health_data%' AND pid <> pg_backend_pid()"
+```
+
+This is safe because `CLUSTER` is one transaction: it writes the new copy beside the old table
+and swaps them only at the end, so a cancel rolls back and the table stays as it was and is
+fully usable. Check that: `pg_relation_filenode('raw_health_data')` must equal the value printed
+as `before` in the log (the swap changes it), and the row count is unchanged. The half-written
+copy is dropped by the rollback and its disk space is freed (see `df -h /var/lib/docker`).
+Then start the app again. The reorganization is only postponed; run it later in a new window.
+
+Afterwards `relallvisible` is close to `relpages`, and the pages holding the last week of steps
+drop to a small fraction:
+
+```sh
+docker compose exec -T postgres psql -U health -d health -c \
+  "SELECT relpages, relallvisible FROM pg_class WHERE relname = 'raw_health_data'"
+docker compose exec -T postgres psql -U health -d health -c \
+  "SELECT count(DISTINCT (ctid::text::point)[0]) FROM raw_health_data
+   WHERE data_type = 'steps' AND source_start_time >= now() - interval '7 days'"
+```
+
+If something is wrong after the window, restore that night's backup. New rows are appended in
+the order they arrive from then on and no longer move; a second `CLUSTER` (the same window) is
+optional, at most yearly.
+
 ## Restart the Umay bridge
 
-The host bridge can use [`deploy/systemd/healthos-bridge.service`](../deploy/systemd/healthos-bridge.service). Paths assume `/opt/healthos`, dependencies installed with `UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev`, and CLI `/usr/local/bin/codex`.
+The host bridge can use [`deploy/systemd/healthos-bridge.service`](../deploy/systemd/healthos-bridge.service). Paths assume `/opt/healthos`, dependencies installed with `sudo env UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev`, and CLI `/usr/local/bin/codex`.
 Install **Codex CLI 0.161.0 exactly**: the full platform package archive with companion executables from the official release page, or npm package `@openai/codex@0.161.0` (`npm install -g @openai/codex@0.161.0`); see [deployment step 9.1](DEPLOYMENT.md#9-optional-the-umay-bridge).
 The single-binary `codex-x86_64-unknown-linux-musl.tar.gz` omits `codex-code-mode-host`. Without it, startup refuses the CLI: `exec did not report its nested tools; codex-code-mode-host may be missing: install the full Codex package`.
 Check `ls -l /usr/local/bin/codex /usr/local/bin/codex-code-mode-host`: both must be executable, side by side. Keep all companion executables together. For npm, check these names with `ls -l` in the package's native binary directory, not beside `codex.js`; retain the full package.
@@ -465,7 +807,7 @@ Adjust the unit's explicit paths for your installation (for npm, `CODEX_BRIDGE_C
 
 3. Apply the existing [`deploy/firewall/`](../deploy/firewall/) nftables or UFW instructions
    before starting. Only loopback and Docker bridges may reach port 8766. UI/API stays on
-   `127.0.0.1`; the public tunnel still allows only `POST /webhooks/google-health`.
+   `127.0.0.1`; the default public tunnel forwards only `POST /webhooks/google-health`.
    The account needs read/execute access to the checkout and Python environment, not write access.
    The virtualenv's Python interpreter and CLI must live outside `/home` (`ProtectHome=true`). If
    `uv` downloaded Python into your home directory, the unit's `ExecStartPre=` check stops it with
@@ -473,7 +815,8 @@ Adjust the unit's explicit paths for your installation (for npm, `CODEX_BRIDGE_C
    checkout:
 
    ```sh
-   cd /opt/healthos && rm -rf .venv && UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev
+   cd /opt/healthos && sudo rm -rf .venv
+   sudo env UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev
    ```
 
    ```sh
@@ -533,6 +876,24 @@ while waiting. Reconnecting starts a new ephemeral conversation; there is no per
 Requested health records still go to OpenAI through the signed-in account for interpretation.
 Synthetic process/WebSocket tests do not validate server systemd, Docker routing or firewall rules;
 the maintainer must verify start/stop/reboot, allowed Docker access and denied LAN access there.
+
+## Recover pending Apple phone deliveries
+
+Run `healthos apple-status` locally. A positive `pending_payloads` count means the
+receiver stored complete bodies that still await a processing receipt. Use the same
+installation and database as the receiver.
+
+```sh
+healthos apple-replay-pending
+healthos apple-status
+```
+
+If the command reports the Apple archive is busy, wait for the current Apple operation
+to finish and retry. The command reports how many bodies it processed and how many had
+an invalid format. Confirm the pending count reaches zero after recovery. If a database
+error interrupts the command, resolve it and run the command again. Completed receipts
+are kept, and deliveries added during replay can be picked up on the next run.
+[Apple Health receiver](reference/apple.md#phone-receiver)
 
 ## The webhook went quiet
 

@@ -1,5 +1,7 @@
-"""The Apple raw archive (app/services/apple_archive.py): versions, payloads, sources and the
-import bookkeeping. Synthetic records only."""
+"""The Apple raw archive: versions, payloads, sources and import bookkeeping.
+
+All records are synthetic.
+"""
 
 from __future__ import annotations
 
@@ -78,6 +80,20 @@ async def test_duplicates_inside_one_call_count_once(sessions):
         assert await write_records(session, [item, item, steps("1")], now=NOW) == [item]
         assert await write_records(session, []) == []
         assert await count(session) == 1
+
+
+async def test_inserted_versions_keep_input_order_across_batches(sessions, monkeypatch):
+    monkeypatch.setattr(apple_archive, "BATCH", 2)
+    first, second, third = (steps(value) for value in ("3", "7", "11"))
+    async with sessions.begin() as session:
+        assert await write_records(session, [second], now=NOW) == [second]
+    async with sessions.begin() as session:
+        new = await write_records(session, [third, second, first, third], now=NOW)
+        assert new == [third, first]
+        rows = (await session.scalars(select(AppleRawRecord).order_by(AppleRawRecord.id))).all()
+        assert [record_from_row(row) for row in rows] == [second, third, first]
+        source = await session.get(AppleSource, first.source_name)
+        assert source is not None and source.records == 3
 
 
 async def test_a_changed_body_with_the_same_key_is_a_new_version(sessions):

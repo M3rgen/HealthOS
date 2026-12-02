@@ -17,6 +17,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import error_diagnostics, event
+from app.core.plugin_types import SyncEvent
+from app.core.sync_completion import RecordCompletion
+from app.core.timeutil import as_utc
 from app.db.contracts import OwnershipLost, TransactionSessions
 from app.db.dialect import dialect_insert
 from app.garmin.client import GarminError
@@ -70,6 +73,35 @@ class Checkpoints:
             else:
                 state.last_error = (error or "unknown")[:2000]
                 state.last_error_at = now
+
+    async def finish(
+        self,
+        sessions: TransactionSessions,
+        kind: str,
+        attempted: datetime,
+        notification: tuple[RecordCompletion, SyncEvent] | None,
+        final_chunk: tuple[date, date, date] | None = None,
+    ) -> None:
+        """Publish only once the shared stages finish, together with the kind's outcome."""
+        async with sessions.begin() as session:
+            state = await self._state(session, kind)
+            if final_chunk is not None:
+                since, until, first_day = final_chunk
+                if (state.backfill_since, state.backfill_until) != (since, until):
+                    raise OwnershipLost("Garmin backfill bounds belong to another run")
+                if state.backfill_next is None:
+                    return  # A concurrent retry finished these bounds while normalization ran.
+                if state.backfill_next != first_day:
+                    raise OwnershipLost("Garmin final chunk changed during normalization")
+                state.backfill_next = None
+            # A newer pull may have fetched the kind while this one normalized.
+            if state.last_attempt_at is None or as_utc(state.last_attempt_at) < attempted:
+                state.last_attempt_at = attempted
+            if state.last_success_at is None or as_utc(state.last_success_at) < attempted:
+                state.last_success_at = attempted
+            if notification is not None:
+                record, summary = notification
+                await record(session, summary)
 
     async def record_failure(
         self, sessions: TransactionSessions, kind: str, exc: Exception, name: str

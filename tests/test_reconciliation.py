@@ -66,7 +66,6 @@ async def test_scheduled_entry_points_persist_the_requested_range(sessions, job_
 
 def test_cli_reconcile_uses_persistent_service_without_new_options(tmp_path, monkeypatch):
     import asyncio
-    from types import SimpleNamespace
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from typer.testing import CliRunner
@@ -87,8 +86,14 @@ def test_cli_reconcile_uses_persistent_service_without_new_options(tmp_path, mon
     async def shutdown():
         closed.append(True)
 
-    runtime = SimpleNamespace(reconciliation=service(sessions), shutdown=shutdown)
-    monkeypatch.setattr(cli, "build_runtime", lambda *_: runtime)
+    settings = Settings(_env_file=None, app_env="test", healthos_sources=["google"])
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "SessionLocal", sessions)
+    monkeypatch.setattr(
+        cli,
+        "build_runtime",
+        lambda _, factory: SimpleNamespace(reconciliation=service(factory), shutdown=shutdown),
+    )
     try:
         result = CliRunner().invoke(cli.app, ["reconcile", "--days", "2"])
         assert result.exit_code == 0, result.output

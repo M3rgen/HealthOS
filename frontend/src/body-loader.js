@@ -9,6 +9,7 @@ const FALLBACK_MS = 5000;
 
 /** @typedef {import('./body.js').BodyViewer} BodyViewer */
 /** @typedef {import('./body-metrics.js').BodyMetrics} BodyMetrics */
+/** @typedef {import('./body-metrics.js').Figure} Figure */
 
 /**
  * Waits for a paint and for the container to enter the viewport, then calls `start`.
@@ -65,13 +66,15 @@ function createViewportWait(container, { waiting, start }) {
 
 /**
  * @param {HTMLElement} container
- * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean) => BodyViewer}>}} options
+ * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean, figure: Figure) => BodyViewer}>}} options
  */
 export function setupBodyLoader(container, { getMotion, load = () => import('./body.js') }) {
   /** @type {BodyViewer | null} */
   let body = null;
   /** @type {BodyMetrics | null} */
   let metrics = null;
+  /** @type {Figure} Until setFigure is called the male figure is shown. */
+  let figure = 'male';
   let started = false, disposed = false, failed = false;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const motion = () => getMotion() && !reduced.matches && !document.hidden && container.getClientRects().length > 0;
@@ -84,7 +87,7 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
     try {
       const { createBody } = await load();
       if (disposed) return;
-      body = createBody(container, motion());
+      body = createBody(container, motion(), figure);
       if (metrics) body.setBodyMetrics(metrics);
       updateMotion();
     } catch {
@@ -128,6 +131,12 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
   return {
     /** @param {BodyMetrics} value */
     setBodyMetrics(value) { metrics = value; body?.setBodyMetrics(value); },
+    /**
+     * Shows the 'male' or 'female' figure (anything else means 'male'). Called before the model has
+     * started loading, it decides which file is fetched: only the shown figure is downloaded.
+     * @param {Figure} value
+     */
+    setFigure(value) { figure = value === 'female' ? 'female' : 'male'; body?.setFigure(figure); },
     updateMotion,
   };
 }

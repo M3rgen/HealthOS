@@ -39,7 +39,9 @@ from identity_records import (
 from sqlalchemy import select
 
 from app.models.identity_tables import RawHealthDataIdentity, RawHealthDataSupersession
+from app.models.raw_seen import last_seen
 from app.models.raw_versions import RawHealthDataVersion
+from app.models.state import RawHealthData
 from app.parsers.common import source_id, temporal
 from app.services.identities.identity_backfill import identity_backfill
 from app.services.identities.identity_options import BackfillOptions
@@ -444,8 +446,10 @@ async def test_last_seen_is_stamped_after_the_lock_and_never_moves_back(
     await store(sessions, HEART, heart(60))  # the fetch that started at `seen`
     clock.now = seen - timedelta(minutes=30)  # a delayed writer with an older time
     await store(sessions, HEART, heart(60))
-    [row] = await raw_rows(sessions, HEART)
-    assert row.last_seen_at.replace(tzinfo=None) == seen.replace(tzinfo=None)
+    # Returned unchanged: the sighting is kept apart (raw_health_data_seen).
+    async with sessions() as session:
+        last = await session.scalar(select(last_seen(RawHealthData)))
+    assert last is not None and last.replace(tzinfo=None) == seen.replace(tzinfo=None)
     assert await mark(sessions, HEART, T0, T0 + HOUR, seen) == 0
 
 

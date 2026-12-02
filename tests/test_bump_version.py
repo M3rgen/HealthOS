@@ -24,30 +24,35 @@ def prepare_copy(root, version, status="2026-11-12"):
         shutil.copyfile(ROOT / name, destination)
     project = root / "pyproject.toml"
     project.write_text(
-        project.read_text().replace(f'version = "{current}"', f'version = "{version}"', 1)
+        project.read_text(encoding="utf-8").replace(
+            f'version = "{current}"', f'version = "{version}"', 1
+        ),
+        encoding="utf-8",
     )
     lock = root / "uv.lock"
     lock.write_text(
-        lock.read_text().replace(
+        lock.read_text(encoding="utf-8").replace(
             f'name = "healthos"\nversion = "{current}"', f'name = "healthos"\nversion = "{version}"'
-        )
+        ),
+        encoding="utf-8",
     )
     for name in ("frontend/package.json", "frontend/package-lock.json"):
         path = root / name
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         data["version"] = bump.npm_version(version)
         if name.endswith("package-lock.json"):
             data["packages"][""]["version"] = bump.npm_version(version)
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     changelog = root / "CHANGELOG.md"
     changelog.write_text(
         re.sub(
             r"^## .+$",
             f"## [{version}] - {status}",
-            changelog.read_text(),
+            changelog.read_text(encoding="utf-8"),
             count=1,
             flags=re.MULTILINE,
-        )
+        ),
+        encoding="utf-8",
     )
     # The copy's README names the copy's own version, whatever the repository last published.
     readme = root / "README.md"
@@ -55,16 +60,19 @@ def prepare_copy(root, version, status="2026-11-12"):
         re.sub(
             r"(\*\*Latest published release: \[v)[\d.]+(\])",
             rf"\g<1>{version}\g<2>",
-            readme.read_text(),
+            readme.read_text(encoding="utf-8"),
             count=1,
-        )
+        ),
+        encoding="utf-8",
     )
     return root
 
 
 def snapshot(root):
     return {
-        str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
     }
 
 
@@ -163,7 +171,7 @@ def test_incomplete_or_inconsistent_release_set_never_writes(tmp_path, name, def
     if defect == "missing-file":
         path.unlink()
     else:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         if name == "CHANGELOG.md":
             text = text.replace(
                 "## [0.2.2.7] - 2026-11-12",
@@ -178,7 +186,7 @@ def test_incomplete_or_inconsistent_release_set_never_writes(tmp_path, name, def
                 else old.replace("0.2.2", "9.9.9"),
                 1,
             )
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     before = snapshot(root)
     assert run_bump(root, "interim").returncode == 2
     assert snapshot(root) == before
@@ -188,7 +196,10 @@ def test_incomplete_or_inconsistent_release_set_never_writes(tmp_path, name, def
 def test_missing_or_stale_nested_package_lock_version_never_writes(tmp_path, replacement):
     root = prepare_copy(tmp_path, "0.2.2.1")
     path = root / "frontend/package-lock.json"
-    path.write_text(path.read_text().replace('      "version": "0.2.2+1",\n', replacement, 1))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('      "version": "0.2.2+1",\n', replacement, 1),
+        encoding="utf-8",
+    )
     before = snapshot(root)
     assert run_bump(root, "interim").returncode == 2
     assert snapshot(root) == before

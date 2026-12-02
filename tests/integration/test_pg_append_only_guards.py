@@ -42,8 +42,22 @@ VALUES = {
         "decision": "'link'",
     },
     "webhook_events": {"raw_json": "'{}'"},
+    "plugin_legacy_archives": {"evidence_type": "'record'"},
+    "plugin_observations": {"event": "'delivery'"},
     "garmin_activity_files": {"size": "14"},
     "garmin_activity_file_results": {"status": "'not_found'"},
+    "plugin_metric_results": {
+        "owner_key": "repeat('a', 64)",
+        "window_key": "repeat('b', 64)",
+        "release_digest": "repeat('c', 64)",
+        "input_digest": "repeat('d', 64)",
+        "result_digest": "repeat('e', 64)",
+        "window_start_us": "1",
+        "window_stop_us": "2",
+        "provenance": "'declared'",
+        "cutoff_basis": "'invocation_start'",
+        "value": "1",
+    },
 }
 
 

@@ -85,7 +85,7 @@ async def workout_ids(sessions):
     async with sessions() as session:
         rows = await session.execute(select(ExerciseSession.id, ExerciseSession.source_record_id))
         found = {}
-        for identifier, source in rows.tuples():
+        for identifier, source in rows:
             key = source if source and source.startswith("activities:") else source and "fit"
             found[key] = str(identifier)
         return found

@@ -122,6 +122,7 @@ async function mock(page) {
     if (p === '/api/webhooks/status') return json({last_notification_at: null,
       silence: {state: 'silent', warning: true, never_received: true, since: '2026-10-01T00:00:00Z', threshold_seconds: 604800},
       counters: {since: '2026-10-01T00:00:00Z', valid: 5, invalid: 2, expired: 1, reasons: {}}, last_error: null});
+    if (p === '/api/devices') return json(fx.devices);
     if (/^\/(api|sync|auth|google-health)\//.test(p)) return error();
     return route.continue();
   });

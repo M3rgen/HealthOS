@@ -10,7 +10,13 @@ import typer
 
 from app.cli._context import context
 from app.cli._errors import SafeTyperGroup
-from app.cli.apple_commands import apple_import, apple_normalize, apple_status, apple_token
+from app.cli.apple_commands import (
+    apple_import,
+    apple_normalize,
+    apple_replay_pending,
+    apple_status,
+    apple_token,
+)
 from app.cli.archive_commands import FETCHED_SINCE_OPTION as FETCHED_SINCE_OPTION
 from app.cli.archive_commands import FROM_DB_OPTION as FROM_DB_OPTION
 from app.cli.archive_commands import OUTPUT_OPTION as OUTPUT_OPTION
@@ -32,6 +38,8 @@ from app.cli.identity_commands import identity_backfill as identity_backfill
 from app.cli.identity_commands import identity_decide as identity_decide
 from app.cli.identity_commands import identity_sources as identity_sources
 from app.cli.import_commands import import_fit
+from app.cli.plugin_commands import plugin_app
+from app.cli.plugin_host import bind_commands
 from app.cli.rejection_commands import rejections as rejections
 from app.cli.sync_commands import backfill as backfill
 from app.cli.sync_commands import probe as probe
@@ -85,15 +93,18 @@ for _command in (
     garmin_status,
     garmin_pull,
     garmin_backfill,
-    apple_token,
     apple_import,
     apple_status,
     apple_normalize,
+    apple_replay_pending,
+    apple_token,
     google_rebind,
     demo,
     import_fit,
 ):
     app.command()(_command)
+
+app.add_typer(plugin_app, name="plugin", callback=bind_commands)
 
 
 if __name__ == "__main__":

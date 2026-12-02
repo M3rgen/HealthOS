@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from itertools import pairwise
 from typing import cast as cast_type
 
-from sqlalchemy import Table, Text, and_, case, cast, insert, select
+from sqlalchemy import Table, Text, and_, case, cast, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ingestion_stats import StoreStats as StoreStats
@@ -22,16 +22,22 @@ from app.db.dialect import database, dialect_insert
 from app.google_health.capture import CapturedResponse
 from app.google_health.client import Page
 from app.models.identity_tables import RawHealthDataSupersession
+from app.models.raw_seen import RawHealthDataSeen, folded_last_seen
 from app.models.raw_versions import RawApiResponse
 from app.models.state import RawHealthData
 from app.parsers.common import payload_hash, temporal
 from app.parsers.text import prepare_optional_text
-from app.services.identities import source_chain_repository
-from app.services.identities.hollow_names import link_hollow_rows
-from app.services.identities.identity import resolve_ids
-from app.services.identities.identity_common import Resolution, among
-from app.services.identities.identity_writes import add_aliases, add_links
-from app.services.identities.source_chain_repository import record_evidence, record_sightings
+from app.services import identities
+from app.services.identities import (
+    Resolution,
+    add_aliases,
+    add_links,
+    among,
+    link_hollow_rows,
+    record_evidence,
+    record_sightings,
+    resolve_ids,
+)
 
 from .normalization import normalize
 from .raw_rejections import reject_unstorable
@@ -155,9 +161,14 @@ async def store_records(
     writer changed or created one of them meanwhile, the page is resolved again (inside a
     savepoint), so a payload is never written onto a row that holds another source.
 
-    The time written to ``last_seen_at`` is read after the data type's lock was granted, and
-    ``last_seen_at`` never moves backwards (``GREATEST``): a writer that waited for the lock
-    cannot make a record look unseen to a fetch that started meanwhile.
+    Every returned record is sighted, changed or not, and a sighting never moves backwards
+    (``GREATEST``): the time is read after the data type's lock and the row locks were
+    granted, so a writer that waited cannot make a record look unseen to a fetch that started
+    meanwhile. A row is rewritten only when it changes (a new payload or source times, a
+    cleared deletion mark), with ``last_seen_at``; a record returned unchanged is sighted in
+    ``raw_health_data_seen`` alone (app/models/raw_seen.py), in this same transaction and
+    under the same row lock, so the raw row keeps its place in the table. Readers of the last
+    sighting take the later of the two values.
 
     ``fetch_started``: when the fetch that returned these records began (its first page; a
     resumed fetch passes the original start). Evidence of two devices is noted with it, so the
@@ -223,9 +234,7 @@ async def _lock_rows(
             .order_by(table.google_data_point_id)
             .with_for_update()
         )
-        for google_id, raw_id, digest, deleted, quarantined in (
-            await session.execute(query)
-        ).tuples():
+        for google_id, raw_id, digest, deleted, quarantined in await session.execute(query):
             found[google_id] = (raw_id, digest)
             current[raw_id] = (digest, deleted is not None, bool(quarantined))
     if any(current.get(raw_id) != state for raw_id, state in resolution.expected.items()):
@@ -239,7 +248,7 @@ async def _lock_rows(
                 among(session, link.old_raw_id, watched[offset : offset + 5000])
             )
         )
-        for old, new in rows.tuples():
+        for old, new in rows:
             links[old].add(new)
     if any(
         links[raw_id] != set(expected) for raw_id, expected in resolution.expected_links.items()
@@ -289,12 +298,7 @@ async def _store(
         stats,
         stamp=WriteStamp(now, provenance.origin, provenance.response_id),
     )
-    # Writers outside run ownership (scripts/audit_date_gaps.py next to a sync) lock rows in
-    # key order, so two overlapping pages wait for each other instead of deadlocking.
-    for rows in rounds:
-        if rows:
-            rows.sort(key=lambda row: row["google_data_point_id"])
-            await _upsert_raw_many(session, rows)
+    await _write_raw(session, rounds, by_id, existing, now)
     await add_aliases(session, spec.name, resolution.new_aliases, raw_ids)
     # New rows of a decided device that show what a counted row of it shows: linked at once,
     # so the record is counted once (readers skip a row superseded by a link in force).
@@ -323,6 +327,45 @@ async def _store(
             kept_apart=resolution.kept_apart,
         )
     return stats
+
+
+async def _write_raw(
+    session: AsyncSession,
+    rounds: list[list[dict]],
+    by_id: dict[str, list[PageRecord]],
+    existing: dict[str, tuple],
+    now: datetime,
+) -> None:
+    """Write the page's raw rounds onto the locked rows, then sight the rows left as they were.
+
+    Each round first folds the later sightings onto the locked rows it will rewrite (the
+    version trigger keeps a replaced payload with the row's own ``last_seen_at``), chosen by
+    the same ``changed`` test as the rewrite itself, then rewrites those rows and inserts the
+    new ones. A key the page found no row for must come back inserted or rewritten: when
+    another writer created the row after ``_lock_rows`` (a record with a Google name takes no
+    data-type lock) and its payload is the same, nothing would say this page returned it, so
+    the page is resolved again and then finds the row."""
+    rewritten: set[str] = set()
+    # Writers outside run ownership (scripts/audit_date_gaps.py next to a sync) lock rows in
+    # key order, so two overlapping pages wait for each other instead of deadlocking.
+    for rows in rounds:
+        rows.sort(key=lambda row: row["google_data_point_id"])
+        known = [row for row in rows if row["google_data_point_id"] in existing]
+        changing = await _upsert_raw_many(session, known, fold=True)
+        writes = [
+            row
+            for row in rows
+            if row["google_data_point_id"] in changing
+            or row["google_data_point_id"] not in existing
+        ]
+        written = await _upsert_raw_many(session, writes)
+        if any(row["google_data_point_id"] not in written for row in writes):
+            raise _Collision
+        rewritten |= changing
+    # Every existing row returned with its payload and left as it was (a rewritten one has
+    # this time on the row, a new one was inserted with it).
+    returned = {existing[key][0] for key in by_id if key in existing and key not in rewritten}
+    await _record_seen(session, sorted(returned), now)
 
 
 def _page_sequences(
@@ -403,7 +446,7 @@ async def _record_source_activity(
         return
     # Late in the transaction: the sightings row of a source is the one row every writer
     # of the data type shares, so it is held for as short as possible.
-    seen_at = fetched_at or await source_chain_repository.database_now(session)
+    seen_at = fetched_at or await identities.database_now(session)
     fetch = fetch_started or seen_at
     await record_evidence(
         session,
@@ -432,7 +475,7 @@ async def _insert_new(session: AsyncSession, rows: list[dict]) -> dict[str, obje
         .returning(table.c.google_data_point_id, table.c.id)
     )
     result = await session.execute(statement, rows)
-    return dict(result.tuples().all())
+    return dict(result.all())
 
 
 def _raw_row(
@@ -475,9 +518,15 @@ async def _upsert_normalized_many(session: AsyncSession, model, rows: list[dict]
     await session.execute(statement, rows)
 
 
-async def _upsert_raw_many(session: AsyncSession, rows: list[dict]) -> None:
+async def _upsert_raw_many(
+    session: AsyncSession, rows: list[dict], *, fold: bool = False
+) -> set[str]:
+    """Insert new rows and rewrite the existing rows that change; their Google ids.
+
+    ``fold``: instead of rewriting, copy each changing row's later sighting onto it, so the
+    version its rewrite keeps carries the replaced payload's last sighting."""
     if not rows:
-        return
+        return set()
     table = RawHealthData.__table__
     statement = dialect_insert(session, table)
     highest = database(session).greatest
@@ -507,8 +556,41 @@ async def _upsert_raw_many(session: AsyncSession, rows: list[dict]) -> None:
         "response_id": case((unchanged, table.c.response_id), else_=statement.excluded.response_id),
         "updated_at": datetime.now(UTC),
     }
+    excluded = statement.excluded
+    # Only a row that changes is rewritten: a new payload, new source times or a cleared
+    # deletion mark. A record returned unchanged is a sighting (``_record_seen``): rewriting
+    # it moved the row to another page on every sync (no HOT update: updated_at is indexed),
+    # and fired the archive's row triggers for nothing.
+    changed = or_(
+        table.c.payload_hash != excluded.payload_hash,
+        cast(table.c.raw_json, Text) != cast(excluded.raw_json, Text),
+        table.c.source_start_time.is_distinct_from(excluded.source_start_time),
+        table.c.source_end_time.is_distinct_from(excluded.source_end_time),
+        table.c.source_timezone.is_distinct_from(excluded.source_timezone),
+        table.c.source_deleted_at.is_not(None),
+    )
     statement = statement.on_conflict_do_update(
         index_elements=["data_type", "google_data_point_id"],
-        set_=updates,
+        set_={"last_seen_at": folded_last_seen()} if fold else updates,
+        where=changed,
+    ).returning(table.c.google_data_point_id)
+    return set((await session.execute(statement, rows)).scalars().all())
+
+
+async def _record_seen(session: AsyncSession, raw_ids: list, now: datetime) -> None:
+    """Sight these locked rows at ``now`` in raw_health_data_seen (never moving one back).
+
+    Only the writer holding a raw row's lock (``_lock_rows``) writes its sighting, so a
+    sighting row is never contended and adds no lock order of its own."""
+    if not raw_ids:
+        return
+    table = RawHealthDataSeen.__table__
+    statement = dialect_insert(session, table)
+    statement = statement.on_conflict_do_update(
+        index_elements=["raw_id"],
+        set_={"last_seen_at": statement.excluded.last_seen_at},
+        where=table.c.last_seen_at < statement.excluded.last_seen_at,
     )
-    await session.execute(statement, rows)
+    await session.execute(
+        statement, [{"raw_id": raw_id, "last_seen_at": now} for raw_id in raw_ids]
+    )

@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from support import sqlite_guards
+from support.migration_chain import upgrade_through_plugin_tables
 
 from app.core.config import get_settings
 from app.models import (
@@ -20,6 +21,9 @@ from app.models import (
     garmin_tracks,
     oauth_credentials,
     plan,
+    plugin_archive,
+    plugin_metric_history,
+    plugins,
     raw_rejections,
     webhook_status,
 )
@@ -52,29 +56,30 @@ def test_upgrade_keeps_raw_archive_and_populated_diagnostics_refuse_downgrade(
             )
         with engine.connect() as connection:
             archived = connection.execute(text("SELECT * FROM webhook_events")).all()
-        command.upgrade(config, "head")
-        assert set(inspect(engine).get_table_names()) - before == {
-            "webhook_status_events",
-            "derived_days",
-            "google_heart_hours",
-            "google_heart_pending",
-            "google_heart_projection_state",
-            "derived_day_pending",
-            "display_preferences",
-            "plan_versions",
-            "plan_state",
-            *raw_rejections.TABLES,
-            *garmin.TABLES,
-            *garmin_files.TABLES,
-            *garmin_tracks.TABLES,
-            garmin.STATE,
-            garmin.NORMALIZATION_STATE,
-            *oauth_credentials.TABLES,
-            *apple.TABLES,
-            apple.IMPORTS,
-            apple.SOURCES,
-        }
-        command.check(config)
+        upgrade_through_plugin_tables(
+            config,
+            engine,
+            before,
+            {
+                "webhook_status_events",
+                "derived_days",
+                "google_heart_hours",
+                "google_heart_pending",
+                "google_heart_projection_state",
+                "derived_day_pending",
+                "display_preferences",
+                "plan_versions",
+                "plan_state",
+                "user_profile",
+                *raw_rejections.TABLES,
+                *garmin.TABLES,
+                *garmin_files.TABLES,
+                *garmin_tracks.TABLES,
+                garmin.STATE,
+                garmin.NORMALIZATION_STATE,
+                *oauth_credentials.TABLES,
+            },
+        )
         with engine.connect() as connection:
             assert connection.execute(text("SELECT * FROM webhook_events")).all() == archived
             assert connection.scalar(select(WebhookStatusEvent.id)) is None
@@ -160,6 +165,9 @@ def test_guard_upgrade_and_downgrade_preserve_populated_evidence(tmp_path, monke
                     oauth_credentials,
                     plan,
                     garmin_files,
+                    plugins,
+                    plugin_archive,
+                    plugin_metric_history,
                     apple,
                 )
                 for name, (_, sql) in sqlite_guards.definitions(module.GUARDS).items()

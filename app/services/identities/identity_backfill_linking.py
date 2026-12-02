@@ -74,7 +74,7 @@ async def _write_plan(
             .on_conflict_do_nothing(index_elements=["old_raw_id", "new_raw_id"])
             .returning(table.c.old_raw_id, table.c.new_raw_id)
         )
-        inserted.update((await session.execute(statement)).tuples().all())
+        inserted.update((await session.execute(statement)).all())
     for row, holder, reason in plan.links:
         if (row.raw_id, holder.raw_id) in inserted:
             stats.linked[reason] += 1
@@ -180,11 +180,9 @@ async def settle_starts(
     rows, mismatched = rows_of(spec, found, settlement.stats if count else None)
     rows.extend(mismatched)
     if selection.extra:
-        by_id = (
-            await session.execute(
-                select(*COLUMNS).where(among(session, RawHealthData.id, sorted(selection.extra)))
-            )
-        ).tuples()
+        by_id = await session.execute(
+            select(*COLUMNS).where(among(session, RawHealthData.id, sorted(selection.extra)))
+        )
         stale, stale_mismatched = rows_of(spec, by_id.all(), None)
         keys = {row.identity.match for row in (*stale, *stale_mismatched)}
         known = {row.raw_id for row in rows}

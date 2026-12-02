@@ -8,6 +8,13 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from support import sqlite_guards
+from support.migration_chain import (
+    APPLE_TABLES,
+    METRIC_HISTORY_TABLES,
+    PENDING_MISS_TABLES,
+    PLUGIN_TABLES,
+    RAW_SEEN_TABLES,
+)
 
 from app.core.config import get_settings
 from app.db.guards import definitions
@@ -19,6 +26,9 @@ from app.models import (
     garmin_tracks,
     oauth_credentials,
     plan,
+    plugin_archive,
+    plugin_metric_history,
+    plugins,
     raw_rejections,
 )
 
@@ -128,11 +138,16 @@ async def test_upgrade_and_downgrade_preserve_all_existing_triggers(tmp_path, mo
             )
             session.add(WebhookStatusEvent(reason="signature_valid", occurred_at=T0))
         command.downgrade(config, "20261025_0019")
-        # Tables of later migrations (0022, 0023, 0024, a001, 0026, 0027, 0037) do not exist
-        # at 0019.
+        # These later tables do not exist at 0019.
         newer = {
             "derived_day_pending",
             "display_preferences",
+            "user_profile",
+            *PLUGIN_TABLES,
+            *APPLE_TABLES,
+            *METRIC_HISTORY_TABLES,
+            *RAW_SEEN_TABLES,
+            *PENDING_MISS_TABLES,
             *plan.TABLES,
             *garmin_files.TABLES,
             *garmin_tracks.TABLES,
@@ -141,14 +156,21 @@ async def test_upgrade_and_downgrade_preserve_all_existing_triggers(tmp_path, mo
             *oauth_credentials.TABLES,
             *raw_rejections.TABLES,
             *garmin.TABLES,
-            *apple.TABLES,
-            apple.IMPORTS,
-            apple.SOURCES,
         }
         # Later tables' guards are expected at head only; verify names them missing at 0019.
         later = {
             name: (table, sql)
-            for module in (raw_rejections, garmin, oauth_credentials, plan, garmin_files, apple)
+            for module in (
+                raw_rejections,
+                garmin,
+                oauth_credentials,
+                plan,
+                garmin_files,
+                plugins,
+                plugin_archive,
+                plugin_metric_history,
+                apple,
+            )
             for name, (table, sql) in sqlite_guards.definitions(module.GUARDS).items()
         }
         at_0019 = [

@@ -205,6 +205,14 @@ class ChatSession:
         if "method" in message and "id" in message:
             if type(message["id"]) not in (int, str) or not isinstance(message["method"], str):
                 raise Refused("bozuk sunucu isteği")
+            if (
+                message["method"] == "item/tool/call"
+                and (requested := (message.get("params") or {}).get("tool")) is not None
+            ):
+                if requested not in {t["name"] for t in self.thread_params["dynamicTools"]} or (
+                    message["params"].get("threadId") != self.thread_id
+                ):
+                    raise Refused("izin verilmeyen araç")
             self.unanswered[message["id"]] = message["method"]
         elif "id" in message and message["id"] == self.thread_request and not self.thread_id:
             thread = (message.get("result") or {}).get("thread") or {}

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.fit import FIT_FILE, FIT_SOURCE, MAX_FIT_BYTES
-from app.services.archive.storage import store_records
+from app.services.archive import store_records
 
 from .fit_decode import FitError
 from .fit_records import FitImport, parse_fit

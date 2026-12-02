@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import ssl
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -12,13 +13,19 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from app.api.chat_socket import BrowserSocket
-from app.core.auth import request_authenticated, session_cookies
+from app.core.auth import (
+    SessionStore,
+    authenticated_session_digest,
+    request_authenticated,
+    session_cookies,
+)
 from app.db.contracts import SessionFactory
 from app.db.session import SessionLocal
-from app.services.umay.chat_relay import relay
+from app.services.umay.chat_relay import PluginChatThread, relay
 from app.services.umay.chat_socket import ChatDisconnected
 from app.services.umay.codex_bridge_tls import client_context, secure_bridge_url
 from app.services.umay.codex_chat import EFFORT, BridgeUnverified, CodexRPC
+from app.services.umay.plugin_tools import PluginThread
 
 router = APIRouter(prefix="/api/codex", tags=["codex"])
 logger = logging.getLogger(__name__)
@@ -70,6 +77,33 @@ START_TIMEOUT_SECONDS = 60
 def chat_sessions() -> SessionFactory:
     """Default archive factory; injectable without opening a session for the socket's life."""
     return SessionLocal
+
+
+def connection_plugins(
+    websocket: WebSocket,
+    sessions: SessionStore | None,
+    authorized: Callable[[], bool],
+    revoked: asyncio.Event,
+) -> PluginThread | None:
+    runtime = getattr(websocket.app.state, "runtime", None)
+    tools = getattr(runtime, "umay_plugins", None)
+    if runtime is None or tools is None:
+        return None
+    digest = authenticated_session_digest(websocket.headers, sessions)
+    return PluginThread(
+        tools,
+        tools.snapshot(),
+        runtime.umay_plugin_grants,
+        digest or "",
+        lambda: (
+            authorized()
+            and not revoked.is_set()
+            and (
+                digest is None
+                or authenticated_session_digest(websocket.headers, sessions) == digest
+            )
+        ),
+    )
 
 
 @router.websocket("/chat")
@@ -124,15 +158,15 @@ async def chat(
         ) as connection:
             rpc = CodexRPC(connection)
             phase = "start"
-            async with asyncio.timeout(START_TIMEOUT_SECONDS):
-                thread_id, model = await rpc.start()
+            plugins = connection_plugins(websocket, sessions, authorized, revoked)
+            thread, ready = await _open_thread(rpc, plugins)
             phase = "ready"
             _log_bridge_available()
-            await websocket.send_json({"type": "ready", "model": model, "effort": EFFORT})
+            await websocket.send_json(ready)
             await relay(
                 BrowserSocket(websocket),
                 rpc,
-                thread_id,
+                thread,
                 authorized=authorized,
                 revoked=revoked,
                 sessions=archive_sessions,
@@ -148,6 +182,22 @@ async def chat(
             stop()
         with suppress(Exception):
             await websocket.close()
+
+
+async def _open_thread(
+    rpc: CodexRPC, plugins: PluginThread | None
+) -> tuple[str | PluginChatThread, dict[str, str]]:
+    document = plugins.catalog.document() if plugins is not None else None
+    async with asyncio.timeout(START_TIMEOUT_SECONDS):
+        thread_id, model = (
+            await rpc.start(document) if document and document["owners"] else await rpc.start()
+        )
+    ready = {"type": "ready", "model": model, "effort": EFFORT}
+    if document and document["owners"]:
+        ready["plugin_transfer_disclosure"] = (
+            "Eklenti araçlarının açıklamaları ve çağrı sonuçları OpenAI’ye iletilebilir."
+        )
+    return (PluginChatThread(thread_id, plugins) if plugins is not None else thread_id), ready
 
 
 def _bridge_error_text(exc: Exception, phase: str) -> str:

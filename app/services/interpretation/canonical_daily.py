@@ -17,10 +17,14 @@ from app.models.manual import ManualMeasurement
 from app.models.state import RawHealthData
 from app.parsers.common import number, parse_date, payload_for, payload_hash
 from app.parsers.google_daily import DAILY_SPO2_FIELDS, daily_spo2
-from app.services.readers import measurement_windows
-from app.services.readers.dashboard_manual import latest_measurements
-from app.services.readers.measurement_windows import sleep_window, step_window
-from app.services.shared.finite_math import finite_number, finite_scale, finite_sum
+from app.services.readers import (
+    interval_window,
+    latest_measurements,
+    raw_interval_window,
+    sleep_window,
+    step_window,
+)
+from app.services.shared import finite_number, finite_scale, finite_sum
 
 from .canonical_sleep import SleepEvidenceAccumulator
 from .canonical_types import CanonicalDay
@@ -58,7 +62,7 @@ DAILY_FIELDS = {
 }
 
 
-def _base(raw: Row[Any], metric: str, unit: str, definition: str, basis: str) -> Group:
+def _base(raw: Row[*tuple[Any, ...]], metric: str, unit: str, definition: str, basis: str) -> Group:
     source = raw.raw_json.get("dataSource")
     known = isinstance(source, dict) and bool(source)
     # An absent source is not evidence that unrelated records share a stream.
@@ -79,7 +83,7 @@ def _base(raw: Row[Any], metric: str, unit: str, definition: str, basis: str) ->
     }
 
 
-def _observation(raw: Row[Any], value: float | None, **extra: Any) -> dict[str, Any]:
+def _observation(raw: Row[*tuple[Any, ...]], value: float | None, **extra: Any) -> dict[str, Any]:
     return {
         "record": raw.google_data_point_id,
         "value": value,
@@ -190,7 +194,7 @@ async def _interval_records(
     raw = aliased(RawHealthData)
     source_candidates = select(RawHealthData.google_data_point_id).where(
         RawHealthData.data_type == kind,
-        *measurement_windows.raw_interval_window(kind, RawHealthData, first, stop),
+        *raw_interval_window(kind, RawHealthData, first, stop),
     )
     # Sleep belongs only to its current wake day, including raw-only arrivals.
     # Preserve the step candidate union; bound both sides before joining.
@@ -198,11 +202,7 @@ async def _interval_records(
         source_candidates
         if kind == "sleep"
         else select(model.google_data_point_id)
-        .where(
-            *measurement_windows.interval_window(
-                kind, model.start_time, model.end_time, first, stop
-            )
-        )
+        .where(*interval_window(kind, model.start_time, model.end_time, first, stop))
         .union(source_candidates)
     ).subquery()
     return await session.stream(
@@ -226,7 +226,7 @@ async def _interval_records(
 
 
 def _step_observation(
-    record: Row[Any],
+    record: Row[*tuple[Any, ...]],
     first: datetime,
     stop: datetime,
     groups: Groups,
@@ -269,7 +269,7 @@ def _step_observation(
 
 
 def _sleep_observation(
-    record: Row[Any],
+    record: Row[*tuple[Any, ...]],
     first: datetime,
     stop: datetime,
     groups: Groups,

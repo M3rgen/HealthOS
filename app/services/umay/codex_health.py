@@ -13,14 +13,18 @@ from app.db.dialect import database
 from app.models.eligibility import raw_counted
 from app.models.identity_queries import plan_each_query
 from app.models.state import RawHealthData
-from app.services.dashboard_views.dashboard import dashboard_data
-from app.services.dashboard_views.devices import device_report
-from app.services.interpretation.archive_query import ArchiveQuery as ArchiveQuery
-from app.services.interpretation.derived import build_range, derived_range
-from app.services.interpretation.health_interpretation import derived_window, interpret, refusal
-from app.services.interpretation.interpretation_types import ACTIONS
+from app.services.dashboard_views import dashboard_data, device_report, read_scope
+from app.services.interpretation import (
+    ACTIONS,
+    build_range,
+    derived_range,
+    derived_window,
+    interpret,
+    refusal,
+)
+from app.services.interpretation import ArchiveQuery as ArchiveQuery
 from app.services.readers import DashboardQuery
-from app.services.synchronization.coverage import coverage_response
+from app.services.synchronization import coverage_response
 
 from .codex_chat_thread import HEALTH_TOOL as HEALTH_TOOL
 
@@ -108,6 +112,11 @@ def bounded_derived(card: dict) -> dict:
 
 
 async def read_health(sessions: SessionFactory | None, arguments: dict) -> dict:
+    with read_scope():
+        return await _read_health(sessions, arguments)
+
+
+async def _read_health(sessions: SessionFactory | None, arguments: dict) -> dict:
     try:
         query = ArchiveQuery.model_validate(arguments)
     except (ValueError, KeyError):
@@ -135,7 +144,11 @@ async def read_health(sessions: SessionFactory | None, arguments: dict) -> dict:
             )
         await plan_each_query(session)
         if query.action == "devices":
-            return dict(await device_report(session))
+            # The cards are an interface view of the same rows: Umay's answer (and what it
+            # sends on) stays the row list it was (tests/test_architecture_characterization.py).
+            report = dict(await device_report(session))
+            report.pop("groups")
+            return report
         if query.action == "inventory":
             return await _inventory(session, query)
         start_date, end_date = query.date_range()

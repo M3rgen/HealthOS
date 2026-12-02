@@ -1,13 +1,15 @@
 """The shared UPSERT helper retains both dialects and caller-owned transactions."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import event, text
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.db.dialect import dialect_insert
+from app.db.dialect import database, dialect_insert
 from app.models.state import FetchRound, fetch_round_start
 
 
@@ -54,6 +56,40 @@ async def test_fetch_round_resume_restart_and_rollback(sessions):
         assert await session.get(FetchRound, ("sync", "heart_rate")) is None
 
 
+async def test_cancelled_sqlite_readonly_query_preserves_the_in_memory_database():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    statement = "SELECT value FROM fixture_data"
+
+    def cancel_query(conn, cursor, sql, params, ctx, many):
+        if sql == statement:
+            assert (task := asyncio.current_task()) is not None
+            task.cancel("fixture deadline")
+
+    async def read():
+        async with (
+            AsyncSession(engine) as session,
+            database(session).readonly(session, repeatable=True),
+        ):
+            await session.execute(text(statement))
+
+    try:
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql("CREATE TABLE fixture_data (value INTEGER)")
+            await connection.exec_driver_sql("INSERT INTO fixture_data VALUES (17)")
+        event.listen(engine.sync_engine, "before_cursor_execute", cancel_query)
+        try:
+            with pytest.raises(asyncio.CancelledError, match="^fixture deadline$"):
+                await asyncio.create_task(read())
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", cancel_query)
+        async with engine.begin() as connection:
+            assert (await connection.exec_driver_sql(statement)).scalar_one() == 17
+            assert (await connection.exec_driver_sql("PRAGMA query_only")).scalar_one() == 0
+            await connection.exec_driver_sql("INSERT INTO fixture_data VALUES (23)")
+    finally:
+        await engine.dispose()
+
+
 def test_production_imports_do_not_install_sqlite():
     import subprocess
     import sys
@@ -90,7 +126,18 @@ sys.path.insert(0, 'tests')
 from support.sqlite_database import install
 install()
 assert ddl('postgresql') == before
-assert sum(sql.startswith('CREATE TRIGGER') for sql in ddl('sqlite')) == 106  # + Apple's 4
+from app.models import apple, plugin_archive, plugin_metric_history, plugins
+from support import sqlite_guards
+triggers = {sql for sql in ddl('sqlite') if sql.startswith('CREATE TRIGGER')}
+plugin_triggers = {sql for model in (plugin_archive, plugins) for sql in sqlite_guards.ddl(model)}
+assert len(plugin_triggers) == 21 and plugin_triggers <= triggers
+apple_triggers = {sql for _, sql in sqlite_guards.definitions(apple.GUARDS).values()}
+assert len(apple_triggers) == 4 and apple_triggers <= triggers
+metric_triggers = {
+    sql for _, sql in sqlite_guards.definitions(plugin_metric_history.GUARDS).values()
+}
+assert len(metric_triggers) == 3 and metric_triggers <= triggers
+assert len(triggers - plugin_triggers - apple_triggers - metric_triggers) == 102
 """,
         ],
         capture_output=True,

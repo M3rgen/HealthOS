@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from app.core.timeutil import as_utc
 from app.google_health.data_types import REGISTRY, WAKE_DATED_TYPES, RecordKind
 from app.parsers.common import number, parse_date, parse_datetime, payload_for
-from app.services.shared.finite_math import finite_difference
+from app.services.shared import finite_difference
 
 from .archive_query import ArchiveQuery
 from .canonical_daily import bounds

@@ -34,6 +34,11 @@ def lines(name: str) -> list[str]:
     return (ROOT / name).read_text(encoding="utf-8").splitlines()
 
 
+def test_alpine_prerequisites_install_bash():
+    (alpine,) = [line for line in lines("docs/AI_INSTALL.md") if line.startswith("Alpine: ")]
+    assert "bash" in alpine.split("sudo apk add ", 1)[1].split("`", 1)[0].split()
+
+
 def test_both_installers_carry_the_same_version():
     ps1 = re.search(
         r'^\$HEALTHOS_INSTALLER_VERSION = "([^"]+)"$',
@@ -78,6 +83,39 @@ def test_documented_clones_are_pinned(name):
     for line in lines(name):
         if "git clone" in line and "github.com/M3rgen/HealthOS.git" in line:
             assert f"--branch {TAG}" in line, line
+
+
+def test_the_profile_sex_question_is_documented_with_its_flags():
+    # The installers' one question about the person: every guide names both flags, the .env key
+    # and that skip (the default) leaves it not set.
+    for name in ("docs/INSTALL.md", "docs/INSTALL.tr.md", "docs/AI_INSTALL.md"):
+        guide = (ROOT / name).read_text(encoding="utf-8")
+        assert "`--profile-sex male\\|female\\|skip`" in guide, name
+        assert "`-ProfileSex male\\|female\\|skip`" in guide, name
+    for name in ("docs/INSTALL.md", "docs/INSTALL.tr.md"):
+        assert "`HEALTHOS_PROFILE_SEX`" in (ROOT / name).read_text(encoding="utf-8"), name
+    agent = (ROOT / "docs/AI_INSTALL.md").read_text(encoding="utf-8")
+    assert "Never guess the profile sex" in agent and "--profile-sex skip" in agent
+    for script in ("install.sh", "install.ps1"):
+        assert "HEALTHOS_PROFILE_SEX" in (ROOT / script).read_text(encoding="utf-8"), script
+
+
+def test_install_guides_explain_the_live_postgresql_restore_boundary():
+    english = " ".join(" ".join(lines("docs/INSTALL.md")).split())
+    assert "Verify a backup you made" in english
+    assert "targets a scratch database and reads the live database for comparison" in english
+    assert "live PostgreSQL service as the database owner, a superuser" in english
+    assert "Do not restore archives of unknown origin" in english
+    assert "never touches the live database" not in english
+
+    turkish = " ".join(" ".join(lines("docs/INSTALL.tr.md")).split())
+    assert "Kendi aldığınız yedeği doğrulayın" in turkish
+    boundary = "geçici bir veritabanını hedefler ve karşılaştırma için canlı veritabanını okur"
+    assert boundary in turkish
+    assert "canlı PostgreSQL hizmetinde veritabanı sahibi yetkisiyle çalışır" in turkish
+    assert "HealthOS ile gelen kurulumda süper kullanıcıdır" in turkish
+    assert "Kaynağını bilmediğiniz arşivleri geri yüklemeyin" in turkish
+    assert "canlı veritabanına hiç dokunmayan" not in turkish
 
 
 def headings(name: str) -> list[int]:
@@ -128,6 +166,9 @@ def test_install_sh_clones_its_release_tag_unless_main_is_asked_for(box: Sandbox
     assert f"git -C {tmp_path / 'new'} checkout {TAG}" in pinned
     assert f"({TAG})" in pinned  # the plan names the ref
     development = dry("--ref", "main")
+    assert f"git clone --branch main https://github.com/M3rgen/HealthOS.git {tmp_path / 'new'}" in (
+        development
+    )
     assert " checkout " not in development and "(main)" in development
     other = dry("--ref", "v0.1.0")
     assert "checkout v0.1.0" in other

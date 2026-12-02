@@ -8,7 +8,7 @@ from datetime import date
 import typer
 
 from app.cli._context import context
-from app.runtime import Runtime
+from app.runtime import Runtime, configure_sync_completions
 from app.services.providers.garmin_pull import GarminPull
 
 KINDS_OPTION = typer.Option(
@@ -44,6 +44,7 @@ def garmin_pull(kind: list[str] | None = KINDS_OPTION) -> None:
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             return await _garmin(runtime).run(kind or None)
         finally:
             await runtime.shutdown()
@@ -76,6 +77,7 @@ def garmin_backfill(
 
     async def command():
         try:
+            await configure_sync_completions(runtime)
             return await _garmin(runtime).backfill(start, stop, kinds=kind or None, dry_run=dry_run)
         finally:
             await runtime.shutdown()

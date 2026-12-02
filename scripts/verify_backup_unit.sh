@@ -5,9 +5,10 @@
 #
 #   make test-backup-unit        (Linux with systemd and sudo, or macOS through Colima)
 #
-# Needs: systemd as PID 1, passwordless sudo, Docker with Compose, python3, age, age-keygen.
+# Needs: systemd as PID 1, a non-root deploy user with passwordless sudo,
+# Docker with Compose, system Python 3.11+, age, age-keygen.
 # Everything it creates is synthetic and removed afterwards: its own Compose project and
-# volumes, the transient unit and one directory under /opt.
+# volumes, the transient unit and one directory under /opt (or /srv, /var/lib; see below).
 # Exit 0: passed. Exit 1: a check failed. Exit 2: this host cannot run the test.
 set -euo pipefail
 
@@ -31,6 +32,7 @@ for tool in systemd-run systemctl sudo docker python3 age age-keygen; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 [ "$(ps -o comm= 1)" = systemd ] || die "systemd is not PID 1 on this host"
+[ "$(id -u)" -ne 0 ] || die "run as the deploy user, with passwordless sudo"
 sudo -n true 2>/dev/null || die "passwordless sudo is required"
 docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is required"
 
@@ -38,8 +40,29 @@ id="$$-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 project="healthos-unit-$id"
 unit="healthos-backup-test-$id"
 # Not under a shared folder (the checks need real Linux ownership and modes) nor under /tmp or
-# /var/tmp, which the unit's PrivateTmp hides.
-base="$(sudo mktemp -d /opt/healthos-unit.XXXXXX)"
+# /var/tmp, which the unit's PrivateTmp hides. The unit refuses a checkout below any directory
+# that is not root-owned or that group or others can write, and GitHub's Ubuntu image makes /opt
+# mode 777, so take the first candidate whose whole path the unit would trust.
+root_only() {
+  local dir="$1" owner mode
+  while :; do
+    [ ! -L "$dir" ] || return 1
+    read -r owner mode < <(stat -c '%u %a' -- "$dir") || return 1
+    [ "$owner" = 0 ] || return 1
+    case "$mode" in *[0145][0145]) ;; *) return 1 ;; esac
+    [ "$dir" != / ] || return 0
+    dir="$(dirname -- "$dir")"
+  done
+}
+parent=""
+for candidate in /opt /srv /var/lib; do
+  if [ -d "$candidate" ] && root_only "$candidate"; then
+    parent="$candidate"
+    break
+  fi
+done
+[ -n "$parent" ] || die "no root-only directory among /opt, /srv and /var/lib for the checkout"
+base="$(sudo mktemp -d "$parent/healthos-unit.XXXXXX")"
 sudo chown "$(id -u):$(id -g)" "$base"
 chmod 755 "$base"
 app="$base/healthos"
@@ -103,6 +126,13 @@ compose exec -T postgres psql -U health -d health -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)" \
   -c "INSERT INTO alembic_version VALUES ('unit-test')"
 
+note "stage: put the backup program and its ancestor directories under root ownership"
+sudo chown root:root "$base" "$app"
+sudo chmod go-w "$base" "$app"
+sudo chown root:root "$app/scripts" "$app/scripts/"{backup.sh,backup_env.sh,backup_files.py,write_backup_status.py}
+sudo chmod go-w "$app/scripts" "$app/scripts/"{backup.sh,backup_env.sh,backup_files.py,write_backup_status.py}
+[ -w "$app/app/__init__.py" ] || die "the staged application should still be writable by the deploy user"
+
 # The shipped unit, rewritten only where the paths differ. The test owns no copy of its options.
 rewrite() {
   sed -e "s#/opt/healthos#$app#g" -e "s#/etc/healthos#$etc#g" \
@@ -111,12 +141,27 @@ rewrite() {
 properties=()
 exec_start=()
 load_properties() {
-  local line property name
+  local line property name continued="" gnupg_home=""
   local kept=()
   while IFS= read -r line; do
+    if [[ "$line" = *\\ ]]; then
+      continued="$continued${line%\\} "
+      continue
+    fi
+    line="$continued$line"
+    continued=""
     case "$line" in
       '' | '#'* | '['*) continue ;;
       ExecStart=*) read -r -a exec_start <<<"${line#ExecStart=}" ;;
+      Environment=GNUPGHOME=*)
+        [[ "$line" = 'Environment=GNUPGHOME=%t/healthos-backup-gnupg' ]] \
+          || die "GNUPGHOME must use %t/healthos-backup-gnupg"
+        # The transient D-Bus Environment property takes literal values. This runs as a system unit.
+        gnupg_home="Environment=GNUPGHOME=/run/healthos-backup-gnupg"
+        properties+=(-p "$gnupg_home") ;;
+      ExecCondition=*)
+        # Transient command properties take literal argv; unit files escape percent signs.
+        properties+=(-p "${line//%%/%}") ;;
       ExecStartPre= | ReadWritePaths=)
         # systemd empty assignments reset these lists when applying a drop-in.
         name="${line%=}"
@@ -129,8 +174,9 @@ load_properties() {
       *) properties+=(-p "$line") ;;
     esac
   done
+  if [ "${1:-}" = backup ] && [ -z "$gnupg_home" ]; then die "no GNUPGHOME in $SOURCE_UNIT"; fi
 }
-load_properties < <(rewrite <"$SOURCE_UNIT")
+load_properties backup < <(rewrite <"$SOURCE_UNIT")
 [ "${#exec_start[@]}" -gt 0 ] || die "no ExecStart in $SOURCE_UNIT"
 
 run_unit() {
@@ -146,10 +192,10 @@ journal_of() { sudo journalctl -q --no-pager -o cat -u "$unit-$1.service" | tail
 check_status_published() {
   # read_backup_status is the function behind GET /health/backup.
   local report
-  if report="$(sudo python3 -I -c '
+  if report="$(python3 -I -c '
 import sys
 sys.path.insert(0, sys.argv[1])
-from app.services.operations.backup_status import read_backup_status
+from scripts.write_backup_status import read_backup_status
 from pathlib import Path
 status = read_backup_status(Path(sys.argv[2]))
 assert status["status"] == "available", status
@@ -164,6 +210,12 @@ print(status)
 }
 
 note "run 1: first scheduled run, nothing but what the documentation prepared"
+if run_unit runtime-directory /bin/sh -c '[ "$GNUPGHOME" = "$RUNTIME_DIRECTORY" ] && [ -d "$GNUPGHOME" ]'; then
+  ok "GNUPGHOME matches the runtime directory"
+else
+  bad "GNUPGHOME does not match the runtime directory"
+  journal_of runtime-directory >&2
+fi
 if run_unit first "${exec_start[@]}"; then
   ok "unit exited 0"
 else
@@ -181,6 +233,35 @@ mode="$(stat -c '%a' "$app/backup-status/status.json" 2>/dev/null || echo unread
   || bad ".env was given to root"
 [ "$(stat -c '%a' "$app/.env")" = 600 ] && ok ".env is still mode 600" || bad ".env mode changed"
 
+note "guard: root must refuse a group-writable or deploy-owned Python helper"
+helper="$app/scripts/backup_files.py"
+for problem in group-writable deploy-owned; do
+  case "$problem" in
+    group-writable)
+      sudo chown "root:$(id -g)" "$helper"
+      sudo chmod g+w "$helper" ;;
+    deploy-owned) sudo chown "$(id -u):$(id -g)" "$helper" ;;
+  esac
+  [ -w "$helper" ] || die "the deploy user should be able to write the $problem helper"
+  # With --pipe the condition's stderr reaches this script, not the journal; look in both.
+  if output="$(run_unit "$problem" "${exec_start[@]}" 2>&1)"; then
+    printf '%s\n' "$output"
+    bad "unit accepted the $problem helper"
+  # grep without -q reads to the end, so pipefail never sees an early-exit SIGPIPE.
+  elif { printf '%s\n' "$output"; journal_of "$problem"; } \
+    | grep -F "unsafe checkout path for $helper" >/dev/null; then
+    ok "unit refused the $problem helper before running the backup"
+  else
+    bad "unit failed without the ownership guard diagnostic"
+    printf '%s\n' "$output" >&2
+    journal_of "$problem" >&2
+  fi
+  sudo chown root:root "$helper"
+  sudo chmod go-w "$helper"
+done
+dumps="$(sudo find "$app/backups" -maxdepth 1 -name 'health-*.dump.age' | wc -l | tr -d ' ')"
+[ "$dumps" = 1 ] && ok "neither rejected run wrote a dump" || bad "expected one dump, found $dumps"
+
 note "the dump restores through the documented script"
 newest="$(sudo find "$app/backups" -maxdepth 1 -name 'health-*.dump.age' 2>/dev/null | sort | tail -n 1)"
 if [ -n "$newest" ] && restored="$(cd "$app" && BACKUP_AGE_IDENTITY="$base/identity.age" BACKUP_ENV_FILE="$etc/backup.env" \
@@ -194,8 +275,8 @@ fi
 
 note "run 2: earlier backup made by the deploy user with make backup, then the timer"
 sudo rm -rf "$app/backups" "$app/backup-status"
-install -d -m 700 "$app/backups"
-install -d -m 755 "$app/backup-status"
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 700 "$app/backups"
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 "$app/backup-status"
 printf 'older synthetic dump\n' >"$app/backups/health-20200101T000000Z.dump.age"
 chmod 600 "$app/backups/health-20200101T000000Z.dump.age"
 printf '{"result":"success","timestamp":"2020-01-01T00:00:00Z"}\n' >"$app/backups/last-backup-status.json"

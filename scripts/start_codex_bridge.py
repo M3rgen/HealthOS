@@ -28,6 +28,7 @@ private loopback port, so no process can stand in for it.
 
 import argparse
 import asyncio
+import io
 import ipaddress
 import json
 import os
@@ -270,14 +271,14 @@ def file_digest(path):
     return policy_modules()[1].sha256_file(Path(path))
 
 
-def policy_fingerprint():
+def policy_fingerprint(catalog=None):
     """Identifies the capability policy a running bridge was verified with."""
-    return policy_modules()[0].policy_fingerprint()
+    return policy_modules()[0].policy_fingerprint(catalog)
 
 
-def catalog_name():
+def catalog_name(catalog=None):
     """The bridge model catalog's file name carries the policy fingerprint (chat checks it)."""
-    return policy_modules()[0].catalog_file_name()
+    return policy_modules()[0].catalog_file_name(policy_fingerprint(catalog))
 
 
 def free_loopback_port():
@@ -423,34 +424,42 @@ def select_cli(bridge_home):
     )
 
 
-def verify_runtime(command, executable, bridge_home):
+def verify_runtime(command, executable, bridge_home, catalog=None):
     """Run the isolated capability probe; refuse to serve Umay on any failure."""
     _, probe = policy_modules()
     print("Umay köprüsünün çalışma zamanı güvenlik sınırları doğrulanıyor…", flush=True)
     try:
         report = probe.attest(command, executable, bridge_config, bridge_home / "probe")
+        if catalog and catalog["owners"]:
+            from app.services.umay.plugin_bridge_probe import attest_plugins
+
+            report["plugin_capabilities"] = attest_plugins(command, catalog)
+            if report["plugin_capabilities"]["cli_sha256"] != report["runtime"]["cli_sha256"]:
+                raise probe.ProbeError("plugin runtime identity changed")
     except probe.ProbeError as exc:
         details = exc.report or {}
         record = {key: value for key, value in details.items() if key != "catalog_text"}
-        record.update(passed=False, error=str(exc), policy_sha256=policy_fingerprint())
+        record.update(passed=False, error=str(exc), policy_sha256=policy_fingerprint(catalog))
         write_private(bridge_home / ATTESTATION, json.dumps(record, indent=2) + "\n")
         raise SystemExit(
             "Umay köprüsü başlatılmadı: Codex çalışma zamanı güvenlik doğrulamasını geçmedi "
             f"({exc}). Ayrıntı: {bridge_home / ATTESTATION}"
         ) from None
     record = {key: value for key, value in report.items() if key != "catalog_text"}
-    record.update(policy_sha256=policy_fingerprint(), verified_at=int(time.time()))
+    record.update(policy_sha256=policy_fingerprint(catalog), verified_at=int(time.time()))
     write_private(bridge_home / ATTESTATION, json.dumps(record, indent=2) + "\n")
     return report
 
 
-def attested(bridge_home):
+def attested(bridge_home, catalog=None):
     """A running bridge may be reused only when it was verified under the current policy."""
     try:
         record = json.loads((bridge_home / ATTESTATION).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return record.get("passed") is True and record.get("policy_sha256") == policy_fingerprint()
+    return record.get("passed") is True and record.get("policy_sha256") == policy_fingerprint(
+        catalog
+    )
 
 
 def main():
@@ -463,6 +472,11 @@ def main():
         raise SystemExit("Ön planda servis çalıştırma yalnız POSIX sistemlerde desteklenir.")
     os.umask(0o077)
     host = bind_host()
+    policy_modules()
+    from app.services.umay.plugin_capabilities import configured_catalog
+
+    definition = configured_catalog()
+    plugin_args = [definition] if definition["owners"] else []
     source_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     bridge_home = source_home / "healthos-bridge"
     bridge_home.mkdir(parents=True, exist_ok=True)
@@ -480,7 +494,7 @@ def main():
     else:
         token = secrets.token_urlsafe(48)
     if not foreground and asyncio.run(healthy(token, host)):
-        if not attested(bridge_home):
+        if not attested(bridge_home, *plugin_args):
             # Not stopped here: the operator decides about a process this launcher did not
             # verify. Until then the chat refuses it (config/read policy check).
             raise SystemExit(
@@ -505,7 +519,7 @@ def main():
         )
     # Measured before any login is copied: an unverified runtime never gets the identity.
     command, executable = select_cli(bridge_home)
-    report = verify_runtime(command, executable, bridge_home)
+    report = verify_runtime(command, executable, bridge_home, *plugin_args)
     source_auth = source_home / "auth.json"
     # Separate app-server config avoids loading the desktop's plugins and MCP servers.
     bridge_auth = bridge_home / "auth.json"
@@ -521,7 +535,7 @@ def main():
     marker = private_marker(bridge_home)
     catalog_directory = bridge_home / f"verified-{marker}"
     catalog_directory.mkdir(exist_ok=True)
-    catalog = catalog_directory / catalog_name()
+    catalog = catalog_directory / catalog_name(*plugin_args)
     write_private(catalog, report["catalog_text"])
     write_private(bridge_home / "config.toml", bridge_config(str(catalog)))
     workspace = bridge_home / "workspace"
@@ -551,6 +565,7 @@ def main():
                 "inner_port": inner_port,
                 "marker": f"verified-{marker}",
                 "command": command,
+                "plugin_capabilities": definition,
             }
         ),
     )
@@ -594,6 +609,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     raise SystemExit(main())

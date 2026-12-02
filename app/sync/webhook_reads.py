@@ -14,9 +14,9 @@ from app.models.state import WebhookBatchItem, WebhookEvent, WebhookNotification
 READ_PAGE_SIZE = 256
 
 
-async def read_pages(
-    sessions: SessionFactory, statement: Select[Any], *keys: InstrumentedAttribute[Any]
-) -> AsyncIterator[Sequence[Row[Any]]]:
+async def read_pages[*Columns](
+    sessions: SessionFactory, statement: Select[*Columns], *keys: InstrumentedAttribute[Any]
+) -> AsyncIterator[Sequence[Row[*Columns]]]:
     """Key columns must lead the projection and uniquely order rows, without changing.
 
     Each page releases its session before yielding: callbacks can commit on another

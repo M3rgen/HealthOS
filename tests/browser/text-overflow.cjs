@@ -41,7 +41,7 @@ run(async () => {
       await page.evaluate(() => document.fonts.ready);
       for (const view of ['overview', 'measurements', 'sports', 'system']) {
         await page.evaluate(id => document.querySelector(`[data-page="${id}"]`).click(), view);
-        const ready = { overview: '#history-rows tr', measurements: '#measurement-rows tr', sports: '#workout-rows .workout-day', system: '#sync-rows tr' };
+        const ready = { overview: '#history-rows tr', measurements: '#measurement-rows tr', sports: '#workout-rows .workout-day', system: '#devices-list .device-row' };
         await page.locator(ready[view]).first().waitFor({ state: 'attached' });
         // Audit every tab too: a hidden panel must not evade coverage on small viewports.
         const tabs = view === 'overview' ? '.overview-tabs .panel-tab' : view === 'system' ? '.system-tabs .panel-tab' : null;

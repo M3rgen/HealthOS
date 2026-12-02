@@ -15,7 +15,6 @@ NON_CHECKOUT_PATHS = {
     "app/static": "Vite build output, gitignored",
     "frontend/.test-output": "Browser screenshots, generated and gitignored",
     "frontend/.test-output/dist": "Browser build output, generated and gitignored",
-    "app/apple": "Release-only extension, explicitly absent in docs/reference/sources.md",
     "deploy/cloudflare/*.json": "Private tunnel credentials, explicitly excluded by .gitignore",
 }
 

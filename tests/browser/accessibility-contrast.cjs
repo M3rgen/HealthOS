@@ -74,7 +74,7 @@ run(async () => {
       await tabTo(page, '[data-page="system"]', true);
       await page.keyboard.press('Enter');
       // The panels load asynchronously and reflow the page; audit the settled layout.
-      await page.waitForFunction(() => document.querySelectorAll('#sync-rows tr').length === 80 &&
+      await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length > 0 &&
         !['coverage-summary', 'webhook-status-summary'].some(id => document.getElementById(id).textContent.includes('yükleniyor')));
       await check(page, `${name} system`);
       await activate(page, '#coverage-open');

@@ -16,11 +16,12 @@ from support.waits import until
 from sync_ownership_records import PausedClient, service, snapshot
 
 from app.core.timeutil import as_utc
+from app.db import ownership
 from app.google_health.client import InvalidPageTokenError, Page
 from app.models.state import BackfillJob, JobStatus
 from app.services.providers import ingestion
 from app.services.synchronization.retrieval import token_hash
-from app.sync import backfill, ownership
+from app.sync import backfill
 
 
 async def add_job(sessions, status=JobStatus.pending):

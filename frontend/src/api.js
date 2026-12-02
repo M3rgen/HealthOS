@@ -148,16 +148,20 @@ export async function fetchHealth() {
   throw new ApiError(t.common.api.failed, { kind: response.ok ? 'malformed' : statusKind(status), status });
 }
 
+/** How long request() waits for an answer unless its caller says otherwise. */
+export const REQUEST_TIMEOUT_MS = 20000;
+
 /**
  * The endpoint's JSON. The caller names the shape it asked for (api-types.d.ts, or a typedef beside
  * it); without one the answer is `unknown`, so an unchecked field access does not compile.
  * @template [T=unknown]
  * @param {string} url
  * @param {RequestInit} [options]
+ * @param {number} [timeout] milliseconds before the request is given up as a timeout
  * @returns {Promise<T>}
  */
-export async function request(url, options = {}) {
-  const response = await send(url, options, 20000);
+export async function request(url, options = {}, timeout = REQUEST_TIMEOUT_MS) {
+  const response = await send(url, options, timeout);
   const payload = await readJson(response);
   if (response.ok) return payload;
   throw new ApiError(refusedText(response.status, payload?.detail), { kind: statusKind(response.status), status: response.status });

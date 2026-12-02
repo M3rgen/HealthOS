@@ -1,0 +1,92 @@
+{
+  "manifest_version": 1,
+  "id": "example.hook",
+  "name": {
+    "tr": "Eklenti alıcısı örneği",
+    "en": "Plugin receiver example"
+  },
+  "description": {
+    "tr": "Yapay alıcı bildirimi.",
+    "en": "Synthetic receiver declaration."
+  },
+  "version": "0.1.0",
+  "repository": "https://github.com/example/healthos-hook",
+  "license": "MIT",
+  "authors": [
+    "Example project"
+  ],
+  "entrypoint": "example_hook:setup",
+  "compatibility": {
+    "healthos_min": "0.3.0",
+    "healthos_max_exclusive": "0.4.0",
+    "plugin_api": 1
+  },
+  "extensions": [
+    "webhooks"
+  ],
+  "permissions": {
+    "health_data": "write",
+    "secrets": true,
+    "outbound_hosts": [],
+    "purposes": {
+      "tr": "İzin verilen teslimatları arşivler.",
+      "en": "Archives admitted deliveries."
+    }
+  },
+  "requires_packages": [],
+  "secrets": [
+    {
+      "name": "receiver_token",
+      "title": {
+        "tr": "Alıcı belirteci",
+        "en": "Receiver token"
+      },
+      "min_length": 32,
+      "required_for_activation": false
+    }
+  ],
+  "public_receivers": [
+    {
+      "handler": "ingest",
+      "method": "POST",
+      "path": "/webhooks/example-hook",
+      "secret": "receiver_token",
+      "max_body_bytes": 33554432,
+      "requests_per_minute": 30
+    }
+  ],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "receiver_enabled": {
+        "type": "boolean",
+        "default": false,
+        "x-labels": {
+          "tr": "Alıcı açık",
+          "en": "Receiver enabled"
+        }
+      },
+      "receiver_max_body_bytes": {
+        "type": "integer",
+        "minimum": 1048576,
+        "maximum": 268435456,
+        "default": 33554432,
+        "x-labels": {
+          "tr": "Alıcı gövde sınırı",
+          "en": "Receiver body limit"
+        }
+      },
+      "receiver_requests_per_minute": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 30,
+        "x-labels": {
+          "tr": "Dakikalık istek sınırı",
+          "en": "Requests per minute"
+        }
+      }
+    },
+    "additionalProperties": false
+  }
+}

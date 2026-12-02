@@ -27,6 +27,12 @@ export interface StoredPreferences {
   preferences?: DisplayChoice;
 }
 
+/** GET/PUT /api/profile: `sex` is null until it is answered. */
+export interface StoredProfile {
+  sex?: 'male' | 'female' | null;
+  updated_at?: string | null;
+}
+
 export interface StoredAppearance {
   selection?: Record<string, string>;
   updated_at?: string | null;

@@ -75,9 +75,7 @@ def _session_rows(inputs: Inputs, left: datetime, stop: datetime, timezone: str)
         if start is None or end is None or end <= start or start >= stop or end <= left:
             continue
         payload = payload_for(RecordType("exercise"), raw.raw_json)
-        metrics, metric_reasons = readers.current_workouts.nonnegative_metrics(
-            payload.get("metricsSummary")
-        )
+        metrics, metric_reasons = readers.nonnegative_metrics(payload.get("metricsSummary"))
         active, active_reasons = _reported_active_duration(
             payload.get("activeDuration"), end - start
         )

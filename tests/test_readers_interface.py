@@ -1,6 +1,8 @@
-"""Reader contracts stay lazy and preserve module and symbol identities."""
+"""Reader contracts stay lazy and preserve module and symbol identities.
 
-import ast
+tests/test_service_package_contracts.py holds every interface to the names other packages use.
+"""
+
 import subprocess
 import sys
 from pathlib import Path
@@ -35,7 +37,8 @@ for name in {names!r}:
     value = getattr(interface, name)
     implementation = importlib.import_module('app.services.readers.{module}')
     assert value is getattr(implementation, name)
-    assert vars(interface)[name] is value
+    # Contract names are read from the module on every access, so a replaced attribute shows.
+    assert name not in vars(interface)
     assert getattr(interface, name) is value
 
 # A module name always gives the module, even when it also names a function.
@@ -55,19 +58,3 @@ assert not any(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stderr == ""
-
-
-def test_contract_names_are_exactly_the_names_other_packages_import_from_the_interface():
-    from app.services import readers
-
-    modules = set(readers.__all__)
-    imported = {
-        alias.name
-        for path in (ROOT / "app" / "services").rglob("*.py")
-        if path.parent.name != "readers"
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.ImportFrom) and node.module == "app.services.readers"
-        for alias in node.names
-        if alias.name not in modules
-    }
-    assert set(readers._CONTRACT) == imported

@@ -18,7 +18,8 @@ def reference_pages() -> list[Path]:
 
 def test_reference_pages_exist():
     # The split produced real topic pages; the index alone would make the check below vacuous.
-    assert {"config.md", "api.md", "cli.md"} <= {page.name for page in reference_pages()}
+    expected = {"config.md", "api.md", "cli.md", "apple.md"}
+    assert expected <= {page.name for page in reference_pages()}
 
 
 def test_reference_links_and_anchors_resolve():

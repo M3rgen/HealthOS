@@ -21,12 +21,12 @@ async def sleep_value_days(session: AsyncSession, window: Window) -> set[date]:
     """
     count = (window.end - window.first).days + 1
     rows, _ = day_rows(window.first, count, window.today)
-    await dashboard_views.dashboard_daily.read_days(
+    await dashboard_views.read_days(
         session,
         daily_window(window.end, count, window.zone),
-        identities.source_precedence.Policy.from_settings(),
+        identities.Policy.from_settings(),
         rows,
-        (providers.ingestion_readers.GOOGLE_ARCHIVE,),
+        (providers.GOOGLE_ARCHIVE,),
         calendar=CalendarRead(
             end_date=window.end,
             zone=window.zone,

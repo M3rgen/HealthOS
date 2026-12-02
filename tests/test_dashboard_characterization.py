@@ -29,23 +29,23 @@ CASES = (
     ("autumn", date(2026, 10, 25), "Europe/Paris"),
     ("fractional", date(2026, 9, 29), "Asia/Kolkata"),
 )
-# Platform candidates and selected hourly evidence intentionally change these digests.
+# Frozen response includes the HRV definition alongside each measured or empty day.
 EXPECTED = {
-    ("empty", "live"): "d8657b0b1f1f8186877cda083a6f90c44213381d8d05746197c30998a02c8819",
-    ("ordinary", "live"): "aca1c31618e8ea9a67c4708216b95967dfe4dca9701b079c2acced82d9992a65",
-    ("spring", "live"): "0643503e55754063a77a45b824c06fa41ddce66dbe596c54b4b123ae00c9d789",
-    ("autumn", "live"): "d9575d1ad92e8b0c96152c352f9c1afd5f02fbc8a67801092f15c1b96770bb61",
-    ("fractional", "live"): "073c4dd42b3e08967a88f9f489fdc2d4b17832bb32c7918bdb70bd842fdf009f",
-    ("empty", "deleted"): "d8657b0b1f1f8186877cda083a6f90c44213381d8d05746197c30998a02c8819",
-    ("ordinary", "deleted"): "c94f129cc5d695b4381a645f4e5ffc5274d797e5a049c0dfd0c37682afadf478",
-    ("spring", "deleted"): "f1ad6e5b687b2f76f98d993d9f50ccf20687129cf7806ec8b8961bd25350d512",
-    ("autumn", "deleted"): "8ef93655500570b07bca6c594ef05177e847be33f17304ba51d3d23e87941238",
-    ("fractional", "deleted"): "106fdc793953e6d527501c0245a69cb1a23bd6eb30798ea3874afb88b4502f36",
-    ("empty", "valid"): "d8657b0b1f1f8186877cda083a6f90c44213381d8d05746197c30998a02c8819",
-    ("ordinary", "valid"): "aca1c31618e8ea9a67c4708216b95967dfe4dca9701b079c2acced82d9992a65",
-    ("spring", "valid"): "0643503e55754063a77a45b824c06fa41ddce66dbe596c54b4b123ae00c9d789",
-    ("autumn", "valid"): "d9575d1ad92e8b0c96152c352f9c1afd5f02fbc8a67801092f15c1b96770bb61",
-    ("fractional", "valid"): "073c4dd42b3e08967a88f9f489fdc2d4b17832bb32c7918bdb70bd842fdf009f",
+    ("empty", "live"): "88d2ee0c274abbdb9f9cfba995a118166839052fd83e96ad13c8edb4466f53da",
+    ("ordinary", "live"): "6091bc45ea767757256635586e1e8ae8bc28863d28d9a25bf882f7f7e98a383a",
+    ("spring", "live"): "9dc7fb7694882ca99b109afd188ee7e3fe4cb48e0131641e174e6eed1abeab87",
+    ("autumn", "live"): "b8277947e1a8d473b0f929fe7fe6434cba8f4ea6fdfd9bd9fd2dda18ab9bf914",
+    ("fractional", "live"): "d954bf0aafb3cc9eab7c7bfeb6a43a25f984eecd685ef0ae09feabd94b9da581",
+    ("empty", "deleted"): "88d2ee0c274abbdb9f9cfba995a118166839052fd83e96ad13c8edb4466f53da",
+    ("ordinary", "deleted"): "615206fbbd4ddb003c74da450e5bea12659157e235b4134b905d087b2cd82d16",
+    ("spring", "deleted"): "788bb7cabd088a567249a86dca8134341a811bf76fed7cccb4951db95b997e1b",
+    ("autumn", "deleted"): "011b4870d3f38da0d6bdae76faa653807a32336667cfa61e38bc2fca031c18c6",
+    ("fractional", "deleted"): "1f2a1237011f05ddb97c1fb737b91f9233d4c63a1afd8a656e1b3430f03d8657",
+    ("empty", "valid"): "88d2ee0c274abbdb9f9cfba995a118166839052fd83e96ad13c8edb4466f53da",
+    ("ordinary", "valid"): "6091bc45ea767757256635586e1e8ae8bc28863d28d9a25bf882f7f7e98a383a",
+    ("spring", "valid"): "9dc7fb7694882ca99b109afd188ee7e3fe4cb48e0131641e174e6eed1abeab87",
+    ("autumn", "valid"): "b8277947e1a8d473b0f929fe7fe6434cba8f4ea6fdfd9bd9fd2dda18ab9bf914",
+    ("fractional", "valid"): "d954bf0aafb3cc9eab7c7bfeb6a43a25f984eecd685ef0ae09feabd94b9da581",
 }
 
 

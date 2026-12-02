@@ -1,4 +1,4 @@
-"""Raw archive of Apple Health data (migration 20261107_a001).
+"""Raw archive of Apple Health data (migration 20261125_0048_apple_core).
 
 Apple Health reaches HealthOS two ways, both the owner's own data and neither a pull from an
 external service: the Health app's export (``export.zip``/``export.xml``, uploaded from the

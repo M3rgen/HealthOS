@@ -1,0 +1,33 @@
+[Unit]
+Description=HealthOS plugin migration helper
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=healthos-migrations
+Group=healthos
+WorkingDirectory=/opt/healthos
+EnvironmentFile=-/etc/healthos/plugin-migrations.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=healthos-plugins
+RuntimeDirectoryMode=0750
+ExecStart=/opt/healthos/.venv/bin/python -m scripts.plugin_migration_worker --code-root /var/lib/healthos/plugins/code --socket /run/healthos-plugins/migrate.sock --credential-file /var/lib/healthos/plugin-helper/connection --runtime-role healthos_app --peer-uid 10001
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/healthos/plugins/code /run/healthos-plugins
+InaccessiblePaths=-/etc/healthos -/var/lib/healthos/plugins/state -/var/lib/healthos/plugins/secrets -/opt/healthos/.env -/opt/healthos/backups -/opt/healthos/backup-status -/run/docker.sock
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

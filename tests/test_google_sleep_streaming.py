@@ -281,9 +281,9 @@ async def test_corrections_and_recovery_agree_in_public_daily_outputs(
     api, sessions, monkeypatch, preferred, bad_duration
 ):
     monkeypatch.setattr(reader, "_SLEEP_BATCH", 1)
-    monkeypatch.setattr(
-        get_settings(), "source_precedence_health", f"{preferred},FITBIT,HEALTH_KIT"
-    )
+    other = "HEALTH_KIT" if preferred == "FITBIT" else "FITBIT"
+    for settings in (api._transport.app.state.settings, get_settings()):
+        monkeypatch.setattr(settings, "source_precedence_health", f"{preferred},{other}")
     await store(
         sessions,
         "sleep",

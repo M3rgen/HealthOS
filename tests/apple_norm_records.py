@@ -163,29 +163,44 @@ def hae_metric(
     point: dict[str, Any],
     *,
     aggregation: str | None = None,
-    version: str = "1",
 ) -> AppleRecord:
     """A Health Auto Export ``data.metrics[]`` point (kind ``hae-metric``)."""
     body = {"metric": name, "units": units, "aggregation": aggregation, "point": point}
     start = next(
         (
-            parse_apple_date(point[field])
+            value
             for field in ("start", "startDate", "sleepStart", "inBedStart", "date")
-            if field in point
+            if (value := parse_apple_date(point.get(field))) is not None
         ),
         None,
     )
     end = next(
         (
-            parse_apple_date(point[field])
+            value
             for field in ("end", "endDate", "sleepEnd", "inBedEnd")
-            if field in point
+            if (value := parse_apple_date(point.get(field))) is not None
         ),
         None,
     )
     source = point.get("source")
+    stage = point.get("value")
     key = identity_key(
-        name, point.get("date"), point.get("start"), point.get("value"), source, version
+        name,
+        aggregation,
+        *(
+            point.get(field)
+            for field in (
+                "date",
+                "start",
+                "end",
+                "startDate",
+                "endDate",
+                "sleepStart",
+                "inBedStart",
+                "source",
+            )
+        ),
+        stage if isinstance(stage, str) else None,
     )
     return AppleRecord(
         channel=HAE,

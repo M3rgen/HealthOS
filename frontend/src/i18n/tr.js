@@ -11,6 +11,7 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
   pages,
   // ── Dashboard: overview cards, day table, sync, measurements, system status, shared words ──
   notice: {
+    readers: names => `${names} için eklenti verileri okunamadı. Çekirdek kaynakların verileri gösterilmeye devam eder.`,
     close: 'Bildirimi kapat',
   },
   // Overview page: profile values, connection panel and the three metric cards.
@@ -28,6 +29,14 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
       addMeasurement: (label, value) => `${label}: ${value}. Elle ölçüm ekle`,
       manualOnly: 'Yalnız elle girilir',
       noMeasurement: 'Henüz ölçüm yok',
+      // The profile's sex under the body figure (profile-sex.js).
+      sex: {
+        female: 'Kadın',
+        male: 'Erkek',
+        notSet: 'Belirtilmedi',
+        trigger: value => `Cinsiyet: ${value}. Değiştir`,
+        offline: 'Sunucuya ulaşılamadı; cinsiyet bu tarayıcıda saklandı, bağlantı gelince gönderilecek.',
+      },
     },
     connection: {
       serviceHealthy: 'Servis çalışıyor',
@@ -68,6 +77,7 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     states: { empty: 'Kayıt yok', partial: 'Devam ediyor', complete: 'Kayıt var', missing: 'Eksik ölçüm' },
     last7Days: 'Son 7 gün', selected7Days: 'Seçilen 7 gün',
     otherSources: 'Diğer kaynaklar',
+    sdnn: 'Bu değer SDNN yöntemiyle hesaplandı ve RMSSD değerleriyle doğrudan karşılaştırılamaz.',
     metrics: {
       steps: 'Adım',
       sleep: 'Uyku',
@@ -102,7 +112,7 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     watchLast: (date, time) => `Saatinin son eşitlemesi: ${date ? `${date} ` : ''}${time}`,
     startFailed: message => `Eşitleme başlatılamadı: ${message}`,
   },
-  // Sistem page: service details, sync job rows and the display preference note.
+  // Sistem page: service details and the display preference note.
   systemStatus: {
     details: {
       service: 'Servis',
@@ -130,7 +140,11 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     missing: 'Eksik',
     selected: 'Seçili',
     notConnected: 'Bağlı değil',
-    notInstalled: 'Kurulu değil',
+    apple: {
+      empty: 'Henüz içe aktarma yok',
+      lastImport: moment => `son içe aktarma ${moment}`,
+      records: count => `${count} kayıt`,
+    },
     googleOff: 'Google bağlı değil.',
     googleOffArchive: 'Google bağlı değil. Arşivdeki veriler görüntülenebilir.',
     // Garmin is pulled on a timer (/health `reasons`: garmin_pull_failed|stale|uninitialized).
@@ -140,18 +154,8 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
       problem: (state, last) => `Garmin: ${state}${last ? ` (${last})` : ''}.`,
       autoPull: 'Google bağlı değil; Garmin verileri kendiliğinden çekilir.',
       syncUnavailable: 'Elle eşitleme yalnız Google içindir; Garmin verileri kendiliğinden çekilir.',
-      kindsFailed: 'Garmin çekim durumu alınamadı. Yeniden dene.',
     },
     unreachable: 'Servise ulaşılamıyor. Durumu yenilemeyi dene.',
-    syncStates: {
-      completed: 'Tamamlandı',
-      running: 'Çalışıyor',
-      pending: 'Bekliyor',
-      failed: 'Başarısız',
-      abandoned: 'Yarıda kaldı',
-    },
-    noSyncYet: 'Henüz eşitleme yapılmadı.',
-    syncStatusFailed: 'Eşitleme durumu alınamadı. Yeniden dene.',
     deviceZone: zone => `Cihaz saati (${zone})`,
     preferenceSaving: 'Tercih kaydediliyor…',
     preferenceOffline: 'Sunucuya ulaşılamadı; tercih bu tarayıcıda saklandı, bağlantı gelince gönderilecek.',
@@ -291,11 +295,11 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     },
   },
   // Narrow overview (≤900 px): one card at a time behind these tabs.
+  pluginShell: {card:'Genel bakış kartı', panel:'Sistem paneli', unavailable:'Eklenti sayfası kullanılamıyor.'},
   systemTabs: {
     label: 'Sistem bölümleri',
     status: 'Durum',
     devices: 'Cihazlar',
-    sync: 'Eşitleme',
     settings: 'Ayarlar',
   },
   overviewTabs: {
@@ -398,6 +402,11 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
       ACTIVELY_RECORDED: 'Kullanıcı başlattı',
       MANUALLY_ENTERED: 'Elle girildi',
     },
+    appleExport: 'Sağlık dışa aktarması',
+    // Keys are the API's card labels (`groups[].name_key`): a platform or an account, not a device.
+    groupNames: { apple_health: 'Apple Sağlık', google_account: 'Google Health hesabı' },
+    // Keys are the API's card connections (`groups[].connection`); an Apple import keeps its provider labels.
+    connections: { google: 'Google Health üzerinden', garmin: 'Garmin Connect' },
     // Terms of the details list (a few also label the row).
     terms: {
       status: 'Durum',
@@ -410,10 +419,16 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
       lastData: 'Son veri',
       googleLastSync: 'Google son eşitleme',
       lastPull: 'Son çekim',
+      providers: 'Sağlayıcılar',
+      appleLastImport: 'Apple Sağlık son içe aktarma',
+      appleChannels: 'Apple Sağlık kanalları',
+      appleDataTypes: 'Apple Sağlık veri türleri',
       firstSeen: 'İlk görülme',
       lastSeen: 'Son görülme',
       dataTypes: count => `Veri türleri (${count})`,
       previousNames: 'Eski adlar',
+      connection: 'Bağlantı',
+      members: count => `Kaynak kayıtları (${count})`,
       fingerprints: 'Kaynak kimlikleri',
     },
   },
@@ -496,15 +511,25 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     offlineLong: 'Umay şu an çevrimdışı. Biraz sonra yeniden bağlanmayı dene.',
     retrying: 'Bağlantı kesildi. Umay yeniden bağlanmayı deniyor…',
     socketError: 'Umay’a bağlanılamadı; yeniden denenecek.',
+    proposal: 'Eklenti işlemi için onay',
+    approve: 'İşlemi onayla',
+    arguments: 'Parametreler',
+    destination: 'Hedef',
+    confirming: 'Onay gönderiliyor…',
+    confirmationFailed: 'Onay doğrulanamadı.',
+    confirmed: 'Onay iletildi.',
+    expired: 'Bu onay isteği kapandı.',
     codeBlock: index => `Umay yanıtındaki kod bloğu ${index}`,
     table: index => `Umay yanıtındaki tablo ${index}`,
   },
   transfer: {
+    payloadBytes: size => `Yanıt boyutu · ${size} bayt`,
     states: {
       active: 'Sürüyor', completed: 'Tamamlandı', interrupted: 'Durduruldu',
       failed: 'Hata ile sonlandı', disconnected: 'Bağlantı kesildi', timed_out: 'Süre doldu',
     },
     actions: {
+      plugin_tool: 'Eklenti aracı',
       inventory: 'Arşiv envanteri', daily: 'Günlük veri', records: 'Ham kayıt sayfası',
       coverage: 'Veri kapsamı özeti', baseline: 'Kişisel taban', analyze: 'Kanıtlı yorum adayları',
       sleep: 'Uyku kanıtı', intraday: 'Gün içi dağılım', sessions: 'Antrenman oturumları',
@@ -522,6 +547,7 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     region: 'Bu yanıtın sağlık verisi aktarımı',
     fieldLegend: 'Alan adlarında [] bir listenin her öğesi, * adı gizlenmiş bir alan, ** daha alttaki alanlar demektir. Boş alanlar da listelenir.',
     title: state => `Sağlık verisi aktarımı · ${state}`,
+    pluginSent: 'Eklenti çağrısının yanıtı bu soru için Umay’a iletildi. Aracın adı, işlem sonucu ve yanıt boyutu aşağıda yer alır.',
     healthSent: 'Sayılar gönderilen gösterim adedidir; tekrarlar olabilir. Benzersiz kaynak kayıt sayısı bilinmiyor.',
     metadataOnly: 'Bu yanıt için sağlık kaydı veya ölçüm değeri gönderilmedi; yalnız açıklayıcı bilgi (veri türleri, tarihler, sayılar) gönderildi.',
     nothingSent: 'Bu yanıt için yeni sağlık verisi gönderilmedi.',
@@ -612,7 +638,7 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
       failed: 'Görsel yüklenemedi.',
     },
   },
-  // Synthetic sample data (sample-data.js, /api/demo) and the Sistem guide to the three ways to get data.
+  // Synthetic sample data (sample-data.js, /api/demo) and the Sistem source guide.
   sample: {
     name: 'Örnek veri',
     load: 'Örnek veriyle dene',
@@ -620,10 +646,11 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     loading: 'Örnek veri yükleniyor…',
     removing: 'Örnek veri kaldırılıyor…',
     banner: 'Örnek veri gösteriliyor: uydurma bir kişinin verisi, senin ölçümlerin değil.',
-    guideTitle: 'Veri almanın üç yolu:',
+    guideTitle: 'Kaynak rehberi',
     garmin: 'Garmin Connect hesabınla kişisel API anahtarı oluştur, bir dosyaya kaydet ve sunucuyu HEALTHOS_SOURCES=garmin ile başlat (kurulum belgesi, “Connect Garmin”).',
     garminLink: 'Anahtar sayfası',
     google: 'Yalnız onaylı bir Google Health API projen varsa: sunucuyu HEALTHOS_SOURCES=google ile başlat, sonra hesabını bağla. Google yeni proje kabul etmiyor.',
+    apple: 'Kurulumda HEALTHOS_SOURCES listesine apple ekle. Sağlık uygulamasından dışa aktardığın dosyayı Cihazlarım’da içe aktar.',
     sample: 'Hesap gerekmez: uydurma bir kişinin 90 günlük verisi yüklenir, tek tıkla kaldırılır.',
   },
   // Empty and error states of Genel bakış and Ölçümler (page-states.js).
@@ -641,7 +668,6 @@ export const tr = /** @satisfies {Record<string, I18nValue>} */ ({
     measurementsEmpty: 'Henüz ölçüm yok',
     addMeasurement: 'Ölçüm ekle',
   },
-  // ── Apple Health import panel (Sistem › Cihazlar; GitHub-only Apple extension) ──
 });
 
 export const trPage = {
@@ -674,6 +700,11 @@ export const trPage = {
   'overview.profile-title': 'PROFİL',
   'overview.body-model.label': 'Temsili üç boyutlu beden modeli',
   'overview.olcumEkle': 'Ölçüm ekle',
+  'overview.cinsiyet': 'Cinsiyet',
+  'overview.kadin': 'Kadın',
+  'overview.erkek': 'Erkek',
+  'overview.belirtilmedi': 'Belirtilmedi',
+  'overview.cinsiyetNotu': 'Beden modelini seçer; belirtilmediğinde erkek modeli gösterilir.',
   'overview.connection-title': 'Veri bağlantısı',
   'overview.service-status': 'Kontrol ediliyor',
   'overview.sonBasariliEsitleme': 'Son başarılı eşitleme',
@@ -725,6 +756,8 @@ export const trPage = {
   'measurements.kaynak': 'Kaynak',
   'measurements.isaret': 'İşaret',
   'system.system.label': 'Sistem',
+  'system.plugins': 'Eklentiler',
+  'system.return': 'Sisteme dön',
   'system.sistem': 'Sistem',
   'system.baglantiVeGorunumTercihleri': 'Bağlantı ve görünüm tercihleri',
   'system.durumuYenile': 'Durumu yenile',
@@ -739,11 +772,6 @@ export const trPage = {
   'system.devices-google-note': 'Google’ın eşleşmiş cihaz bilgisi şu an alınamadı; liste arşivden geliyor.',
   'system.devices-retry': 'Cihazları yeniden al',
   'system.devices-list.label': 'Cihazlar',
-  'system.apple-import-title': 'Apple Sağlık içe aktar',
-  'system.apple-import-help': 'iPhone’da Sağlık uygulamasını aç, sağ üstteki profil resmine dokun ve “Tüm sağlık verilerini dışa aktar”ı seç. Oluşan export.zip dosyasını buradan yükle; aynı dosyayı yeniden yüklemek yalnız eksik kayıtları ekler.',
-  'system.apple-import-file': 'Dışa aktarma dosyası (export.zip veya export.xml)',
-  'system.apple-import-start': 'Yükle',
-  'system.apple-import-progress.label': 'Yükleme ilerlemesi',
   'system.gorunum': 'Görünüm',
   'system.saatDilimi': 'Saat dilimi',
   'system.cihazSaati': 'Cihaz saati',
@@ -759,13 +787,6 @@ export const trPage = {
   'system.googleBaglantisiTamamlanmadiVerileri': 'Google bağlantısı tamamlanmadı. Verileri almak için hesabını bağla.',
   'system.googleHesabiniBagla': 'Google hesabını bağla',
   'system.cikisYap': 'Çıkış yap',
-  'system.veriTurleri': 'Veri türleri',
-  'system.esitlemeIslerininDurumuSaatin': 'Eşitleme işlerinin durumu; saatin o anki bağlantısını göstermez.',
-  'system.esitlemeIslerininDurumu.label': 'Eşitleme işlerinin durumu',
-  'system.veriTuru': 'Veri türü',
-  'system.sonBasariliEsitleme': 'Son başarılı eşitleme',
-  'system.durum': 'Durum',
-  'system.kayit': 'Kayıt',
   'system.about-title': 'Hakkında',
   'system.about.medicalTitle': 'Tıbbi kapsam',
   'system.about.medical': 'HealthOS tıbbi cihaz değildir; teşhis veya tedavi için kullanılmaz. HRV ve SpO₂ değerleri cihaz tahminidir, klinik ölçüm değildir; uyku evreleri ve dinlenme nabzı da cihazın tahminidir. Umay yalnız bilgilendirir; teşhis koymaz, ilaç ya da doz önermez.',
@@ -814,7 +835,7 @@ export const trPage = {
   'umay.assistant-close.label': 'Sohbeti kapat',
   'umay.assistant-close.title': 'Kapat',
   'umay.assistant-messages.label': 'Umay sohbeti',
-  'umay.assistant-data-notice': 'Sağlık verilerin yanıt için OpenAI’ye gönderilir. Her yanıtın altındaki aktarım özeti, Umay’a iletilen veriyi gösterir; OpenAI’nin aldığını doğrulamaz. Önceki sorularda iletilen veriler aynı sohbetin bağlamında kalabilir. Yeniden bağlanınca yeni bir sohbet açılır.',
+  'umay.assistant-data-notice': 'Sağlık verilerin yanıt için OpenAI’ye gönderilir. Etkin eklentilerin araç açıklamaları ve çağrı sonuçları da iletilebilir. Her yanıtın altındaki aktarım özeti, Umay’a iletilen veriyi gösterir; OpenAI’nin aldığını doğrulamaz. Önceki sorularda iletilen veriler aynı sohbetin bağlamında kalabilir. Yeniden bağlanınca yeni bir sohbet açılır.',
   'umay.merhabaBenUmay': 'Merhaba, ben Umay.',
   'umay.adimUykuVeNabiz': 'Adım, uyku ve nabız verilerin hakkında soru sorabilirsin.',
   'umay.assistant-typing.label': 'Umay yanıt hazırlıyor',

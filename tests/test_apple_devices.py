@@ -1,154 +1,208 @@
-"""Cihazlarım with Apple Health sources (app/services/devices.py).
-
-Each ``apple_sources`` row is an entry (provider ``APPLE``, source code ``HEALTH_KIT``), or
-joins the Google entry of the same Apple device (platform ``HEALTH_KIT``, matching name);
-``apple`` says whether any Apple source exists. Synthetic sources only.
-"""
-
-from __future__ import annotations
+"""Device inventory is archive-backed even with Apple and Garmin deselected."""
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
+import pytest
+from apple_norm_records import activity_summary, quantity
 from identity_records import STEPS, fitbit, steps, store
+from sqlalchemy import func, select
+from test_apple_readers import BAND, PHONE, ingest
 
-from app.core.providers import APPLE, GOOGLE
+from app import main
+from app.apple.records import EXPORT, HAE
+from app.core.config import Settings
+from app.core.providers import APPLE, GARMIN, GOOGLE, HEALTH_KIT
+from app.db.session import get_session
 from app.models.apple import AppleSource
-from app.services.dashboard_views.devices import (
-    CONNECTED,
-    DELAYED,
-    DISCONNECTED,
-    apple_device,
-    attach_apple,
-    device_report,
+from app.models.garmin import GarminRawRecord
+from app.services.providers import apple_archive
+
+NOW = datetime(2042, 11, 15, 12, tzinfo=UTC)
+TYPE = "HKQuantityTypeIdentifierStepCount"
+
+
+@pytest.fixture
+def application(sessions, monkeypatch, tmp_path):
+    def build(selection):
+        settings = Settings(
+            _env_file=None,
+            app_env="test",
+            healthos_sources=selection,
+            backup_status_file=tmp_path / "absent-backup-status",
+        )
+        monkeypatch.setattr(main, "get_settings", lambda: settings)
+        monkeypatch.setattr(main, "SessionLocal", sessions)
+        app = main.create_app()
+
+        async def session_dependency():
+            async with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = session_dependency
+        return app
+
+    return build
+
+
+@pytest.mark.parametrize("selection", ["none", "apple"])
+async def test_device_inventory_uses_apple_and_garmin_archive_even_if_deselected(
+    sessions, application, clock, time_machine, selection
+):
+    time_machine.move_to(NOW, tick=False)
+    clock.now = NOW
+    await store(sessions, STEPS, steps(107, NOW - timedelta(hours=5), source=fitbit("Fixture Air")))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(application(selection)),
+        base_url="http://localhost",
+    ) as client:
+        empty = (await client.get("/api/devices")).json()
+        assert empty["garmin"] == "off" and "apple" not in empty
+        assert [row["name"] for row in empty["devices"]] == ["Fixture Air"]
+        async with sessions.begin() as session:
+            session.add_all(
+                [
+                    AppleSource(
+                        source_name=name,
+                        device=model,
+                        first_seen_at=NOW - timedelta(days=21),
+                        last_seen_at=NOW - timedelta(minutes=17),
+                        last_data_at=NOW - offset,
+                        data_types=[TYPE],
+                        channels=channels,
+                        records=count,
+                    )
+                    for name, model, offset, channels, count in (
+                        (BAND, "Apple Watch", timedelta(hours=2), ["export"], 7),
+                        (PHONE, "iPhone", timedelta(days=3), ["export", "hae"], 11),
+                        ("Synthetic Sleep Application", None, timedelta(days=19), ["hae"], 5),
+                    )
+                ]
+            )
+            session.add(
+                GarminRawRecord(
+                    kind="steps",
+                    key="2042-11-13",
+                    body=[],
+                    body_sha256="0" * 64,
+                    first_seen_at=NOW - timedelta(hours=10),
+                )
+            )
+        response = await client.get("/api/devices")
+        assert response.status_code == 200
+        report = response.json()
+    assert report["apple"] == report["garmin"] == "ok"
+    devices = {row["name"]: row for row in report["devices"]}
+    assert devices["Garmin"]["provider"] == GARMIN
+    apple = [row for row in report["devices"] if row["provider"] == APPLE]
+    assert [row["name"] for row in apple] == [BAND, PHONE, "Synthetic Sleep Application"]
+    assert [row["status"] for row in apple] == ["bagli", "gecikmeli", "kopuk"]
+    assert [row["form_factor"] for row in apple] == ["WATCH", "PHONE", None]
+    assert [row["manufacturer"] for row in apple] == ["Apple", "Apple", None]
+    assert len({row["id"] for row in apple}) == 3
+    assert all(row["providers"] == [APPLE] and row["source_code"] == HEALTH_KIT for row in apple)
+    assert devices[PHONE]["channels"] == ["export", "hae"] and devices[PHONE]["records"] == 11
+    assert devices[BAND]["first_seen"] == (NOW - timedelta(days=21)).isoformat()
+    assert devices[BAND]["last_seen"] == (NOW - timedelta(minutes=17)).isoformat()
+    assert devices[BAND]["data_types"] == [TYPE]
+    assert devices[BAND]["precedence"] == {"activity": "secondary", "health": "secondary"}
+
+
+@pytest.mark.parametrize(
+    "source_code,match_name,merged",
+    [
+        (HEALTH_KIT, "  fixture orchard WATCH ", True),
+        (HEALTH_KIT, "Different Fixture Watch", False),
+        ("FITBIT", BAND, False),
+    ],
 )
-from app.services.identities.source_precedence import Policy
-
-NOW = datetime(2026, 11, 7, 12, 0, tzinfo=UTC)
-WATCH_SOURCE = {
-    "platform": "HEALTH_KIT",
-    "recordingMethod": "PASSIVELY_MEASURED",
-    "device": {"displayName": "Test Watch", "formFactor": "WATCH", "manufacturer": "Apple"},
-}
-
-
-def source(name: str, device: str | None, last_data: datetime | None, **extra) -> AppleSource:
-    return AppleSource(
-        source_name=name,
-        device=device,
-        first_seen_at=NOW - timedelta(days=10),
-        last_seen_at=NOW - timedelta(hours=1),
-        last_data_at=last_data,
-        data_types=extra.get("data_types", ["HKQuantityTypeIdentifierStepCount"]),
-        channels=extra.get("channels", ["export"]),
-        records=extra.get("records", 5),
-    )
-
-
-async def add(sessions, *rows: AppleSource) -> None:
-    async with sessions.begin() as session:
-        session.add_all(rows)
-
-
-async def test_no_apple_source_means_apple_off_and_nothing_else_changes(sessions, clock):
+async def test_only_matching_relayed_healthkit_names_merge(
+    sessions, application, clock, time_machine, source_code, match_name, merged
+):
+    time_machine.move_to(NOW, tick=False)
     clock.now = NOW
-    await store(sessions, STEPS, steps(10, NOW - timedelta(hours=5), source=fitbit("Fitbit Air")))
+    old = NOW - timedelta(days=4)
+    source = {"platform": source_code, "device": {"displayName": match_name}}
+    await store(sessions, STEPS, steps(211, old, source=source))
+    newest = NOW - timedelta(hours=3)
+    await ingest(sessions, quantity("StepCount", 317, "count", newest, source=BAND))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(application("none")),
+        base_url="http://localhost",
+    ) as client:
+        response = await client.get("/api/devices")
+        assert response.status_code == 200
+    rows = response.json()["devices"]
+    assert len(rows) == (1 if merged else 2)
+    relayed = next(row for row in rows if row["provider"] == GOOGLE)
+    groups = response.json()["groups"]
+    assert sorted(member for group in groups for member in group["members"]) == sorted(
+        row["id"] for row in rows
+    )
+    if merged:
+        assert relayed["providers"] == [GOOGLE, APPLE]
+        # The card is built after the merge: the merged row is one Apple import card.
+        assert [(g["members"], g["connection"]) for g in groups] == [
+            ([relayed["id"]], "apple_import")
+        ]
+        assert relayed["last_data"] == newest.isoformat() and relayed["status"] == "bagli"
+        assert relayed["data_types"] == ["steps"]
+        original = relayed["reports"][1]
+        assert original["provider"] == APPLE and original["data_types"] == [TYPE]
+        assert original["last_seen"] == NOW.isoformat() and original["channels"] == ["export"]
+    else:
+        assert "providers" not in relayed
     async with sessions() as session:
-        report = await device_report(session, now=NOW)
-    assert report["apple"] == "off"
-    (device,) = report["devices"]
-    assert device["provider"] == GOOGLE and "providers" not in device
-    assert "apple_last_import" not in device
+        assert await session.scalar(select(func.count()).select_from(AppleSource)) == 1
 
 
-async def test_each_apple_source_is_an_entry_of_its_own(sessions):
-    await add(
+@pytest.mark.parametrize("selection", ["none", "apple"])
+async def test_connection_and_dashboard_wire_contract(
+    sessions, application, clock, time_machine, selection
+):
+    time_machine.move_to(NOW, tick=False)
+    clock.now = NOW
+    measured = NOW - timedelta(hours=4)
+    await ingest(
         sessions,
-        source("Test Watch", "Apple Watch", NOW - timedelta(hours=3)),
-        source("Test iPhone", "iPhone", NOW - timedelta(days=3), channels=["export", "hae"]),
-        source("Sleep App", None, NOW - timedelta(days=30)),
+        quantity("StepCount", 367, "count", measured, source=BAND),
+        activity_summary("2042-11-15", activeEnergyBurned="21", activeEnergyBurnedUnit="kcal"),
     )
-    async with sessions() as session:
-        report = await device_report(session, now=NOW)
-    assert report["apple"] == "ok"
-    by_name = {device["name"]: device for device in report["devices"]}
-    watch, iphone, app = by_name["Test Watch"], by_name["Test iPhone"], by_name["Sleep App"]
-    assert watch["id"].startswith("apple-") and len(watch["id"]) == len("apple-") + 10
-    assert watch["id"] != iphone["id"]
-    assert (watch["provider"], watch["source_code"], watch["platform"]) == (
-        APPLE,
-        "HEALTH_KIT",
-        "HEALTH_KIT",
-    )
-    assert watch["providers"] == [APPLE]
-    assert (watch["manufacturer"], watch["form_factor"]) == ("Apple", "WATCH")
-    assert (iphone["manufacturer"], iphone["form_factor"]) == ("Apple", "PHONE")
-    assert (app["manufacturer"], app["form_factor"]) == (None, None)
-    assert (watch["status"], iphone["status"], app["status"]) == (
-        CONNECTED,
-        DELAYED,
-        DISCONNECTED,
-    )
-    assert watch["data_types"] == ["HKQuantityTypeIdentifierStepCount"]
-    assert watch["first_seen"] == (NOW - timedelta(days=10)).isoformat()
-    assert (
-        watch["apple_last_import"] == watch["last_seen"] == (NOW - timedelta(hours=1)).isoformat()
-    )
-    assert iphone["apple_channels"] == ["export", "hae"]
-    assert watch["precedence"] == {"activity": "secondary", "health": "secondary"}
-    # Sorted like every entry: connected first, then by the newest record.
-    assert [device["name"] for device in report["devices"]] == [
-        "Test Watch",
-        "Test iPhone",
-        "Sleep App",
-    ]
-
-
-async def test_an_apple_source_joins_the_google_health_kit_entry_of_the_same_name(sessions, clock):
-    clock.now = NOW
-    google_data = NOW - timedelta(days=4)
-    await store(sessions, STEPS, steps(10, google_data, source=WATCH_SOURCE))
-    await add(sessions, source("Test Watch", "Apple Watch", NOW - timedelta(hours=2)))
-    async with sessions() as session:
-        report = await device_report(session, now=NOW)
-    (device,) = report["devices"]
-    assert device["provider"] == GOOGLE and device["providers"] == [GOOGLE, APPLE]
-    assert device["last_data"] == (NOW - timedelta(hours=2)).isoformat()  # the newer one
-    assert device["status"] == CONNECTED
-    assert device["apple_last_import"] == (NOW - timedelta(hours=1)).isoformat()
-    assert device["apple_data_types"] == ["HKQuantityTypeIdentifierStepCount"]
-    assert device["data_types"] == ["steps"]  # Google's own list stays as it was
-
-
-async def test_different_names_stay_apart(sessions, clock):
-    clock.now = NOW
-    await store(sessions, STEPS, steps(10, NOW - timedelta(hours=5), source=WATCH_SOURCE))
-    await add(sessions, source("Test iPhone", "iPhone", NOW - timedelta(hours=2)))
-    async with sessions() as session:
-        report = await device_report(session, now=NOW)
-    by_name = {device["name"]: device for device in report["devices"]}
-    assert set(by_name) == {"Test Watch", "Test iPhone"}
-    assert "providers" not in by_name["Test Watch"]
-    assert by_name["Test iPhone"]["provider"] == APPLE
-
-
-def test_an_apple_source_never_joins_a_fitbit_entry_of_the_same_name():
-    google = {
-        "name": "Test Watch",
-        "previous_names": [],
-        "provider": GOOGLE,
-        "source_code": "FITBIT",
-        "last_data": None,
-    }
-    devices = [google]
-    entry = {
-        "source_name": "Test Watch",
-        "device": "Apple Watch",
-        "first_seen_at": NOW,
-        "last_seen_at": NOW,
-        "last_data_at": NOW,
-        "data_types": [],
-        "channels": ["hae"],
-    }
-    attach_apple(devices, [entry], now=NOW, policy=Policy())
-    assert len(devices) == 2 and "providers" not in google
-    assert devices[1] == apple_device(entry, now=NOW, policy=Policy())
+    success = NOW - timedelta(hours=2)
+    async with sessions.begin() as session:
+        for channel, origin, end, error in (
+            (EXPORT, "cli", success, None),
+            (EXPORT, "upload", NOW - timedelta(hours=1), "interrupted"),
+            (HAE, "receiver", NOW, None),
+        ):
+            key = await apple_archive.start_import(
+                session,
+                channel=channel,
+                origin=origin,
+                now=end - timedelta(minutes=7),
+            )
+            await apple_archive.finish_import(session, key, now=end, error=error)
+    app = application(selection)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app),
+            base_url="http://localhost",
+        ) as client:
+            for path in ("/health", "/api/status"):
+                response = await client.get(path)
+                assert response.status_code == 200
+                body = response.json()
+                assert ("apple" in body["active_sources"]) == (selection == "apple")
+                if selection == "apple":
+                    assert body["apple"] == {
+                        "enabled": True,
+                        "last_import_at": success.isoformat(),
+                        "raw_records": 2,
+                    }
+                else:
+                    assert "apple" not in body
+            board = await client.get(
+                "/api/dashboard", params={"days": 1, "end_date": str(NOW.date())}
+            )
+            assert board.status_code == 200
+            assert board.json()["days"][0]["steps"] == (367 if selection == "apple" else None)

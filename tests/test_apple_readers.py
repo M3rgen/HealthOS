@@ -1,248 +1,350 @@
-"""The Apple readers (app/services/apple_readers.py): no double counting.
-
-Synthetic records normalized through app/services/apple_normalize.py, then read back: a
-Watch and an iPhone counting the same steps, both channels carrying the same day, In Bed
-overlapping the asleep stages, the wake-up day across a DST change, daily means, heart-rate
-samples, workouts both channels carry, and the sources list.
-"""
-
-from __future__ import annotations
+"""Apple step, sleep, sample and workout readers with synthetic records."""
 
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from apple_norm_records import PHONE, PLUS_ONE, WATCH, hae_metric, quantity, sleep, stamp, workout
-from apple_norm_records import hae_workout as hae_workout_record
+import pytest
+from apple_norm_records import hae_metric, hae_workout, quantity, sleep, stamp, workout
+from derived_records import sleep as google_sleep
+from derived_records import store as store_google
+from sqlalchemy import func, select
 
-from app.models.apple import AppleSource
-from app.services.providers import apple_readers
+from app.core.providers import APPLE, GARMIN, GOOGLE, garmin_record_key
+from app.models.apple import AppleRawRecord
+from app.models.health import SleepSession, Steps
+from app.models.state import RawHealthData
+from app.services.interpretation.google_daily_readers import read_sleep
+from app.services.providers import apple_archive, apple_readers, apple_sleep, apple_workouts
 from app.services.providers.apple_normalize import normalize_records
+from app.services.providers.garmin_sleep_values import sleep_days as garmin_sleep_days
+from app.services.readers import DashboardSources, daily_window
 
-DAY = date(2026, 11, 6)
+DAY = date(2042, 11, 13)
+DST_DAY = date(2042, 10, 26)
 ZONE = ZoneInfo("Europe/Brussels")
+BAND, PHONE = "Fixture Orchard Watch", "Fixture Orchard iPhone"
 
 
-def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
-    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=PLUS_ONE)
+def at(hour, minute=0, *, day=DAY, zone=ZONE):
+    return datetime.combine(day, datetime.min.time(), zone).replace(hour=hour, minute=minute)
 
 
-async def normalize(sessions, *records):
+async def ingest(sessions, *records):
     async with sessions.begin() as session:
-        await normalize_records(session, list(records))
+        new = await apple_archive.write_records(session, records)
+        await normalize_records(session, new)
 
 
-async def daily(sessions, first=DAY, last=DAY, zone=ZONE):
+@pytest.mark.parametrize(
+    "quantities, with_stages, expected",
+    [
+        ({}, False, {}),
+        ({"awake": 9}, False, {}),
+        ({"totalSleep": 6.5, "awake": 2}, False, {DAY: 23400}),
+        ({"totalSleep": 0, "awake": 9}, False, {DAY: 0}),
+        ({"awake": 9}, True, {DAY: 10800}),
+    ],
+    ids=["in-bed", "awake", "asleep", "explicit-zero", "alongside-stages"],
+)
+async def test_bed_bounds_do_not_supply_a_missing_asleep_quantity(
+    sessions, quantities, with_stages, expected
+):
+    await ingest(
+        sessions,
+        hae_metric(
+            "sleep_analysis",
+            "hr",
+            {
+                "inBedStart": stamp(at(0)),
+                "inBedEnd": stamp(at(9)),
+                "inBed": 9,
+                "source": BAND,
+                **quantities,
+            },
+        ),
+    )
+    if with_stages:
+        await ingest(sessions, sleep("AsleepCore", at(1), at(4), source=BAND))
+    window = daily_window(DAY, 1, ZONE)
     async with sessions() as session:
-        return await apple_readers.daily_values(session, first, last, zone)
-
-
-async def test_watch_and_iphone_steps_are_not_added(sessions):
-    await normalize(
-        sessions,
-        # 07:00-08:00: both count the same walk; the Watch counted more.
-        quantity("StepCount", 1000, "count", at(7), at(8)),
-        quantity("StepCount", 800, "count", at(7), at(8), source=PHONE),
-        # 12:00-13:00: only the iPhone (the Watch was off).
-        quantity("StepCount", 300, "count", at(12), at(12, 30), source=PHONE),
-        # 23:30-00:30: half of it belongs to the next day.
-        quantity("StepCount", 200, "count", at(23, 30), at(23, 30) + timedelta(hours=1)),
-    )
-    days = await daily(sessions, DAY, DAY + timedelta(days=1))
-    assert days[DAY]["steps"] == 1400
-    assert days[DAY + timedelta(days=1)]["steps"] == 100
-
-
-async def test_both_channels_of_one_health_store_are_not_added(sessions):
-    await normalize(
-        sessions,
-        quantity("StepCount", 1000, "count", at(7), at(8)),
-        quantity("StepCount", 400, "count", at(9), at(10)),
-        # The same day from Health Auto Export, summarized by day (HealthKit deduplicated it).
-        hae_metric(
-            "step_count",
-            "count",
-            {"date": stamp(at(0)), "qty": 1450, "source": f"{WATCH}|{PHONE}"},
-            aggregation="days",
-        ),
-    )
-    days = await daily(sessions)
-    assert days[DAY]["steps"] == 1450  # the larger channel, not 2850
-
-
-async def test_sleep_takes_the_asleep_union_of_the_best_source_never_in_bed(sessions):
-    night = at(23, day=DAY - timedelta(days=1))
-    await normalize(
-        sessions,
-        sleep("InBed", night - timedelta(minutes=30), night + timedelta(hours=8)),
-        sleep("AsleepCore", night, night + timedelta(hours=3)),
-        sleep("AsleepDeep", night + timedelta(hours=3), night + timedelta(hours=4)),
-        sleep("Awake", night + timedelta(hours=4), night + timedelta(hours=4, minutes=20)),
-        sleep("AsleepREM", night + timedelta(hours=4, minutes=20), night + timedelta(hours=6)),
-        # A duplicate Core segment (overlapping the first): counted once.
-        sleep("AsleepCore", night + timedelta(hours=1), night + timedelta(hours=2)),
-        # A phone app saw less of the same night: never added to the Watch's.
-        sleep("AsleepUnspecified", night, night + timedelta(hours=5), source=PHONE),
-        sleep("InBed", night, night + timedelta(hours=9), source=PHONE),
-    )
-    days = await daily(sessions)
-    assert days[DAY]["sleep_seconds"] == (6 * 60 - 20) * 60
-    assert DAY - timedelta(days=1) not in days
-
-
-async def test_hae_summarized_and_export_nights_are_not_added(sessions):
-    night = at(23, day=DAY - timedelta(days=1))
-    await normalize(
-        sessions,
-        sleep("AsleepCore", night, night + timedelta(hours=7)),
-        hae_metric(
-            "sleep_analysis",
-            "hr",
-            {
-                "date": stamp(at(0)),
-                "totalSleep": 7.5,
-                "sleepStart": stamp(night),
-                "sleepEnd": stamp(night + timedelta(hours=8)),
-                "source": WATCH,
-            },
-        ),
-        # The same night unsummarized too (the setting was changed): not added to the summary.
-        hae_metric(
-            "sleep_analysis",
-            "hr",
-            {
-                "start": stamp(night),
-                "end": stamp(night + timedelta(hours=7)),
-                "qty": 7,
-                "value": "Asleep",
-                "source": WATCH,
-            },
-        ),
-    )
-    assert (await daily(sessions))[DAY]["sleep_seconds"] == 7.5 * 3600
-
-
-async def test_wake_day_across_the_dst_change(sessions):
-    """Brussels leaves summer time on 25 October 2026 at 03:00 (+02:00 -> +01:00): a night
-    from 23:00 on the 24th to 07:00 on the 25th is nine hours and belongs to the 25th, the
-    part before midnight included; the 25th has 25 local hours of steps."""
-    change = date(2026, 10, 25)
-    before = datetime(2026, 10, 24, 21, 0, tzinfo=UTC)  # 23:00 +02:00
-    await normalize(
-        sessions,
-        sleep("AsleepCore", before, before + timedelta(hours=1, minutes=30)),  # ends 00:30
-        sleep("AsleepDeep", before + timedelta(hours=1, minutes=30), before + timedelta(hours=3)),
-        sleep("AsleepREM", before + timedelta(hours=3), before + timedelta(hours=9)),  # 07:00
-        # One step sample per UTC hour of the local 25th: 25 of them.
-        *(
-            quantity(
-                "StepCount",
-                10,
-                "count",
-                datetime(2026, 10, 24, 22, 0, tzinfo=UTC) + timedelta(hours=index),
-                datetime(2026, 10, 24, 22, 0, tzinfo=UTC) + timedelta(hours=index + 1),
+        raw_count = await session.scalar(select(func.count()).select_from(AppleRawRecord))
+        assert raw_count == 1 + with_stages
+        duration, awake = (
+            await session.execute(
+                select(SleepSession.duration_seconds, SleepSession.awake_seconds).where(
+                    SleepSession.start_time == at(0).astimezone(UTC)
+                )
             )
-            for index in range(25)
+        ).one()
+        total = quantities.get("totalSleep")
+        assert duration == (total * 3600 if total is not None else None)
+        assert awake == (quantities["awake"] * 3600 if "awake" in quantities else None)
+        assert await apple_sleep.sleep_days(session, window.start, window.stop, ZONE) == expected
+
+
+@pytest.mark.parametrize(
+    ("day", "pieces", "stays"),
+    [
+        (DAY, ((-1, 22, 0, 0, 6, 0),), ((0, 1, 480),)),
+        (DAY, ((0, 8, 0, 0, 15, 0),), ((0, 1, 420),)),
+        (DAY, ((0, 7, 30, 0, 12, 0), (0, 18, 0, 0, 19, 30)), ((0, 1, 270), (1, 2, 90))),
+        (DAY, ((0, 2, 0, 0, 4, 0), (0, 6, 0, 0, 7, 30)), ((0, 1, 120), (1, 2, 90))),
+        (DST_DAY, ((-1, 23, 0, 0, 7, 0),), ((0, 1, 540),)),
+        (DAY, ((-1, 21, 30, -1, 23, 30), (0, 0, 0, 0, 5, 30)), ((0, 2, 450),)),
+        (DAY, ((0, 0, 0, 0, 1, 0), (0, 2, 0, 0, 3, 0)), ((0, 1, 60), (1, 2, 60))),
+        (DAY, ((-1, 21, 0, -1, 23, 0), (0, 1, 0, 0, 3, 0)), ((0, 1, 120), (1, 2, 120))),
+    ],
+    ids=[
+        "overnight",
+        "daytime",
+        "same-day-two",
+        "two-hour-gap",
+        "dst",
+        "stages",
+        "exact-one-hour",
+        "two-hour-gap-across-midnight",
+    ],
+)
+async def test_apple_wake_days_match_actual_garmin_and_fitbit_readers(sessions, day, pieces, stays):
+    intervals = [
+        (at(h1, m1, day=day + timedelta(days=d1)), at(h2, m2, day=day + timedelta(days=d2)))
+        for d1, h1, m1, d2, h2, m2 in pieces
+    ]
+    await ingest(
+        sessions,
+        *(
+            sleep(("AsleepCore", "AsleepREM")[i % 2], a, b, source=BAND)
+            for i, (a, b) in enumerate(intervals)
         ),
     )
-    days = await daily(sessions, change - timedelta(days=1), change)
-    assert days[change]["sleep_seconds"] == 9 * 3600
-    assert "sleep_seconds" not in days.get(change - timedelta(days=1), {})
-    assert days[change]["steps"] == 250
-
-
-async def test_resting_hrv_and_spo2_daily_values(sessions):
-    await normalize(
+    spans = [
+        (intervals[left][0].astimezone(UTC), intervals[right - 1][1].astimezone(UTC), minutes)
+        for left, right, minutes in stays
+    ]
+    async with sessions.begin() as session:
+        session.add_all(
+            [
+                SleepSession(
+                    provider=GARMIN,
+                    google_data_point_id=garmin_record_key("sleep", f"fixture-{i}"),
+                    source_record_id=f"sleep:fixture-{i}",
+                    start_time=start,
+                    end_time=end,
+                    duration_seconds=minutes * 60,
+                    awake_seconds=0,
+                )
+                for i, (start, end, minutes) in enumerate(spans)
+            ]
+        )
+    await store_google(
         sessions,
-        quantity("RestingHeartRate", 55, "count/min", at(6)),
-        quantity("RestingHeartRate", 53, "count/min", at(20)),
-        quantity("HeartRateVariabilitySDNN", 40, "ms", at(2)),
-        quantity("HeartRateVariabilitySDNN", 50, "ms", at(4)),
-        # The 02:00 sample again through Health Auto Export: one sample per timestamp.
-        hae_metric(
-            "heart_rate_variability", "ms", {"date": stamp(at(2)), "qty": 40, "source": WATCH}
+        "sleep",
+        *(
+            google_sleep(f"fabricated-sleep-{i}", a, b, summary={"minutesAsleep": minutes})
+            for i, (a, b, minutes) in enumerate(spans)
         ),
-        quantity("OxygenSaturation", "0.95", "%", at(3)),
-        quantity("OxygenSaturation", "0.97", "%", at(5)),
     )
-    values = (await daily(sessions))[DAY]
-    assert values["resting_bpm"] == 53  # the newest of the day
-    assert values["hrv_ms"] == 45
-    assert values["spo2"] == 96
+    window = daily_window(day, 2, ZONE)
+    async with sessions() as session:
+        groups = [item async for item in apple_sleep.sleep_sessions(session, window.stop)]
+        assert [(item.start, item.end, item.seconds) for item in groups] == [
+            (a, b, minutes * 60) for a, b, minutes in spans
+        ]
+        expected: dict[date, int] = {}
+        for _, end, minutes in spans:
+            wake_day = end.astimezone(ZONE).date()
+            expected[wake_day] = expected.get(wake_day, 0) + minutes * 60
+        assert await apple_sleep.sleep_days(session, window.start, window.stop, ZONE) == expected
+        assert await garmin_sleep_days(session, window.start, window.stop, ZONE) == expected
+        reads = {}
+        await read_sleep(session, window, ZONE, DashboardSources(), reads)
+        assert {
+            key: item["sleep_seconds"].value for key, item in reads["FITBIT"].days.items()
+        } == expected
+        assert await session.scalar(
+            select(func.count()).select_from(SleepSession).where(SleepSession.provider == GARMIN)
+        ) == len(stays)
+        assert await session.scalar(
+            select(func.count())
+            .select_from(RawHealthData)
+            .where(RawHealthData.data_type == "sleep")
+        ) == len(stays)
+        bounds = await apple_readers.archive_bounds(session, "sleep", day, ZONE)
+        assert (bounds.earliest, bounds.latest) == (min(expected), max(expected))
 
 
-async def test_heart_rate_samples_one_per_timestamp(sessions):
-    await normalize(
+@pytest.mark.parametrize(
+    ("first_end_minute", "gap", "previous_seconds", "ending_seconds"),
+    [
+        (0, timedelta(hours=2), 7200, 12600),
+        (30, timedelta(minutes=59, seconds=59), 0, 19800),
+        (30, timedelta(hours=1), 7200, 12600),
+    ],
+    ids=["two-hours", "one-second-below", "exactly-one-hour"],
+)
+async def test_sleep_gap_controls_wake_day_at_page_boundary(
+    sessions, first_end_minute, gap, previous_seconds, ending_seconds
+):
+    previous = DAY - timedelta(days=1)
+    first_end = at(23, first_end_minute, day=previous)
+    next_start = first_end + gap
+    await ingest(
         sessions,
-        quantity("HeartRate", 60, "count/min", at(8)),
-        quantity("HeartRate", 62, "count/min", at(8, 1)),
-        hae_metric("heart_rate", "count/min", {"date": stamp(at(8)), "Avg": 60, "source": WATCH}),
+        sleep("AsleepDeep", first_end - timedelta(hours=2), first_end, source=BAND),
+        sleep("AsleepREM", next_start, next_start + timedelta(hours=3, minutes=30), source=BAND),
     )
     async with sessions() as session:
-        samples = await apple_readers.heart_rate_samples(session, at(0), at(23))
-    assert samples == [
-        (datetime(2026, 11, 6, 7, 0, tzinfo=UTC), 60.0),
-        (datetime(2026, 11, 6, 7, 1, tzinfo=UTC), 62.0),
-    ]
+        before = daily_window(previous, 1, ZONE)
+        ending = daily_window(DAY, 1, ZONE)
+        assert await apple_sleep.sleep_days(session, before.start, before.stop, ZONE) == (
+            {previous: previous_seconds} if previous_seconds else {}
+        )
+        assert await apple_sleep.sleep_days(session, ending.start, ending.stop, ZONE) == {
+            DAY: ending_seconds
+        }
+        bounds = await apple_readers.archive_bounds(session, "sleep", previous, ZONE)
+        edge = previous if previous_seconds else None
+        assert (bounds.earliest, bounds.latest) == (edge, edge)
 
 
-async def test_a_workout_both_channels_carry_is_listed_once(sessions):
-    await normalize(
+async def test_sleep_sums_asleep_union_and_keeps_best_source_or_summary(sessions):
+    now = at(1)
+    edge = at(7)
+    await ingest(
         sessions,
-        workout("Running", at(17), at(17, 30), duration="30", durationUnit="min"),
-        hae_workout_record(
+        sleep("InBed", at(0), at(11), source=BAND),
+        sleep("AsleepCore", now, at(5), source=BAND),
+        sleep("AsleepDeep", at(3), edge, source=BAND),
+        sleep("Awake", edge, at(8), source=BAND),
+        sleep("Asleep", now, at(4), source=PHONE),
+        hae_metric(
+            "sleep_analysis",
+            "hr",
             {
-                "id": "W-1",
-                "name": "Outdoor Run",
-                "start": stamp(at(17, 1)),
-                "end": stamp(at(17, 30)),
-                "duration": 1740,
+                "sleepStart": stamp(now),
+                "sleepEnd": stamp(edge),
+                "totalSleep": 5.25,
+                "awake": 0.5,
+                "source": BAND,
+            },
+        ),
+    )
+    async with sessions() as session:
+        window = daily_window(DAY, 1, ZONE)
+        assert await apple_sleep.sleep_days(session, window.start, window.stop, ZONE) == {
+            DAY: 21600
+        }
+        groups = [item async for item in apple_sleep.sleep_sessions(session, window.stop)]
+        assert sorted((item.seconds, item.end.hour) for item in groups if item.device == BAND) == [
+            (18900, edge.astimezone(UTC).hour),
+            (21600, at(8).astimezone(UTC).hour),
+        ]
+
+
+async def test_steps_choose_overlaps_combine_distinct_channel_hours_and_flush(sessions):
+    await ingest(
+        sessions,
+        quantity("StepCount", 413, "count", at(7), at(8), source=BAND),
+        quantity("StepCount", 211, "count", at(7), at(8), source=PHONE),
+        quantity("StepCount", 129, "count", at(8), at(9), source=PHONE),
+        hae_metric("step_count", "count", {"date": stamp(at(10)), "qty": 513, "source": BAND}),
+    )
+    async with sessions.begin() as session:
+        window = daily_window(DAY, 1, ZONE)
+        session.add_all(
+            [
+                Steps(
+                    provider=GOOGLE,
+                    google_data_point_id="fixture:relay:step",
+                    count=953,
+                    start_time=at(7).astimezone(UTC),
+                    end_time=at(9).astimezone(UTC),
+                ),
+                Steps(
+                    provider=APPLE,
+                    google_data_point_id="fixture:excluded:step",
+                    count=933,
+                    start_time=at(7).astimezone(UTC),
+                    end_time=at(8).astimezone(UTC),
+                    is_quarantined=True,
+                ),
+                Steps(
+                    provider=APPLE,
+                    google_data_point_id="fixture:pending:step",
+                    count=17,
+                    source_record_id="export:fixture:pending",
+                    device=PHONE,
+                    start_time=at(9).astimezone(UTC),
+                    end_time=at(9).astimezone(UTC),
+                ),
+            ]
+        )
+        values, hours = await apple_readers.daily_values(session, window, ZONE, ("steps",))
+        assert values == {DAY: {"steps": 1072}}
+        assert hours[7:11] == [413, 129, 17, 513]
+        assert not session.new and not session.dirty
+        assert await session.scalar(select(func.count()).select_from(Steps)) == 7
+
+
+async def test_daily_steps_repeat_dst_hour_and_history_uses_exclusive_end(sessions):
+    today = DST_DAY
+    start, end = at(0, day=today), at(0, day=today + timedelta(days=1))
+    await ingest(sessions, quantity("StepCount", 625, "count", start, end, source=BAND))
+    async with sessions() as session:
+        window = daily_window(today, 1, ZONE)
+        days, hours = await apple_readers.daily_values(session, window, ZONE, ("steps",))
+        assert days == {today: {"steps": 625}}
+        assert hours[2] == 50 and sum(hours) == 625
+        bounds = await apple_readers.archive_bounds(session, "steps", DAY, ZONE)
+        assert (bounds.earliest, bounds.latest) == (today, today)
+
+
+async def test_scalar_values_and_heart_samples_remain_source_scoped(sessions):
+    await ingest(
+        sessions,
+        quantity("RestingHeartRate", 51, "count/min", at(6), source=BAND),
+        quantity("RestingHeartRate", 57, "count/min", at(16), source=BAND),
+        quantity("HeartRateVariabilitySDNN", 33, "ms", at(8), source=BAND),
+        quantity("HeartRateVariabilitySDNN", 45, "ms", at(9), source=BAND),
+        quantity("OxygenSaturation", "0.91", "%", at(8), source=BAND),
+        quantity("OxygenSaturation", "0.97", "%", at(9), source=BAND),
+        quantity("HeartRate", 67, "count/min", at(8), source=BAND),
+        quantity("HeartRate", 83, "count/min", at(8, 2), source=BAND),
+        hae_metric("heart_rate", "count/min", {"Avg": 94, "date": stamp(at(8)), "source": BAND}),
+    )
+    async with sessions() as session:
+        window = daily_window(DAY, 1, ZONE)
+        days, hours = await apple_readers.daily_values(
+            session, window, ZONE, ("resting_bpm", "hrv_ms", "spo2")
+        )
+        assert days == {DAY: {"resting_bpm": 57, "hrv_ms": 39, "spo2": 94}} and hours is None
+        assert await apple_readers.heart_rate_samples(session, window.start, window.stop) == [
+            (at(8).astimezone(UTC), 67),
+            (at(8, 2).astimezone(UTC), 83),
+        ]
+
+
+async def test_export_and_hae_workout_copies_keep_export_without_deleting_rows(sessions):
+    await ingest(
+        sessions,
+        workout("Running", at(13), at(13, 29), source=BAND, duration="29", durationUnit="min"),
+        hae_workout(
+            {
+                "id": "fixture-run",
+                "name": "Running",
+                "start": stamp(at(13)),
+                "end": stamp(at(13, 29)),
             }
         ),
-        hae_workout_record(
-            {"id": "W-2", "name": "Yoga", "start": stamp(at(19)), "end": stamp(at(19, 45))}
+        hae_workout(
+            {"id": "fixture-yoga", "name": "Yoga", "start": stamp(at(16)), "end": stamp(at(16, 35))}
         ),
     )
     async with sessions() as session:
-        rows = await apple_readers.workouts(session, at(0), at(23))
-    assert [row["exercise_type"] for row in rows] == ["Running", "Yoga"]
-    assert all(row["source_code"] == "HEALTH_KIT" and row["provider"] == "APPLE" for row in rows)
-    assert rows[0]["duration_seconds"] == 1800
-
-
-async def test_sources_list_the_bookkeeping_rows(sessions):
-    seen = datetime(2026, 11, 7, 9, 0, tzinfo=UTC)
-    async with sessions.begin() as session:
-        session.add(
-            AppleSource(
-                source_name=WATCH,
-                device="Apple Watch",
-                first_seen_at=seen,
-                last_seen_at=seen,
-                last_data_at=seen - timedelta(hours=2),
-                data_types=["HKQuantityTypeIdentifierStepCount"],
-                channels=["export"],
-                records=3,
-            )
-        )
-    async with sessions() as session:
-        (source,) = await apple_readers.sources(session)
-    assert source["source_name"] == WATCH and source["device"] == "Apple Watch"
-    assert source["last_data_at"] == seen - timedelta(hours=2) and source["records"] == 3
-
-
-async def test_readers_see_only_apple_rows(sessions):
-    from decimal import Decimal
-
-    from app.models.health import Steps
-
-    async with sessions.begin() as session:
-        session.add(
-            Steps(
-                google_data_point_id="synthetic:g",
-                start_time=at(7),
-                end_time=at(8),
-                count=Decimal(5),
-                source_record_id=f"export:HKQuantityTypeIdentifierStepCount:{'0' * 64}",
-            )
-        )
-    assert await daily(sessions) == {}
+        window = daily_window(DAY, 1, ZONE)
+        rows = await apple_workouts.workouts(session, window.start, window.stop)
+        assert [(row["exercise_type"], row["duration_seconds"]) for row in rows] == [
+            ("Running", 1740),
+            ("Yoga", 2100),
+        ]
+        assert await session.scalar(select(func.count()).select_from(AppleRawRecord)) == 3

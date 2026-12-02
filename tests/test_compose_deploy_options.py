@@ -96,11 +96,11 @@ def test_empty_compatibility_overrides_are_removed():
         assert not (ROOT / name).exists()
 
 
-def test_app_connects_with_its_own_role_when_configured_and_the_owner_otherwise():
+def test_managed_app_cannot_inherit_the_migration_login():
     app_url = _environment("app")["DATABASE_URL"]
-    assert app_url.startswith(
-        "postgresql+asyncpg://${POSTGRES_APP_USER:-health}:"
-        "${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD:?"
+    assert app_url == (
+        "postgresql+asyncpg://${POSTGRES_APP_USER:-healthos_app}:"
+        "${POSTGRES_APP_PASSWORD:-}@postgres:5432/health"
     )
     assert _environment("migrate")["DATABASE_URL"].startswith(
         "postgresql+asyncpg://health:${POSTGRES_PASSWORD:?"
@@ -115,12 +115,13 @@ def test_app_connects_with_its_own_role_when_configured_and_the_owner_otherwise(
         "DATABASE_URL",
         "POSTGRES_APP_USER",
         "POSTGRES_APP_PASSWORD",
-        "POSTGRES_ALLOW_OWNER_RUNTIME",
         # The app password meets the shared strength rule, with the same upgrade aid.
         "HEALTHOS_ALLOW_LEGACY_SECRETS",
     }
     assert "env_file" not in SERVICES["provision-app-role"]
-    assert "volumes" not in SERVICES["provision-app-role"]
+    assert SERVICES["provision-app-role"]["volumes"] == [
+        "plugin_credential:/var/lib/healthos/plugin-helper"
+    ]
 
 
 def test_every_long_running_and_one_shot_service_has_resource_limits():

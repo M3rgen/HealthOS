@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.logging import error_diagnostics, event
 from app.core.provenance import provenance
+from app.core.sync_completion import RecordCompletion, completion
 from app.core.timeutil import as_utc
 from app.db.contracts import TransactionSessions
 from app.db.dialect import for_bind
@@ -54,9 +55,12 @@ class BackfillService:
         sessions: async_sessionmaker,
         source: PageSource,
         specs: dict[str, DataTypeSpec],
+        *,
+        record_completion: RecordCompletion | None = None,
     ):
         self.settings = settings
         self.sessions = sessions
+        self.record_completion = record_completion
         self.source = source
         self.specs = specs
 
@@ -317,12 +321,7 @@ class BackfillService:
                     FetchWindow(start, end, token), checkpoint
                 )
                 await self.source.normalize(FetchWindow(start, end))
-            async with sessions.begin() as session:
-                job = await _required_job(session, job_id)
-                job.status = JobStatus.completed
-                job.completed_at = datetime.now(UTC)
-                job.page_token = None
-                receipt.event(session, "completed")
+            await self._complete_owned_job(job_id, sessions, receipt)
             event(logger, "BACKFILL_WINDOW_COMPLETED", data_type=spec.name, window_start=str(start))
         except PaginationPaused:
             # Keep the page pointer, fetch start and all committed evidence. A full
@@ -341,6 +340,26 @@ class BackfillService:
             await self._fail_owned_job(job_id, sessions, exc, spec, start)
             raise
         return True
+
+    async def _complete_owned_job(
+        self, job_id: UUID, sessions: TransactionSessions, receipt: ReceiptWriter
+    ) -> None:
+        """Commit success, its receipt and the optional outbox event in the owner's transaction."""
+        async with sessions.begin() as session:
+            job = await _required_job(session, job_id)
+            job.status = JobStatus.completed
+            job.completed_at = datetime.now(UTC)
+            job.page_token = None
+            receipt.event(session, "completed")
+            if self.record_completion is not None:
+                summary = completion(
+                    "google",
+                    job.window_start,
+                    job.window_end,
+                    {"records": job.records_downloaded},
+                    event_id=job_id,
+                )
+                await self.record_completion(session, summary)
 
     async def _fail_owned_job(
         self,

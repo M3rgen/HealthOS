@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, String, case, select
+from sqlalchemy import JSON, String, case, false, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -17,9 +17,17 @@ from app.core.timeutil import as_utc
 from app.models.garmin import GarminRawRecord
 from app.models.health import SleepSession
 from app.parsers.common import number
-from app.services.interpretation.sleep_estimate import SleepAccumulator
+from app.services.interpretation import SleepAccumulator
+from app.services.readers import (
+    ArchiveTrace,
+    InputEvidence,
+    SleepInput,
+    projection_id,
+    raw_reference,
+)
 
 from .garmin_daily_input import daily_input_rows
+from .garmin_daily_values import published_projection
 from .garmin_versions import current_row
 
 _SLEEP_BATCH = 1000
@@ -36,7 +44,7 @@ def _negative(source: object) -> bool:
     return value is not None and value.is_finite() and value < 0
 
 
-def _query(start: datetime, stop: datetime, provider: str):
+def _query(start: datetime, stop: datetime, provider: str, *, traced: bool = False):
     row = SleepSession
     eligible = select(row).where(
         row.provider == provider,
@@ -69,11 +77,40 @@ def _query(start: datetime, stop: datetime, provider: str):
                 else_=sql_cast(alternate.body.op("->")(member), String),
             )
         )
+    if traced:
+        query = query.add_columns(
+            case((present, primary.id), else_=alternate.id),
+            case((present, primary.body_sha256), else_=alternate.body_sha256),
+            case((present, "sleep"), else_="sleep-summaries"),
+            published_projection(row.source_record_id) if provider == GARMIN else false(),
+        )
     return query.order_by(row.end_time, row.id)
 
 
+def _session_input(row: SleepSession, origin: list) -> SleepInput:
+    raw_id, sha, branch, published = origin
+    archive = row.provider.lower()
+    start, end = as_utc(row.start_time), as_utc(row.end_time)
+    accumulator = SleepAccumulator()
+    accumulator.add(row, None)
+    estimate = accumulator.result()
+    identifier = raw_reference(archive, raw_id, sha) if published else None
+    fields = (("duration_seconds", row.duration_seconds), ("awake_seconds", row.awake_seconds))
+    identifier = identifier or projection_id(archive, "sleep", row.id, fields, start, end)
+    evidence = InputEvidence(
+        f"{archive}/sleep/normalized/1", (identifier,), branch if raw_id is not None else None
+    )
+    return SleepInput(start, end, estimate.seconds, tuple(estimate.assumptions), evidence)
+
+
 async def iter_sleep_days(
-    session: AsyncSession, start: datetime, stop: datetime, zone: ZoneInfo, provider: str = GARMIN
+    session: AsyncSession,
+    start: datetime,
+    stop: datetime,
+    zone: ZoneInfo,
+    provider: str = GARMIN,
+    *,
+    trace: ArchiveTrace | None = None,
 ) -> AsyncGenerator[tuple[date, float], None]:
     """One query, only two raw members, no raw bodies or per-night queries.
 
@@ -93,19 +130,30 @@ async def iter_sleep_days(
     """
     days: dict[date, SleepAccumulator] = {}
     invalid: set[date] = set()
+    pending = ArchiveTrace() if trace is not None else None
+
+    def finish(day: date) -> float | None:
+        seconds = days.pop(day).result().seconds
+        valid = day not in invalid and seconds is not None
+        invalid.discard(day)
+        if trace is not None and pending is not None:
+            group = pending.sleeps.pop((day, provider), [])
+            if valid:
+                trace.sleeps[day, provider] = group
+        return seconds if valid else None
+
     rows = await session.stream(
-        _query(start, stop, provider).execution_options(yield_per=_SLEEP_BATCH)
+        _query(start, stop, provider, traced=trace is not None).execution_options(
+            yield_per=_SLEEP_BATCH
+        )
     )
     try:
-        async for row, total, awake in rows.tuples():
+        async for row, total, awake, *origin in rows:
             end = as_utc(row.end_time)
             for day in sorted(days):
                 if day.toordinal() >= end.date().toordinal() - 1:
                     break
-                seconds = days.pop(day).result().seconds
-                bad = day in invalid
-                invalid.discard(day)
-                if not bad and seconds is not None:
+                if (seconds := finish(day)) is not None:
                     yield day, seconds
             day = end.astimezone(zone).date()
             if provider == GARMIN and (_negative(total) or _negative(awake)):
@@ -114,12 +162,13 @@ async def iter_sleep_days(
             if accumulator is None:
                 accumulator = days[day] = SleepAccumulator()
             accumulator.add(row, None)
+            if pending is not None and row.start_time < row.end_time:
+                pending.add_sleep(day, provider, _session_input(row, origin))
             del accumulator  # a yielded result must not keep a completed day's events alive
     finally:
         await rows.close()
     for day in sorted(days):
-        seconds = days.pop(day).result().seconds
-        if day not in invalid and seconds is not None:
+        if (seconds := finish(day)) is not None:
             yield day, seconds
 
 

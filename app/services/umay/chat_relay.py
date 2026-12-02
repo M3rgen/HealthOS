@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
@@ -20,6 +21,8 @@ from .chat_tools import HealthQueries, ToolCall, ToolResult
 from .codex_chat import EFFORT, MODEL, CodexRPC, JsonObject
 from .codex_health import read_health
 from .health_transfer import HealthTransfer, describe_result, neutral_receipt
+from .plugin_tools import PluginThread, ToolInvocation
+from .plugin_transfer import wire
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +105,9 @@ class ChatRelay:
         rpc: CodexRPC,
         thread_id: str,
         sessions: SessionFactory | None = None,
+        plugins: PluginThread | None = None,
     ) -> None:
+        self.plugins = plugins
         self.sessions = sessions
         self.websocket = websocket
         self.rpc = rpc
@@ -257,10 +262,34 @@ class ChatRelay:
         ):
             await self.rpc.reject(message)
             return
-        await self.send("working", "Sağlık arşivi sorgulanıyor…")
-        self.tools.start(
-            ToolCall(message["id"], params, self.transfer), run_health_tool(params, self.sessions)
-        )
+        name = params.get("tool")
+        if name == "health_archive" or self.plugins is None:
+            await self.send("working", "Sağlık arşivi sorgulanıyor…")
+            query = run_health_tool(params, self.sessions)
+        elif (
+            self.plugins is not None
+            and isinstance(name, str)
+            and name in self.plugins.catalog.entries
+        ):
+            plugin = self.plugins
+            query = plugin.service.dispatch(
+                plugin.catalog,
+                name,
+                params.get("arguments"),
+                ToolInvocation(
+                    thread=self.thread_id,
+                    session=plugin.session,
+                    authorized=lambda: (
+                        plugin.current() and self.active and not self.context.cancelled
+                    ),
+                    grants=plugin.grants,
+                    notify=self.websocket.send_json,
+                ),
+            )
+        else:
+            await self.rpc.reject(message)
+            return
+        self.tools.start(ToolCall(message["id"], params, self.transfer), query)
 
     async def on_tool_result(self, task: asyncio.Task[ToolResult]) -> bool:
         """Reap exactly once; invalidated queries never send or amend a receipt.
@@ -277,14 +306,26 @@ class ChatRelay:
             if current:
                 raise
             return False
-        if not current:
+        if not current or (self.plugins is not None and not self.plugins.current()):
             return False
         params = call.params
         if params.get("turnId") and self.turn_id and params["turnId"] != self.turn_id:
             return False
-        serialized = json.dumps(data, ensure_ascii=False)
+        is_plugin = self.plugins is not None and params.get("tool") in self.plugins.catalog.entries
+        serialized = (
+            wire(data).decode("ascii") if is_plugin else json.dumps(data, ensure_ascii=False)
+        )
         try:
-            receipt = describe_result(params.get("arguments"), json.loads(serialized), success)
+            if is_plugin:
+                receipt = neutral_receipt(success)
+                receipt.update(
+                    action="plugin_tool",
+                    tool=params["tool"],
+                    destination="OpenAI",
+                    response_bytes=len(serialized.encode()),
+                )
+            else:
+                receipt = describe_result(params.get("arguments"), json.loads(serialized), success)
         except Exception as exc:
             # The receipt must never cost the model its tool answer. Type name only: an
             # exception message may quote health values.
@@ -351,10 +392,16 @@ def _read(websocket: ChatSocket, rpc: CodexRPC, source: Source) -> asyncio.Task[
     return asyncio.create_task(websocket.receive_json() if source == "browser" else rpc.receive())
 
 
+@dataclass(frozen=True)
+class PluginChatThread:
+    id: str
+    plugins: PluginThread
+
+
 async def relay(
     websocket: ChatSocket,
     rpc: CodexRPC,
-    thread_id: str,
+    thread_id: str | PluginChatThread,
     *,
     authorized: Callable[[], bool] | None = None,
     revoked: asyncio.Event | None = None,
@@ -365,7 +412,17 @@ async def relay(
     ``revoked`` is set when the browser's session ends (logout): the socket then closes at once,
     before anything else is forwarded, also while the bridge is still sending.
     """
-    chat = ChatRelay(websocket, rpc, thread_id, sessions)
+    if isinstance(thread_id, PluginChatThread):
+        chat = ChatRelay(websocket, rpc, thread_id.id, sessions, thread_id.plugins)
+    else:
+        chat = ChatRelay(websocket, rpc, thread_id, sessions)
+    await _pump_chat(chat, authorized, revoked)
+
+
+async def _pump_chat(
+    chat: ChatRelay, authorized: Callable[[], bool] | None, revoked: asyncio.Event | None
+) -> None:
+    websocket, rpc, plugins = chat.websocket, chat.rpc, chat.plugins
     revocation = asyncio.create_task(revoked.wait()) if revoked is not None else None
     readers: dict[asyncio.Task[Any], Source] = {
         _read(websocket, rpc, "browser"): "browser",
@@ -382,6 +439,14 @@ async def relay(
                 timeout=max(0, deadline - asyncio.get_running_loop().time()),
                 return_when=asyncio.FIRST_COMPLETED,
             )
+            if plugins is not None and not plugins.service.current(plugins.catalog):
+                chat.tools.cancel()
+                await chat.finish_transfer("interrupted")
+                await chat.send(
+                    "notice", "Eklenti araçları değişti. Umay güncel araçlarla yeniden bağlanacak."
+                )
+                await websocket.close(code=1012)
+                return
             if revocation in done:
                 await websocket.close(code=1008)
                 return

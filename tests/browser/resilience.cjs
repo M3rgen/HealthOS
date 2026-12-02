@@ -89,7 +89,6 @@ run(async () => {
       await page.waitForFunction(() => document.getElementById('coverage-summary').textContent.includes('ulaşılamıyor'));
       for (const id of ['coverage-summary', 'webhook-status-summary', 'devices-summary'])
         assert.match(await page.locator(`#${id}`).textContent(), /ulaşılamıyor/, id);
-      assert.match(await page.locator('#sync-rows').textContent(), /ulaşılamıyor/);
       await page.locator('[data-page="measurements"]').click();
       await page.waitForFunction(() => document.querySelector('#measurement-rows td')?.textContent.includes('alınamadı'));
       assert.equal(await retry(page).isVisible(), true, 'measurements offer a retry too');

@@ -72,7 +72,7 @@ async def active_flags(
         .where(current.c.action == MARK, current.c.measurement_id.in_(ids))
         .order_by(current.c.flag)
     )
-    for measurement_id, flag in rows.tuples():
+    for measurement_id, flag in rows:
         found[measurement_id].append(flag)
     return found
 
@@ -90,7 +90,7 @@ async def record_flag(
     of one measurement and flag run one at a time until then."""
     await _hold_flag_writer(session, measurement_id, flag)
     current = _current((flag,)).where(ManualMeasurementFlagEvent.measurement_id == measurement_id)
-    latest = (await session.execute(current)).tuples().first()
+    latest = (await session.execute(current)).first()
     is_flagged = latest is not None and latest[2] == MARK
     if is_flagged == flagged:
         return False

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.db.dialect import database_operation
-from app.sync.ownership import RUN_NAMESPACE, _PostgresLock, _run_lock
+from app.db.ownership import RUN_NAMESPACE, _PostgresLock, _run_lock
 
 
 @pytest.mark.parametrize("backend", ["postgresql", "sqlite", "unsupported"])

@@ -10,14 +10,14 @@ The technical reference is split by topic; this page is its table of contents.
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Dashboard, source-separated daily foundation, interpretation budgets, Umay personality and bridge |
 | Setup | [reference/setup.md](reference/setup.md) | Requirements, Docker and native setup, OAuth and Google Health |
 | Configuration | [reference/config.md](reference/config.md) | Environment variables |
-| Sources | [reference/sources.md](reference/sources.md) | What each `HEALTHOS_SOURCES` value does, and what is not in this tree |
+| Sources | [reference/sources.md](reference/sources.md) | What each `HEALTHOS_SOURCES` value does |
 | Sync | [reference/sync.md](reference/sync.md) | Google Health API constraints, historical backfill, incremental sync and source deletions |
 | Record identity and versions | [reference/identity-and-versions.md](reference/identity-and-versions.md) | Record identity, hollow names, devices, raw record versions and recovering them |
 | Data safety | [reference/data-safety.md](reference/data-safety.md) | What is preserved where (verbatim responses, derived tables, write-path audit), backup and restore, integrity verification |
 | Webhooks | [reference/webhooks.md](reference/webhooks.md) | Subscriber configuration, Cloudflare Tunnel and direct Caddy receivers |
 | Reconciliation | [reference/reconciliation.md](reference/reconciliation.md) | Scheduled reconciliation and outage recovery |
 | Garmin | [reference/garmin.md](reference/garmin.md) | Garmin Connect Personal API source |
-| Apple Health | [reference/apple.md](reference/apple.md) | Health Auto Export receiver and `export.zip` import (published release only) |
+| Apple Health | [reference/apple.md](reference/apple.md) | Health app export, local import and archive replay |
 | Source precedence | [reference/source-precedence.md](reference/source-precedence.md) | Which source is shown first when several report the same data |
 | Workout map | [reference/maps.md](reference/maps.md) | The workout detail view, your own PMTiles basemap, its endpoint and attribution |
 | Local API | [reference/api.md](reference/api.md) | HTTP routes of the local API |
@@ -97,8 +97,6 @@ into this page still land here; follow the heading's link to the section's new l
 ### [Outage detection and bounded automatic recovery](reference/reconciliation.md#outage-detection-and-bounded-automatic-recovery)
 
 ### [Garmin Connect Personal API](reference/garmin.md#garmin-connect-personal-api)
-
-### [Apple Health (GitHub version)](reference/apple.md#apple-health-github-version)
 
 ### [Source precedence](reference/source-precedence.md#source-precedence)
 

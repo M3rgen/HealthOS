@@ -9,16 +9,10 @@ from reconciliation_records import END, START
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from support.migration_chain import upgrade_through_plugin_tables
 
 from app.core.config import get_settings
-from app.models import (
-    apple,
-    garmin,
-    garmin_files,
-    garmin_tracks,
-    oauth_credentials,
-    raw_rejections,
-)
+from app.models import garmin, garmin_files, garmin_tracks, oauth_credentials, raw_rejections
 from app.models.reconciliation import ReconciliationResult, ReconciliationRun
 from app.services.synchronization import reconciliation_reports as reports
 
@@ -32,30 +26,32 @@ def test_populated_report_prevents_downgrade_and_survives_upgrade_check(tmp_path
     try:
         command.upgrade(config, "20261025_0015")
         before = set(inspect(engine).get_table_names())
-        command.upgrade(config, "head")
-        assert set(inspect(engine).get_table_names()) - before == {
-            "reconciliation_runs",
-            "reconciliation_results",
-            "webhook_status_events",
-            "derived_days",
-            "google_heart_hours",
-            "google_heart_pending",
-            "google_heart_projection_state",
-            "derived_day_pending",
-            "display_preferences",
-            "plan_versions",
-            "plan_state",
-            *raw_rejections.TABLES,
-            *garmin.TABLES,
-            *garmin_files.TABLES,
-            *garmin_tracks.TABLES,
-            garmin.STATE,
-            garmin.NORMALIZATION_STATE,
-            *oauth_credentials.TABLES,
-            *apple.TABLES,
-            apple.IMPORTS,
-            apple.SOURCES,
-        }
+        upgrade_through_plugin_tables(
+            config,
+            engine,
+            before,
+            {
+                "reconciliation_runs",
+                "reconciliation_results",
+                "webhook_status_events",
+                "derived_days",
+                "google_heart_hours",
+                "google_heart_pending",
+                "google_heart_projection_state",
+                "derived_day_pending",
+                "display_preferences",
+                "plan_versions",
+                "plan_state",
+                "user_profile",
+                *raw_rejections.TABLES,
+                *garmin.TABLES,
+                *garmin_files.TABLES,
+                *garmin_tracks.TABLES,
+                garmin.STATE,
+                garmin.NORMALIZATION_STATE,
+                *oauth_credentials.TABLES,
+            },
+        )
         with Session(engine) as session, session.begin():
             run_id = uuid.uuid4()
             session.add(

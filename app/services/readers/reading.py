@@ -11,8 +11,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.schemas.dashboard import HrvDefinition
+
+from .dashboard_queries import CalendarRead
 from .dashboard_sources import DashboardSources
 from .dashboard_window import DashboardWindow
+from .health_evidence import ArchiveTrace
 
 
 class WorkoutRecord(TypedDict):
@@ -35,6 +39,13 @@ class DailyValue:
     source: str
     provider: str
     sleep_assumptions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class DailyHrvValue(DailyValue):
+    """A core HRV observation with a known measurement definition."""
+
+    hrv_definition: HrvDefinition
 
 
 @dataclass(frozen=True)
@@ -102,6 +113,17 @@ class DailyReader(Protocol):
         ...
 
 
+class TracedDailyReader(Protocol):
+    async def __call__(
+        self,
+        session: AsyncSession,
+        window: DashboardWindow,
+        calendar: CalendarRead,
+        *,
+        trace: ArchiveTrace,
+    ) -> Sequence[DailyRead]: ...
+
+
 type HistoryMetric = Literal["steps", "sleep", "heart"]
 
 
@@ -126,6 +148,13 @@ class ArchiveReaders:
     workouts: WorkoutReader | None = None
     daily: DailyReader | None = None
     archive_bounds: BoundsReader | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TracedArchiveReaders(ArchiveReaders):
+    """A core archive that can capture evidence during its regular daily read."""
+
+    traced_daily: TracedDailyReader
 
 
 type Archives = Sequence[ArchiveReaders]

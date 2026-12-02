@@ -11,53 +11,27 @@ and keep the saved pagination token, whatever code or text the body carried.
 
 from __future__ import annotations
 
-import asyncio
-import logging
-from collections.abc import Awaitable, Callable
-
 import httpx
-from sqlalchemy.exc import DBAPIError
 
-from app.core import sqlstate as driver_errors
-from app.core.logging import event
+from app.db.conflicts import (
+    CONFLICT_ATTEMPTS,
+    database_conflict,
+    primary_key_collision,
+    retry_database_conflicts,
+)
 from app.google_health.errors import GoogleHealthError, GoogleHealthErrorCode
 from app.google_health.oauth import OAuthError
 from app.google_health.pagination import RepeatedPageTokenError
 
-logger = logging.getLogger(__name__)
-
-# PostgreSQL's "try the transaction again" failures: never a problem with the data.
-DATABASE_CONFLICTS = {
-    driver_errors.DEADLOCK_DETECTED: "database_deadlock",
-    driver_errors.SERIALIZATION_FAILURE: "database_serialization",
-}
-CONFLICT_ATTEMPTS = 4
-CONFLICT_BACKOFF = 0.05
-
-
-def database_conflict(exc: BaseException) -> str | None:
-    """The error code of a deadlock or serialization failure, else None."""
-    if isinstance(exc, DBAPIError):
-        return DATABASE_CONFLICTS.get(driver_errors.extract(exc) or "")
-    return None
-
-
-async def retry_database_conflicts[T](attempt: Callable[[], Awaitable[T]]) -> T:
-    """Run a whole transaction, retrying it after PostgreSQL aborted it for a deadlock.
-
-    ``attempt`` opens and commits its own transaction (and owns everything it does in it),
-    so a retry starts clean. Bounded; the last failure is raised (and classified transient).
-    """
-    for number in range(1, CONFLICT_ATTEMPTS):
-        try:
-            return await attempt()
-        except DBAPIError as exc:
-            code = database_conflict(exc)
-            if code is None:
-                raise
-            event(logger, "DATABASE_CONFLICT_RETRY", error_code=code, attempt=number)
-            await asyncio.sleep(CONFLICT_BACKOFF * 2 ** (number - 1))
-    return await attempt()
+__all__ = [
+    "CONFLICT_ATTEMPTS",
+    "database_conflict",
+    "error_code",
+    "error_summary",
+    "is_transient",
+    "primary_key_collision",
+    "retry_database_conflicts",
+]
 
 
 def error_summary(exc: BaseException) -> str:

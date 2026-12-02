@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable
+from datetime import datetime
 from typing import cast
 
-from sqlalchemy import String, literal, select, union_all
+from sqlalchemy import Select, String, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.records import RecordType
@@ -17,6 +18,7 @@ from app.models.identity_tables import (
     RawHealthDataSupersession,
     RawSourceSighting,
 )
+from app.models.raw_seen import last_seen
 from app.models.state import RawHealthData
 from app.parsers.identity import (
     RecordIdentity,
@@ -44,7 +46,7 @@ _LIGHT = (
     RawHealthData.id,
     RawHealthData.google_data_point_id,
     RawHealthData.payload_hash,
-    RawHealthData.last_seen_at,
+    last_seen(RawHealthData).label("last_seen_at"),
     RawHealthData.source_deleted_at,
     RawHealthData.is_quarantined,
 )
@@ -108,7 +110,7 @@ class Rows:
                     among(self.session, RawHealthData.id, chunk)
                 )
             )
-            for raw_id, raw_json in result.tuples():
+            for raw_id, raw_json in result:
                 row = self.rows[raw_id]
                 row.identity = record_identity(self.spec, raw_json)
                 row.reading = reading(self.spec, raw_json)
@@ -133,7 +135,7 @@ class Rows:
         while ids_left or keys_left:
             id_chunk, ids_left = ids_left[:CHUNK], ids_left[CHUNK:]
             key_chunk, keys_left = keys_left[:CHUNK], keys_left[CHUNK:]
-            parts = []
+            parts: list[Select[str, str, uuid.UUID, str, str, datetime, datetime | None, bool]] = []
             if id_chunk:
                 parts.append(
                     select(literal("r", String), RawHealthData.google_data_point_id, *_LIGHT).where(
@@ -151,7 +153,7 @@ class Rows:
                     )
                 )
             statement = union_all(*parts) if len(parts) > 1 else parts[0]
-            for kind, name, *values in (await self.session.execute(statement)).tuples():
+            for kind, name, *values in await self.session.execute(statement):
                 row = self._add(tuple(values))
                 (self.alias if kind == "a" else self.by_id)[name] = row.raw_id
         await self.complete()
@@ -172,9 +174,7 @@ class Rows:
                 statement = select(
                     link.old_raw_id, link.new_raw_id, link.old_fingerprint, link.new_fingerprint
                 ).where(among(self.session, link.old_raw_id, chunk))
-                for old, new, old_source, new_source in (
-                    await self.session.execute(statement)
-                ).tuples():
+                for old, new, old_source, new_source in await self.session.execute(statement):
                     # Every row in this frontier was initialized before the query.
                     links = cast(list[tuple[uuid.UUID, str, str]], self.rows[old].links)
                     links.append((new, old_source, new_source))
@@ -184,7 +184,7 @@ class Rows:
                 result = await self.session.execute(
                     select(*_LIGHT).where(among(self.session, RawHealthData.id, chunk))
                 )
-                for values in result.tuples():
+                for values in result:
                     self._add(tuple(values))
             await self.complete()
             frontier = sorted(
@@ -325,7 +325,7 @@ async def data_sources(
                 among(session, RawSourceSighting.fingerprint, chunk),
             )
         )
-        found.update(rows.tuples().all())
+        found.update(rows.all())
     return found
 
 

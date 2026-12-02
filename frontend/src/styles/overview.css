@@ -206,6 +206,27 @@ body:has(#overview:not([hidden])) main {
     gap: 8px;
   }
 }
+/* Use the HRV cell's vertical padding for the method badge. Keep the column sized by its values. */
+#overview .history td:has(> .hrv-definition):not([colspan]) {
+  padding-block: 0;
+  line-height: 1;
+}
+.history td:not([colspan]) > .hrv-definition {
+  display: block;
+  width: max-content;
+  margin-left: auto;
+  padding-inline: 4px;
+}
+.history td:has(> .hrv-definition):not([colspan]) > .source-badge {
+  padding-block: 0;
+  line-height: 1;
+}
+@media (min-width: bp(w901)) and (min-height: 30.0625em) and (max-height: 46.25em) {
+  #overview .history td:has(> .hrv-definition:only-child):not([colspan]),
+  #overview .history td:not([colspan]) > .hrv-definition:only-child {
+    line-height: 0.7;
+  }
+}
 /* Very short and wide enough: the history sits beside the tabbed card. */
 @media (max-height: 30em) and (min-width: bp(w568)) {
   #overview {

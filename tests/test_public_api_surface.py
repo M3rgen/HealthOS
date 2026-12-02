@@ -97,11 +97,16 @@ def test_production_callers_use_the_extracted_model_rules_and_repository():
 
 
 def test_explicit_reexports_do_not_grow_elsewhere():
+    # Service package interfaces (app/services/<package>/__init__.py) re-export exactly their
+    # contract names; tests/test_service_package_contracts.py holds them to that. Everywhere
+    # else the reduced surface may only shrink (98 before the interfaces moved out of the count).
+    interfaces = {path.parent for path in (ROOT / "app" / "services").glob("*/__init__.py")}
     count = sum(
         alias.name == alias.asname
         for path in (ROOT / "app").rglob("*.py")
+        if not (path.name == "__init__.py" and path.parent in interfaces)
         for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     )
-    assert count <= 98, f"Explicit re-exports grew beyond the reduced surface: {count}"
+    assert count <= 85, f"Explicit re-exports grew beyond the reduced surface: {count}"

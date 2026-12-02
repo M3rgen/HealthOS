@@ -60,3 +60,33 @@ async def test_general_batches_preserve_http_presence_and_receipts(
     )
     async with sessions() as session:
         assert await snapshot(session) == before
+
+
+@pytest.mark.parametrize(
+    "kind,key_probe", [("active-energy-burned", True), ("distance", True), ("heart-rate", False)]
+)
+async def test_source_streams_probe_supersessions_by_key_except_heart_rate(
+    sessions, monkeypatch, kind, key_probe
+):
+    """The per-source stream query finds links on its type's key index (migration 0041), not
+    by row id among every type's links; heart rate, which has no such index, keeps the id."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.google_health.data_types import supported_data_types
+    from app.services.shared.query_ranges import CivilDateRange
+    from app.services.synchronization import retrieval_coverage
+
+    captured = []
+
+    async def streams(session, statement, spec, window):
+        captured.append(str(statement.compile(dialect=postgresql.dialect())))
+        return {}
+
+    monkeypatch.setattr(retrieval_coverage, "source_streams", streams)
+    async with sessions() as session:
+        await retrieval_coverage.coverage_report(
+            session, supported_data_types(""), kind, dates=CivilDateRange(DAY, DAY, "UTC")
+        )
+    (sql,) = captured
+    assert ("old_google_data_point_id" in sql) is key_probe
+    assert ("old_raw_id = raw_health_data.id" in sql) is not key_probe

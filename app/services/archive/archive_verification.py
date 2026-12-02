@@ -8,8 +8,7 @@ from app.models.state import RawHealthData, SyncState
 
 async def verify_archive(session: AsyncSession):
     from app.parsers.common import payload_hash
-    from app.services.identities.identity_schema import identity_tables_missing
-    from app.services.identities.identity_verification import verify_identities
+    from app.services.identities import identity_tables_missing, verify_identities
 
     from .manual_flags import flag_schema_errors
     from .raw_history_verification import verify_guards, verify_versions

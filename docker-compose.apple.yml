@@ -1,23 +1,20 @@
-# Optional token mount for the Apple Health receiver (Health Auto Export; off by default).
-# Only the receiver needs this file; export.zip uploads from the System page need nothing.
-# Add it to COMPOSE_FILE in .env (install.sh does it when you turn the receiver on), e.g.
-#   COMPOSE_FILE=docker-compose.yml:docker-compose.apple.yml
-# and set in .env:
-#   APPLE_RECEIVER_ENABLED=true
-#   APPLE_RECEIVER_TOKEN_HOST_FILE=/absolute/path/to/apple-receiver-token
-#   APPLE_RECEIVER_TOKEN_HOST_GID=<group id of that file>
-#   APPLE_RECEIVER_ENDPOINT_URI=https://health.example.org/webhooks/apple-health
-# The token stays in its own file, read-only in the container, never in .env. The app runs as
-# uid 10001, so on Linux Docker Engine the host file must be readable by its group (mode 640)
-# and that group is added to the container below. install.sh sets both.
+# Optional core Apple receiver. Select together with docker-compose.yml.
+# Configure the endpoint and explicitly enable it in .env (docs/reference/config.md).
+# The installer sets the host token path and its group when the receiver is selected.
 services:
   app:
     environment:
+      APPLE_RECEIVER_ENABLED: ${APPLE_RECEIVER_ENABLED:-false}
       APPLE_RECEIVER_TOKEN_FILE: /run/secrets/apple-receiver-token
+      APPLE_RECEIVER_ENDPOINT_URI: ${APPLE_RECEIVER_ENDPOINT_URI:-}
+      APPLE_RECEIVER_MAX_BODY_BYTES: ${APPLE_RECEIVER_MAX_BODY_BYTES:-33554432}
+      APPLE_RECEIVER_REQUESTS_PER_MINUTE: ${APPLE_RECEIVER_REQUESTS_PER_MINUTE:-30}
     group_add:
       - "${APPLE_RECEIVER_TOKEN_HOST_GID:-10001}"
     volumes:
       - type: bind
-        source: ${APPLE_RECEIVER_TOKEN_HOST_FILE:?Set APPLE_RECEIVER_TOKEN_HOST_FILE to the receiver token file}
+        source: ${APPLE_RECEIVER_TOKEN_HOST_FILE:?Set the host path of the private receiver file}
         target: /run/secrets/apple-receiver-token
         read_only: true
+        bind:
+          create_host_path: false

@@ -100,6 +100,7 @@
         "sleep_assumptions": [],
         "resting_bpm": null,
         "hrv_ms": null,
+        "hrv_definition": null,
         "spo2": null,
         "partial": true,
         "sources": {
@@ -138,6 +139,7 @@
         "sleep_assumptions": [],
         "resting_bpm": null,
         "hrv_ms": null,
+        "hrv_definition": null,
         "spo2": null,
         "partial": false,
         "sources": {
@@ -176,6 +178,7 @@
         "sleep_assumptions": [],
         "resting_bpm": null,
         "hrv_ms": null,
+        "hrv_definition": null,
         "spo2": null,
         "partial": false,
         "sources": {
@@ -471,7 +474,6 @@
     },
     "google": "ok",
     "garmin": "off",
-    "apple": "off",
     "precedence": {
       "activity": [
         "GARMIN",
@@ -485,6 +487,7 @@
       ]
     },
     "devices": [],
+    "groups": [],
     "google_unmatched": [],
     "note": "Son veri, kaynağın arşivdeki en yeni kaydının fiziksel zamanı; eşitleme zamanı değil. Aynı cihazın eski adları tek satırda birleşir. Öncelik, aynı veriyi birden fazla cihaz verdiğinde hangisinin önde gösterildiğini söyler; diğerleri görünür kalır, toplanmaz."
   },

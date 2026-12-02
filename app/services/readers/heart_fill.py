@@ -140,7 +140,7 @@ async def revisions(session: AsyncSession, start: datetime, stop: datetime) -> d
             HeartHour.bucket >= start, HeartHour.bucket < stop
         )
     )
-    return dict(found.tuples().all())
+    return dict(found.all())
 
 
 async def hours(

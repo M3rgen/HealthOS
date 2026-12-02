@@ -399,7 +399,7 @@ def test_backup_mount_is_a_readonly_directory_and_never_an_archive_or_key():
     from scripts.verify_configuration import check_backup_automation
 
     app = COMPOSE["services"]["app"]
-    assert app["volumes"] == [
+    assert [mount for mount in app["volumes"] if isinstance(mount, dict)] == [
         {
             "type": "bind",
             "source": "${BACKUP_STATUS_HOST_DIR:-./backup-status}",
@@ -425,7 +425,7 @@ def test_configuration_rejects_unsafe_backup_metadata_mounts(damage):
 
     model = deepcopy(COMPOSE)
     app = model["services"]["app"]
-    mount = app["volumes"][0]
+    mount = next(mount for mount in app["volumes"] if isinstance(mount, dict))
     if damage == "writable":
         mount["read_only"] = False
     elif damage == "file_mount":
@@ -559,6 +559,14 @@ def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation
     monkeypatch.setattr(verifier, "run_deployment_drills", lambda **kwargs: None)
     monkeypatch.setattr(verifier, "check_checkout_is_shared", lambda env: None)
     monkeypatch.setattr(verifier, "verify_live_restore", lambda env, backup_env: None)
+    # This unit test follows backup status, including the real call into the backup drill.
+    # The volume and receiver checks run on the separate disposable Docker stack.
+    monkeypatch.setattr(verifier.compose_plugin_deployment, "verify", lambda *_args, **_kw: None)
+    monkeypatch.setattr(
+        verifier.compose_plugin_recovery_probe,
+        "verify_plugin_recovery",
+        lambda env, *, project, compose, backup_restore: backup_restore(env),
+    )
     monkeypatch.setattr(
         verifier,
         "published_ports",
@@ -654,3 +662,23 @@ def test_python_bytecode_never_enters_the_build_context_at_any_depth():
     # leaves scripts/__pycache__ in the checkout before Compose builds.
     patterns = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
     assert "**/__pycache__" in patterns
+
+
+@pytest.mark.parametrize(
+    ("service", "setting", "value"),
+    [
+        ("plugin-migrations", "ports", ["9000:9000"]),
+        ("plugin-migrations", "user", "10001:10001"),
+        ("plugin-migrations", "env_file", [".env"]),
+        ("app", "command", ["uvicorn", "app.main:app"]),
+        ("caddy", "volumes", ["./Caddyfile:/etc/caddy/Caddyfile:rw"]),
+    ],
+)
+def test_managed_deployment_boundary(service, setting, value):
+    from copy import deepcopy
+
+    from scripts.verify_configuration import check_plugin_deployment
+
+    model = deepcopy(COMPOSE)
+    model["services"][service][setting] = value
+    assert check_plugin_deployment(model)

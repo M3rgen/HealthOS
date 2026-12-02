@@ -155,12 +155,14 @@ PROBE_SOURCES = (
     "codex_runtime_rpc.py",
     "codex_bridge_filter.py",
     "codex_chat_thread.py",
+    "plugin_capabilities.py",
+    "plugin_bridge_probe.py",
     "../interpretation/archive_query.py",
     "../../personas/umay/soul.md",
 )
 
 
-def policy_fingerprint() -> str:
+def policy_fingerprint(catalog: dict | None = None) -> str:
     """Identifies the capability policy (and probe) a bridge was verified with.
 
     The launcher records it in the attestation and names the bridge model catalog after it;
@@ -179,6 +181,10 @@ def policy_fingerprint() -> str:
             [hashlib.sha256((here / name).read_bytes()).hexdigest() for name in PROBE_SOURCES],
         ]
     )
+    if catalog and catalog.get("owners"):
+        from .plugin_capabilities import catalog_digest
+
+        material += catalog_digest(catalog)
     return hashlib.sha256(material.encode()).hexdigest()
 
 
@@ -187,7 +193,9 @@ def catalog_file_name(fingerprint: str | None = None) -> str:
     return f"model-catalog-{fingerprint or policy_fingerprint()}.json"
 
 
-def bridge_problem(config_read: dict[str, Any]) -> str | None:
+def bridge_problem(
+    config_read: dict[str, Any], catalog_definition: dict | None = None
+) -> str | None:
     """Why the effective configuration of a running bridge (``config/read``) is not the
     verified policy, or None. Checked by the chat before any thread exists."""
     config = config_read.get("config") or {}
@@ -195,7 +203,9 @@ def bridge_problem(config_read: dict[str, Any]) -> str | None:
         return "unexpected bridge model settings"
     catalog = config.get("model_catalog_json")
     # The bridge may run on Windows while the application runs in a Linux container.
-    if not isinstance(catalog, str) or re.split(r"[\\/]", catalog)[-1] != catalog_file_name():
+    if not isinstance(catalog, str) or re.split(r"[\\/]", catalog)[-1] != catalog_file_name(
+        policy_fingerprint(catalog_definition)
+    ):
         return "bridge not verified under the current policy"
     features = config.get("features") or {}
     if any(features.get(feature) is not False for feature in DISABLED_FEATURES):

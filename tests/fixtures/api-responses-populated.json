@@ -107,6 +107,7 @@
         ],
         "resting_bpm": 61.0,
         "hrv_ms": 30.0,
+        "hrv_definition": "RMSSD",
         "spo2": 97.5,
         "partial": true,
         "sources": {
@@ -145,6 +146,7 @@
         "sleep_assumptions": [],
         "resting_bpm": null,
         "hrv_ms": null,
+        "hrv_definition": null,
         "spo2": null,
         "partial": false,
         "sources": {
@@ -183,6 +185,7 @@
         "sleep_assumptions": [],
         "resting_bpm": null,
         "hrv_ms": null,
+        "hrv_definition": null,
         "spo2": null,
         "partial": false,
         "sources": {
@@ -553,7 +556,6 @@
     },
     "google": "ok",
     "garmin": "ok",
-    "apple": "off",
     "precedence": {
       "activity": [
         "GARMIN",
@@ -597,6 +599,31 @@
           "pending": 0,
           "unavailable": 0,
           "invalid": 0
+        }
+      }
+    ],
+    "groups": [
+      {
+        "id": "ebe6fb83c03a",
+        "name": "Garmin",
+        "name_key": null,
+        "kind": "device",
+        "connection": "garmin",
+        "members": [
+          "garmin"
+        ],
+        "data_types": [
+          "steps"
+        ],
+        "first_seen": "2026-09-29T12:00:00+00:00",
+        "last_seen": "2026-09-29T12:00:00+00:00",
+        "last_data": null,
+        "status": "kopuk",
+        "previous_names": [],
+        "fingerprints": [],
+        "precedence": {
+          "activity": "primary",
+          "health": "secondary"
         }
       }
     ],

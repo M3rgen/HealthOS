@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import NotNullable, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.state import BackfillJob, JobStatus, SyncState
@@ -52,7 +52,7 @@ async def backfill_status(session: AsyncSession) -> list[BackfillStatus]:
     # Most recent short error (class name + code, never upstream text) per failed group.
     errors: dict[tuple[str, JobStatus], str] = {}
     failed = await session.execute(
-        select(BackfillJob.data_type, BackfillJob.status, BackfillJob.last_error)
+        select(BackfillJob.data_type, BackfillJob.status, NotNullable(BackfillJob.last_error))
         .where(
             BackfillJob.status.in_([JobStatus.failed, JobStatus.abandoned]),
             BackfillJob.last_error.is_not(None),

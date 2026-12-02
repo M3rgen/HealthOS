@@ -64,7 +64,7 @@ async def link_hollow_rows(
         )
     )
     links = []
-    for name, raw_json, digest in rows.tuples():
+    for name, raw_json, digest in rows:
         own = source_id(spec, raw_json)
         if own != name and written.get(own) == digest:
             source = source_fingerprint(raw_json.get("dataSource"))

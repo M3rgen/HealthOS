@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-21T00:00:00Z",
+  "plugins": [
+    {
+      "id": "example.daily",
+      "name": {
+        "tr": "Günlük özet",
+        "en": "Daily summary"
+      },
+      "description": {
+        "tr": "Yerel arşivden günlük özet.",
+        "en": "A daily summary from the local archive."
+      },
+      "repository": "https://github.com/example/healthos-daily",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "tag": "v0.1.0",
+          "commit": "1111111111111111111111111111111111111111",
+          "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "compatibility": {
+            "healthos_min": "0.3.0",
+            "healthos_max_exclusive": "0.4.0",
+            "plugin_api": 1
+          },
+          "publisher": {
+            "owner_id": 17,
+            "repository_id": 42,
+            "repository": "https://github.com/example/healthos-daily"
+          },
+          "migrations": [
+            {
+              "path": "migrations/versions/p001_initial.py",
+              "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+            }
+          ]
+        },
+        {
+          "version": "0.0.9",
+          "tag": "v0.0.9",
+          "commit": "4444444444444444444444444444444444444444",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "compatibility": {
+            "healthos_min": "0.3.0",
+            "healthos_max_exclusive": "0.4.0",
+            "plugin_api": 1
+          },
+          "publisher": {
+            "owner_id": 17,
+            "repository_id": 42,
+            "repository": "https://github.com/example/healthos-daily"
+          },
+          "migrations": []
+        }
+      ],
+      "publisher": {
+        "owner_id": 17,
+        "repository_id": 42,
+        "repository": "https://github.com/example/healthos-daily"
+      },
+      "listed": true,
+      "security_status": [
+        {
+          "version": "0.0.9",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "state": "revoked",
+          "reason": {
+            "en": "Incorrect export destination.",
+            "tr": "Hatalı dışa aktarma hedefi."
+          },
+          "changed_at": "2026-11-21T00:00:00Z",
+          "replacement_version": "0.1.0"
+        }
+      ]
+    }
+  ],
+  "generation": 2
+}

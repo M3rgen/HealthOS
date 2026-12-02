@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.manual import ManualMeasurement
 from app.schemas.dashboard import Measurement, MeasurementFlag
-from app.services.archive.manual_flags import active_flags, excluded_measurements, record_flag
+from app.services.archive import active_flags, excluded_measurements, record_flag
 
 from .manual_validation import validate_measurement
 
@@ -21,7 +21,7 @@ class MeasurementNotFound(LookupError):
     """No manual measurement has the requested id."""
 
 
-def latest_measurements(metric: str, stop: datetime) -> Select[tuple[ManualMeasurement]]:
+def latest_measurements(metric: str, stop: datetime) -> Select[ManualMeasurement]:
     """Eligible rows at the latest measurement time strictly before ``stop``.
 
     Entry time never makes a backdated measurement newer. Test flags are excluded before

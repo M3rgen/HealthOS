@@ -44,7 +44,7 @@ test('programmatic build and direct CLI enforce production config in alternative
   assert.ok(result.output.some(item => item.fileName === 'index.html'));
   const compiled = cli(root, path.join(root, 'ci-alternative-dist'));
   assert.equal(compiled.status, 0, compiled.log);
-  assert.match(compiled.log, /initial JS: raw \d+ B; gzip \d+ B; gzip limit 51310 B \(enforced\)/);
+  assert.match(compiled.log, /initial JS: raw \d+ B; gzip \d+ B; gzip limit 53088 B \(enforced\)/);
   assert.match(compiled.log, /initial CSS: raw \d+ B; gzip \d+ B; gzip limit 20000 B \(enforced\)/);
   assert.match(compiled.log, /deferred JS: raw \d+ B; gzip \d+ B; gzip limit 170000 B \(enforced\)/);
 });
@@ -57,7 +57,7 @@ for (const kind of ['JS', 'CSS']) {
     writeFileSync(file, readFileSync(file, 'utf8') + padding);
     const result = cli(root, path.join(root, 'oversized-dist'));
     assert.notEqual(result.status, 0, result.log);
-    assert.match(result.log, new RegExp(`Initial ${kind} gzip budget exceeded: measured \\d+ B > limit ${kind === 'JS' ? 51310 : 20000} B`));
+    assert.match(result.log, new RegExp(`Initial ${kind} gzip budget exceeded: measured \\d+ B > limit ${kind === 'JS' ? 53088 : 20000} B`));
   });
 }
 

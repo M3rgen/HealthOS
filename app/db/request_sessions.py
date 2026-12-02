@@ -1,8 +1,9 @@
-"""Transaction-local limits belong only to HTTP read sessions, never shared factories.
+"""Transaction-local limits belong only to the sessions a caller limits, never shared factories.
 
 This layer knows nothing of HTTP. The API layer decides which requests are limited (it sets
 ``read_limit`` for FastAPI's ``get_session`` or passes ``seconds``) and turns ``ReadTimedOut``
-into its responses.
+into its responses. The Overview warm-up limits its reads with a ceiling of its own and logs
+its timeouts itself (app/services/dashboard_views/overview_warmup.py).
 """
 
 import logging
@@ -34,7 +35,13 @@ class ReadTimedOut(Exception):
 
 
 @asynccontextmanager
-async def limited_session(sessions: SessionFactory, seconds: int) -> AsyncIterator[AsyncSession]:
+async def limited_session(
+    sessions: SessionFactory, seconds: int, *, timeout_event: str | None = "API_READ_TIMEOUT"
+) -> AsyncIterator[AsyncSession]:
+    """A session whose every transaction runs under ``statement_timeout = seconds`` (0: none).
+
+    A cancelled statement rolls back, is logged as ``timeout_event`` (unless ``None``) and
+    raises ``ReadTimedOut``."""
     async with sessions() as session:
 
         def limit_transaction(
@@ -62,7 +69,8 @@ async def limited_session(sessions: SessionFactory, seconds: int) -> AsyncIterat
                 raise
             # Clear PostgreSQL's aborted transaction before returning the connection.
             await session.rollback()
-            log_event(logger, "API_READ_TIMEOUT", statement_timeout_seconds=seconds)
+            if timeout_event is not None:
+                log_event(logger, timeout_event, statement_timeout_seconds=seconds)
             raise ReadTimedOut(seconds) from None
         finally:
             if seconds:

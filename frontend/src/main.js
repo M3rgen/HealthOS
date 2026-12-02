@@ -23,22 +23,25 @@ import { setupMeasurementFlags } from './measurement-flags.js';
 import { setupMeasurementList } from './measurement-list.js';
 import { setupMeasurements } from './measurements.js';
 import { setupMetricHistory } from './metric-history.js';
-import { createNotice } from './notice.js';
+import { createNotice, readerNotice } from './notice.js';
 import { paintCards, paintCardsFailed } from './overview-cards.js';
 import { setupOverviewTabs } from './overview-tabs.js';
 import { setupPages } from './pages.js';
 import { setPageStatus } from './page-status.js';
 import { createPolling } from './polling.js';
+import { setupPluginShell } from './plugin-shell.js';
+import { setupProfileSex, showFigure } from './profile-sex.js';
 import { setupProfileValues } from './profile-values.js';
 import { state } from './state.js';
 import { setupScrollFocus } from './scroll-focus.js';
+import { setupSystemGroups } from './system-groups.js';
 import { setupSyncAction } from './sync-action.js';
-import { setupSystemPage } from './system-page.js';
 
 renderIcons();
 setupScrollFocus();
 setupAppearance();
 setupOverviewTabs(/** @type {HTMLElement} */ (document.querySelector('.overview-grid')));
+setupSystemGroups();
 setupLanguageSelect();
 
 const notices = createNotice({
@@ -55,6 +58,13 @@ const notice = (message, error = false, source = 'general', detail = '', action 
   notices.show(message, { error, source, detail, action });
 const clearNotice = (/** @type {string[]} */ ...sources) => notices.clear(...sources);
 
+/** @param {import('./state.js').DashboardData | null} data */
+function showReaderNotice(data) {
+  const message = state.activePage === 'overview' && readerNotice(data?.unavailable_readers);
+  if (!message) clearNotice('dashboard-readers');
+  else if (!notices.source || notices.source === 'dashboard-readers') notice(message, false, 'dashboard-readers');
+}
+
 const getZone = () => state.zone;
 const getToday = () => todayKey(state.zone);
 
@@ -66,6 +76,8 @@ const settings = setupDisplaySettings({
 });
 const body = setupBodyLoader($('body-model'), { getMotion: () => state.motion });
 const profileValues = setupProfileValues({ iconMarkup, getZone });
+// This browser's copy of the profile's sex picks the figure at once; the server's answer follows.
+const profileSex = setupProfileSex({ onChange: sex => showFigure(body, sex), notice, clearNotice });
 setupChat(getZone);
 setupMetricHistory(getZone);
 setupHistoryRows();
@@ -84,6 +96,7 @@ const measurements = setupMeasurementList({ request, notice, clearNotice });
 // look like an archive of dashes (styles/overview-metrics.css).
 $('overview').setAttribute('aria-busy', 'true');
 const firstAnswer = () => $('overview').setAttribute('aria-busy', 'false');
+const plugins = setupPluginShell();
 const dashboard = createDashboardData({
   request,
   fetchHealth,
@@ -118,12 +131,20 @@ const dashboard = createDashboardData({
   notice,
   clearNotice,
   onHealthFirstKnown() {
-    if (state.activePage === 'system') system.load();
+    if (state.activePage === 'system') loadSystem();
   },
-  afterRefresh: () => calendar.update(),
+  afterRefresh: () => { showReaderNotice(state.data); calendar.update(); plugins.update(); },
   retry: () => refreshPage(),
 });
-const system = setupSystemPage({ request, notice, clearNotice, refresh: dashboard.refresh });
+/** @type {Promise<ReturnType<typeof import('./system-page.js').setupSystemPage>>|undefined} */
+let system;
+function loadSystem() {
+  if ($('system-panels').hidden) return;
+  system ??= import('./system-page.js').then(module =>
+    module.setupSystemPage({ request, refresh: dashboard.refresh }));
+  return system.then(page => { if (state.activePage === 'system') return page.load(); })
+    .catch(() => { system = undefined; pageOutdated(); });
+}
 const planFormat = { civilDate, civilParts, shiftDay, number };
 const loadPlan = () => import('./plan.js')
   .then(module => module.loadPlan({ notice, request, getToday, format: planFormat }))
@@ -137,14 +158,14 @@ const workoutOptions = {
 const loadWorkouts = () => import('./workouts.js').then(module => module.loadWorkouts(workoutOptions)).catch(pageOutdated);
 async function refreshPage() {
   await dashboard.refresh();
-  if (state.activePage === 'system') await system.load();
+  if (state.activePage === 'system') await loadSystem();
   if (state.activePage === 'sports') await loadWorkouts();
   if (state.activePage === 'plan') await loadPlan();
 }
 
-const pageLoaders = { plan: loadPlan, measurements: measurements.load, system: system.load, sports: loadWorkouts };
+const pageLoaders = { plan: loadPlan, measurements: measurements.load, system: loadSystem, sports: loadWorkouts };
 setupPages({
-  onChange: () => body.updateMotion(),
+  onChange: () => { showReaderNotice(state.data); body.updateMotion(); plugins.show(); },
   loaders: pageLoaders,
   // The system page waits for /health on a load: onHealthFirstKnown, or the check after the first refresh.
   firstLoaders: { plan: loadPlan, measurements: measurements.load, sports: loadWorkouts },
@@ -169,12 +190,15 @@ document.addEventListener('healthos:retry', () => {
 // Polling starts before the first load: a failed first load still has its retries.
 const polling = createPolling(
   async () => {
+    const profile = profileSex.sync(); // In parallel: the figure's answer never delays the data.
     await settings.applyRemote(await settings.sync());
     await refreshPage();
+    await profile;
   },
   { paused: () => document.hidden || $('measurement-dialog').open },
 );
 polling.start();
+window.addEventListener('healthos:plugin-wake', () => dashboard.refresh());
 // Back on a tab that was hidden past a tick: the cards and today's date catch up at once.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) polling.catchUp(); });
 window.addEventListener('pagehide', () => polling.stop());
@@ -198,7 +222,9 @@ window.addEventListener('vite:preloadError', pageOutdated);
 
 // Asked in parallel with the first refresh, so the first paint never waits for it.
 const firstDisplaySync = settings.sync();
+const firstProfileSync = profileSex.sync();
 await dashboard.refresh();
 // Opened at #/system with the service down: onHealthFirstKnown never fired.
-if (state.activePage === 'system' && !state.health) system.load();
+if (state.activePage === 'system' && !state.health) loadSystem();
 await settings.applyRemote(await firstDisplaySync);
+await firstProfileSync;

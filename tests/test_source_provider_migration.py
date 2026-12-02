@@ -67,14 +67,14 @@ def test_upgrade_adds_two_columns_per_table_and_keeps_rows_triggers_and_views(da
                 "'2026-11-07 00:00:00', 1234, 0, '2026-11-07 00:00:00', '2026-11-07 00:00:00')"
             )
         )
-        objects = set(connection.execute(OBJECTS).tuples())
+        objects = set(connection.execute(OBJECTS))
         columns = {
             table: {column["name"] for column in inspect(connection).get_columns(table)}
             for table in _migration().TABLES
         }
     command.upgrade(config, REVISION)
     with engine.connect() as connection:
-        assert set(connection.execute(OBJECTS).tuples()) == objects  # nothing rebuilt or lost
+        assert set(connection.execute(OBJECTS)) == objects  # nothing rebuilt or lost
         for table in _migration().TABLES:
             names = {column["name"] for column in inspect(connection).get_columns(table)}
             assert names - columns[table] == {"provider", "source_record_id"}, table

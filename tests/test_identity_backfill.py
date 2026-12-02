@@ -28,6 +28,7 @@ from support.identity import archive_with_duplicates
 from typer.testing import CliRunner
 
 from app.models.identity_tables import RawHealthDataIdentity, RawHealthDataSupersession
+from app.models.raw_seen import last_seen
 from app.models.raw_versions import RawHealthDataEvent
 from app.models.state import RawHealthData
 from app.parsers.common import temporal
@@ -68,16 +69,12 @@ async def test_backfill_links_duplicates_once_and_dry_run_writes_nothing(session
     assert result["heart-rate"].superseded_marked == 0
     async with sessions() as session:
         events = (
-            (
-                await session.execute(
-                    select(RawHealthDataEvent.raw_id, RawHealthDataEvent.event).where(
-                        RawHealthDataEvent.event == "identity-merged"
-                    )
+            await session.execute(
+                select(RawHealthDataEvent.raw_id, RawHealthDataEvent.event).where(
+                    RawHealthDataEvent.event == "identity-merged"
                 )
             )
-            .tuples()
-            .all()
-        )
+        ).all()
         lone = await session.get(RawHealthData, ids["lone-deleted"])
     assert sorted(raw_id for raw_id, _ in events) == sorted(expected)
     assert lone is not None and lone.source_deleted_at is not None  # a real deletion stays
@@ -126,7 +123,11 @@ async def test_store_after_backfill_follows_the_links(sessions, clock) -> None:
         renamed = await session.get(RawHealthData, ids["renamed-new"])
         plain = await session.get(RawHealthData, ids["plain"])
         growing = await session.get(RawHealthData, ids["sedentary-45"])
-    assert renamed is not None and renamed.last_seen_at.replace(tzinfo=UTC) == clock.now
+        # Returned unchanged: a sighting (raw_health_data_seen), not a rewrite of the row.
+        renamed_seen = await session.scalar(
+            select(last_seen(RawHealthData)).where(RawHealthData.id == ids["renamed-new"])
+        )
+    assert renamed is not None and renamed_seen.replace(tzinfo=UTC) == clock.now
     assert plain is not None and plain.raw_json == steps(41, source=phone(PACKAGE))
     assert growing is not None and temporal(SEDENTARY, growing.raw_json)[1] == T0 + timedelta(
         hours=1

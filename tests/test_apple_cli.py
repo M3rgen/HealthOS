@@ -1,138 +1,210 @@
-"""healthos apple-token, apple-import, apple-status and apple-normalize (synthetic)."""
-
-from __future__ import annotations
+"""The flat Apple commands use the same settings, archive and status as HTTP."""
 
 import asyncio
 import json
 import stat
+from unittest.mock import Mock
 
 import pytest
-from apple_fixtures import export_zip, full_export
 from cli_records import cli_database as cli_database
-from sqlalchemy import func, select
+from sqlalchemy import select
+from support.apple_import import HEAD, TAIL, count, xml, zipped
+from support.apple_receiver import AUTH, UI_TOKEN, build, client, payload
 from typer.testing import CliRunner
 
 from app.cli import main as cli
 from app.core.config import Settings
-from app.models.apple import AppleImport, AppleRawRecord
+from app.core.receiver_endpoints import APPLE_RECEIVER_PATH
+from app.models.apple import AppleImport, ApplePayload, AppleRawRecord
+from app.models.health import Steps
+from app.services.providers.apple_import import apple_ownership
 
 RUNNER = CliRunner()
 
 
 @pytest.fixture
-def settings(monkeypatch, tmp_path):
-    value = Settings(
-        _env_file=None,
-        app_env="test",
-        codex_bridge_token=None,
-        apple_receiver_token_file=tmp_path / "secrets" / "apple-token",
+def select_source(monkeypatch):
+    def select(selection="apple", **limits):
+        settings = Settings(_env_file=None, app_env="test", healthos_sources=selection, **limits)
+        monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    return select
+
+
+def test_token_file_is_private_exclusive_and_never_printed(select_source, tmp_path):
+    target = tmp_path / "fixture-private" / "receiver"
+    select_source("none", apple_receiver_token_file=target)
+    created = RUNNER.invoke(cli.app, ["apple-token"])
+    assert created.exit_code == 0
+    first = target.read_text().strip()
+    assert len(first) == 43 and first not in created.output and str(target) not in created.output
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+    exists = RUNNER.invoke(cli.app, ["apple-token", "--file", str(target)])
+    assert (
+        exists.exit_code == 1 and first not in exists.output and target.read_text().strip() == first
     )
-    monkeypatch.setattr(cli, "get_settings", lambda: value)
-    return value
-
-
-def mode(path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
-def test_token_is_created_private_and_printed_once(settings):
-    result = RUNNER.invoke(cli.app, ["apple-token"])
-    assert result.exit_code == 0, result.output
-    target = settings.apple_receiver_token_file
-    token = target.read_text().strip()
-    assert len(token) >= 43
-    assert mode(target) == 0o600
-    assert mode(target.parent) == 0o700
-    assert f"Authorization: Bearer {token}" in result.stdout
-    assert result.stdout.count(token) == 1
-    # No temporary file is left next to it.
-    assert [item.name for item in target.parent.iterdir()] == [target.name]
-
-
-def test_existing_token_is_kept_without_rotate(settings):
-    assert RUNNER.invoke(cli.app, ["apple-token"]).exit_code == 0
-    target = settings.apple_receiver_token_file
-    before = target.read_text()
-    refused = RUNNER.invoke(cli.app, ["apple-token"])
-    assert refused.exit_code == 1
-    assert "--rotate" in refused.stderr
-    assert target.read_text() == before
     rotated = RUNNER.invoke(cli.app, ["apple-token", "--rotate"])
-    assert rotated.exit_code == 0
-    after = target.read_text()
-    assert after != before
-    assert mode(target) == 0o600
-    assert after.strip() in rotated.stdout
+    second = target.read_text().strip()
+    assert rotated.exit_code == 0 and len(second) == 43 and first != second
+    assert second not in rotated.output and stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
-def test_token_file_option_overrides_the_setting(settings, tmp_path):
-    target = tmp_path / "elsewhere" / "token"
-    result = RUNNER.invoke(cli.app, ["apple-token", "--file", str(target)])
-    assert result.exit_code == 0, result.output
-    assert mode(target) == 0o600
-    assert not settings.apple_receiver_token_file.exists()
+def test_token_rotation_replaces_symlink_without_writing_its_target(select_source, tmp_path):
+    select_source("none")
+    assert RUNNER.invoke(cli.app, ["apple-token"]).exit_code == 2
+    protected = tmp_path / "protected"
+    protected.write_text("synthetic-existing-content")
+    link = tmp_path / "link"
+    link.symlink_to(protected)
+    command = ["apple-token", "--file", str(link)]
+    assert RUNNER.invoke(cli.app, command).exit_code == 1
+    assert RUNNER.invoke(cli.app, [*command, "--rotate"]).exit_code == 0
+    assert not link.is_symlink() and protected.read_text() == "synthetic-existing-content"
 
 
-async def _counts(sessions):
-    async with sessions() as session:
-        records = await session.scalar(select(func.count()).select_from(AppleRawRecord))
-        imports = (await session.scalars(select(AppleImport))).all()
-    return records, imports
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["apple-import", "synthetic-missing.xml"],
+        ["apple-status"],
+        ["apple-normalize"],
+        ["apple-replay-pending"],
+    ],
+)
+def test_disabled_commands_exit_before_accessing_file_or_database(select_source, monkeypatch, args):
+    select_source("none")
+    sessions = Mock(side_effect=AssertionError("database should not be opened"))
+    monkeypatch.setattr(cli.context, "session_factory", sessions)
+    result = RUNNER.invoke(cli.app, args)
+    assert result.exit_code == 2
+    assert result.stderr == "Apple Sağlık kaynağı bu kurulumda kapalı.\n"
+    sessions.assert_not_called()
 
 
-def test_import_of_a_zip_and_again(settings, cli_database, tmp_path):
-    path = tmp_path / "export.zip"
-    path.write_bytes(export_zip(full_export()))
-    first = RUNNER.invoke(cli.app, ["apple-import", str(path)])
-    assert first.exit_code == 0, first.output
-    result = json.loads(first.stdout)
-    assert result["status"] == "done" and result["origin"] == "cli"
-    assert result["filename"] == "export.zip"
-    assert result["summary"]["format"] == "zip"
-    assert result["records_new"] == result["records_read"] > 5
-    again = RUNNER.invoke(cli.app, ["apple-import", str(path)])
-    assert again.exit_code == 0, again.output
-    assert json.loads(again.stdout)["records_new"] == 0
-    records, imports = asyncio.run(_counts(cli_database))
-    assert records == result["records_new"]
-    assert [item.status for item in imports] == ["done", "done"]
-
-    status = RUNNER.invoke(cli.app, ["apple-status"])
-    assert status.exit_code == 0, status.output
-    report = json.loads(status.stdout)
-    assert report["receiver"] == {
-        "enabled": False,
-        "token_file_present": False,
-        "endpoint_configured": False,
-    }
-    assert len(report["imports"]) == 2
-
-    normalized = RUNNER.invoke(cli.app, ["apple-normalize"])
-    assert normalized.exit_code == 0, normalized.output
-    stats = json.loads(normalized.stdout)
-    # Everything was normalized during the import already.
-    assert stats["inserted"] == 0 and stats["updated"] == 0
-    since = RUNNER.invoke(cli.app, ["apple-normalize", "--since", "2026-11-01"])
-    assert since.exit_code == 0, since.output
-    bad = RUNNER.invoke(cli.app, ["apple-normalize", "--since", "yesterday"])
-    assert bad.exit_code == 2
-
-
-def test_import_of_a_bare_xml(settings, cli_database, tmp_path):
-    path = tmp_path / "export.xml"
-    path.write_bytes(full_export())
+@pytest.mark.parametrize("archive", [False, True])
+def test_import_reimport_status_and_replay(select_source, cli_database, tmp_path, archive):
+    select_source()
+    path = tmp_path / ("synthetic.zip" if archive else "synthetic.xml")
+    path.write_bytes(zipped(xml(2)) if archive else xml(2))
     result = RUNNER.invoke(cli.app, ["apple-import", str(path)])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["summary"]["format"] == "xml"
+    first = json.loads(result.stdout)
+    assert (first["status"], first["origin"], first["filename"]) == ("done", "cli", path.name)
+    assert first["summary"]["format"] == ("zip" if archive else "xml")
+    assert first["records_new"] == first["rows_written"] == 2
+    result = RUNNER.invoke(cli.app, ["apple-import", str(path)])
+    assert result.exit_code == 0, result.output
+    second = json.loads(result.stdout)
+    assert second["records_new"] == second["rows_written"] == 0
+    result = RUNNER.invoke(cli.app, ["apple-status"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "running": None,
+        "imports": [second, first],
+        "receiver": [],
+        "pending_payloads": 0,
+    }
+    result = RUNNER.invoke(cli.app, ["apple-normalize", "--since", "2096-01-04"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["unchanged"] == 2
 
 
-def test_import_refuses_what_is_not_an_export(settings, cli_database, tmp_path):
-    missing = RUNNER.invoke(cli.app, ["apple-import", str(tmp_path / "nothing.zip")])
-    assert missing.exit_code == 2
-    garbage = tmp_path / "notes.xml"
-    garbage.write_text("<notes><unclosed></notes>")
-    result = RUNNER.invoke(cli.app, ["apple-import", str(garbage)])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_replay_pending_phone_body_once(
+    select_source, cli_database, monkeypatch, tmp_path, malformed
+):
+    select_source()
+    sessions = cli_database
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    body = b'{"data":' if malformed else payload("Synthetic-Replay-Fixture")
+    tables = (ApplePayload, AppleRawRecord, Steps, AppleImport)
+
+    async def table_counts():
+        return tuple([await count(sessions, table) for table in tables])
+
+    async def deliver(headers):
+        async with client(app) as phone:
+            return await phone.post(APPLE_RECEIVER_PATH, headers=headers, content=body)
+
+    async def leave_pending():
+        async with apple_ownership(sessions) as owner:
+            assert owner is not None
+            busy = await deliver(AUTH | {"Automation-Aggregation": "hour"})
+            assert busy.status_code == 503 and busy.headers["retry-after"] == "30"
+        assert await table_counts() == (1, 0, 0, 0)
+
+    async def status():
+        async with client(app, "http://localhost") as local:
+            response = await local.get(
+                "/api/apple/status", headers={"Authorization": f"Bearer {UI_TOKEN}"}
+            )
+        assert response.status_code == 200
+        return response.json()
+
+    asyncio.run(leave_pending())
+    pending = {"running": None, "imports": [], "receiver": [], "pending_payloads": 1}
+    assert asyncio.run(status()) == pending
+    assert json.loads(RUNNER.invoke(cli.app, ["apple-status"]).stdout) == pending
+
+    result = RUNNER.invoke(cli.app, ["apple-replay-pending"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"processed": int(not malformed), "invalid": int(malformed)}
+    expected = (1, 0, 0, 1) if malformed else (1, 1, 1, 1)
+    assert asyncio.run(table_counts()) == expected
+    completed = asyncio.run(status())
+    assert completed["pending_payloads"] == 0
+    [receipt] = completed["receiver"]
+    assert (receipt["status"], receipt["error"]) == (
+        ("failed", "format") if malformed else ("done", None)
+    )
+
+    again = RUNNER.invoke(cli.app, ["apple-replay-pending"])
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.stdout) == {"processed": 0, "invalid": 0}
+    duplicate = asyncio.run(deliver(AUTH | {"Automation-Aggregation": "day"}))
+    assert duplicate.status_code == 200 and duplicate.json() == {"status": "duplicate"}
+    assert asyncio.run(table_counts()) == expected
+    assert asyncio.run(status()) == completed
+
+    async def check_archive():
+        async with sessions() as session:
+            (stored,) = await session.scalars(select(ApplePayload))
+            (recorded,) = await session.scalars(select(AppleImport))
+            assert stored.body == body and stored.headers["automation-aggregation"] == "hour"
+            assert recorded.summary["payload_id"] == stored.id and recorded.bytes_read == len(body)
+            if not malformed:
+                (raw,) = await session.scalars(select(AppleRawRecord))
+                assert raw.payload_id == stored.id and raw.body["aggregation"] == "hour"
+                assert recorded.records_new == recorded.rows_written == 1
+
+    asyncio.run(check_archive())
+
+
+@pytest.mark.parametrize(
+    "kind, expected",
+    [
+        ("malformed", "dışa aktarması okunamadı"),
+        ("upload", "yükleme boyutu"),
+        ("decompressed", "Açılan dosya boyut"),
+    ],
+)
+def test_cli_failure_exposes_no_input_paths_or_xml(
+    select_source, cli_database, tmp_path, kind, expected
+):
+    select_source(apple_import_max_upload_bytes=2**20, apple_import_max_uncompressed=2**20)
+    path = tmp_path / "synthetic.xml"
+    large = HEAD + b" " * 2**20 + TAIL
+    body = {
+        "malformed": b"<HealthData><ConfidentialFixture></HealthData>",
+        "upload": large,
+        "decompressed": zipped(large),
+    }[kind]
+    path.write_bytes(body)
+    result = RUNNER.invoke(cli.app, ["apple-import", str(path)])
     assert result.exit_code == 1
-    assert "okunamadı" in result.stderr
-    _, imports = asyncio.run(_counts(cli_database))
-    assert [item.status for item in imports] == ["failed"]
+    assert expected in result.stderr
+    assert "ConfidentialFixture" not in result.output and str(tmp_path) not in result.output
+    result = RUNNER.invoke(cli.app, ["apple-status"])
+    status = json.loads(result.stdout)
+    assert status["running"] is None and status["imports"][0]["status"] == "failed"

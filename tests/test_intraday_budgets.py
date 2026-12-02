@@ -23,8 +23,8 @@ from app.services.interpretation import health_interpretation
 from app.services.interpretation import interpretation_cells as cells_service
 from app.services.interpretation import interpretation_intraday as intraday
 from app.services.interpretation.interpretation_types import Interpretation, Refusal
+from app.services.readers import read_current_steps
 from app.services.readers.current_heart import current_heart_rate
-from app.services.readers.current_steps import current_steps
 
 
 def heart(name, offset, value):
@@ -88,7 +88,7 @@ async def test_current_multifield_correction_and_alias_recovery(
     )
     recovery[key].pop(fields[0])  # Missing primary; the last alias supplies measured zero.
     recovery[key].update({fields[1]: False, fields[2]: 0})
-    reader = current_steps if is_steps else current_heart_rate
+    reader = read_current_steps if is_steps else current_heart_rate
     model, column = (Steps, "count") if is_steps else (HeartRate, "bpm")
     for record, measurement in ((original, 77), (corrected, expected), (recovery, 0)):
         stored = await store(sessions, kind, record)

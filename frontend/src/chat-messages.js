@@ -1,5 +1,6 @@
 // The chat log: one bubble per message, streamed answers shown as plain text and turned into
 // sanitized Markdown once complete, with the reader's focus and scroll kept.
+import { createToolConfirmations } from './chat-confirmations.js';
 import { createFramePainter, summarize } from './chat-stream.js';
 import { createAnswerFormatter } from './chat-markdown.js';
 import { createTransfer } from './chat-transfer.js';
@@ -101,23 +102,9 @@ function openTurnSection() {
   return section;
 }
 
-export function createChatMessages() {
-  /** @type {Map<string, HTMLElement>} */
-  const items = new Map();
-  /** @type {WeakMap<HTMLElement, string>} */
-  const latestText = new WeakMap();
-  /** @type {HTMLElement | null} */
-  let turnContainer = null;
-  /** @type {ReturnType<typeof createTransfer> | null} */
-  let transfer = null;
-  const answers = createAnswerFormatter(latestText);
-  const stream = createAnswerStream({
-    paintPlain: (id, text) => append('assistant', text, id, { plain: true }),
-    paintFinal: (id, text) => append('assistant', text, id),
-  });
-
-  /** @param {'user'|'assistant'} role @param {string} [id] */
-  function contentFor(role, id) {
+/** @param {Map<string, HTMLElement>} items @param {HTMLElement | null} turnContainer
+ * @param {'user'|'assistant'} role @param {string} [id] */
+  function contentFor(items, turnContainer, role, id) {
     const existing = id ? items.get(id) : undefined;
     if (existing) return existing;
     const { message, content } = createBubble(role);
@@ -127,10 +114,26 @@ export function createChatMessages() {
     return content;
   }
 
+export function createChatMessages() {
+  /** @type {Map<string, HTMLElement>} */
+  const items = new Map();
+  /** @type {WeakMap<HTMLElement, string>} */
+  const latestText = new WeakMap();
+  /** @type {HTMLElement | null} */
+  let turnContainer = null;
+  /** @type {ReturnType<typeof createTransfer> | null} */
+  let transfer = null;
+  const confirmations = createToolConfirmations();
+  const answers = createAnswerFormatter(latestText);
+  const stream = createAnswerStream({
+    paintPlain: (id, text) => append('assistant', text, id, { plain: true }),
+    paintFinal: (id, text) => append('assistant', text, id),
+  });
+
   /** @param {'user'|'assistant'} role @param {string} text @param {string} [id] @param {{plain?: boolean}} [options] */
   function append(role, text, id, { plain = false } = {}) {
     const reading = logHasFocus();
-    const content = contentFor(role, id);
+    const content = contentFor(items, turnContainer, role, id);
     content.classList.toggle('is-streaming', plain);
     latestText.set(content, text);
     if (role === 'assistant' && !plain) answers.show(content, text);
@@ -146,15 +149,19 @@ export function createChatMessages() {
   return {
     loadFormatter: answers.load,
     append,
-    finishStreams: stream.finish,
+    finishStreams() { confirmations.close(); stream.finish(); },
+    /** @param {Record<string, unknown>} event */
+    propose(event) { if (turnContainer) { confirmations.show(turnContainer, event); scrollToEnd(); } },
     /** A connection ended: the running turn's parts stop listening. */
     disconnect() {
+      confirmations.close();
       forgetAnswers();
       transfer?.disconnect();
       turnContainer = null;
       transfer = null;
     },
     beginTurn() {
+      confirmations.close();
       forgetAnswers();
       turnContainer = openTurnSection();
       transfer = createTransfer(turnContainer);
@@ -166,6 +173,7 @@ export function createChatMessages() {
     /** @param {string} status */
     announce(status) { announceAnswer(status, stream.lastId() && items.get(/** @type {string} */ (stream.lastId()))?.textContent); },
     clearAll() {
+      confirmations.close();
       stream.discard();
       document.querySelectorAll('.chat-turn, .chat-message, .chat-boundary').forEach(message => message.remove());
       items.clear();

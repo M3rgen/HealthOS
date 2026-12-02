@@ -1,13 +1,12 @@
 """Source selection shared by startup and the deployment configuration verifier."""
 
 import os
-from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 SOURCE_NAMES = ("google", "garmin", "apple")
-# Sources whose importer ships separately: selecting one in a tree without it imports nothing.
-OPTIONAL_IMPORTERS = {"apple": "app.apple"}
+APPLE_IMPORT_MIN_BYTES = 1024**2
+APPLE_IMPORT_MAX_BYTES = 64 * 1024**3
 
 
 def parse_sources(value: str | list[str]) -> list[str]:
@@ -25,15 +24,6 @@ def selected_sources(value: str | list[str], *, legacy_garmin: bool = False) -> 
     if legacy_garmin and "garmin" not in sources:
         sources.append("garmin")
     return sources
-
-
-def not_installed_sources(selected: list[str]) -> list[str]:
-    """The selected sources whose importer is not part of this installation."""
-    return [
-        source
-        for source in selected
-        if source in OPTIONAL_IMPORTERS and find_spec(OPTIONAL_IMPORTERS[source]) is None
-    ]
 
 
 def safe_database_url(value: str) -> bool:

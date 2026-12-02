@@ -57,6 +57,16 @@
             <div id="body-model" role="img" aria-label="{{i18n:overview.body-model.label}}" data-i18n-aria-label="overview.body-model.label">
               <div class="model-fallback model-loading" aria-hidden="true"><svg viewBox="0 0 120 280" aria-hidden="true"><path fill="#8d8b85" d="M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z"/></svg></div>
             </div>
+            <div class="profile-sex"><button type="button" id="profile-sex" popovertarget="profile-sex-menu" aria-controls="profile-sex-menu" aria-expanded="false"><span class="profile-sex-label" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</span><span id="profile-sex-value"></span><span class="profile-sex-icon" data-icon="chevron-up"></span></button></div>
+            <div id="profile-sex-menu" class="profile-sex-menu" popover="auto" role="group" aria-labelledby="profile-sex-menu-title">
+              <p id="profile-sex-menu-title" class="profile-sex-title" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</p>
+              <div class="profile-sex-options">
+                <button type="button" data-sex="female" aria-pressed="false" data-i18n="overview.kadin">{{i18n:overview.kadin}}</button>
+                <button type="button" data-sex="male" aria-pressed="false" data-i18n="overview.erkek">{{i18n:overview.erkek}}</button>
+                <button type="button" data-sex="" aria-pressed="false" data-i18n="overview.belirtilmedi">{{i18n:overview.belirtilmedi}}</button>
+              </div>
+              <p class="profile-sex-hint" data-i18n="overview.cinsiyetNotu">{{i18n:overview.cinsiyetNotu}}</p>
+            </div>
           </div>
           <div class="profile-values"><div id="profile-values" aria-live="polite"></div><button class="button outline" id="add-measurement"><span class="button-icon amber-icon" data-icon="plus"></span> <span data-i18n="overview.olcumEkle">{{i18n:overview.olcumEkle}}</span></button></div>
         </section>
@@ -149,7 +159,8 @@
       <div class="section-title"><span class="section-icon" data-icon="status"></span><div>
           <h1 data-i18n="system.sistem">{{i18n:system.sistem}}</h1>
           <p data-i18n="system.baglantiVeGorunumTercihleri">{{i18n:system.baglantiVeGorunumTercihleri}}</p>
-        </div><button class="button outline" id="refresh-system"><span class="button-icon" data-icon="sync"></span> <span data-i18n="system.durumuYenile">{{i18n:system.durumuYenile}}</span></button></div>
+        </div><a class="button outline" id="system-plugins" href="#/system/plugins" data-i18n="system.plugins">{{i18n:system.plugins}}</a><a class="button outline" id="plugins-back" href="#/system" hidden data-i18n="system.return">{{i18n:system.return}}</a><button class="button outline" id="refresh-system" aria-label="{{i18n:system.durumuYenile}}" data-i18n-aria-label="system.durumuYenile"><span class="button-icon" data-icon="sync"></span> <span data-i18n="system.durumuYenile">{{i18n:system.durumuYenile}}</span></button></div>
+      <div id="plugin-workspace" hidden></div>
       <div class="system-panels" id="system-panels">
         <div class="system-group" data-group="status" role="group" data-scroll-focus>
         <section class="panel coverage-panel" aria-labelledby="coverage-title">
@@ -164,37 +175,32 @@
           <section class="panel settings-panel"><h2 data-i18n="system.baglanti">{{i18n:system.baglanti}}</h2><div id="source-guide" class="source-guide" hidden></div><dl id="system-details" class="system-details"></dl><div id="google-empty" class="empty-state google-empty" hidden><span class="empty-illustration" aria-hidden="true"></span><p data-i18n="system.googleBaglantisiTamamlanmadiVerileri">{{i18n:system.googleBaglantisiTamamlanmadiVerileri}}</p></div><a href="/auth/google/start" class="button outline" data-i18n="system.googleHesabiniBagla">{{i18n:system.googleHesabiniBagla}}</a><form method="post" action="/logout" class="logout-form"><button type="submit" class="text-link" data-i18n="system.cikisYap">{{i18n:system.cikisYap}}</button></form></section>
         </div>
         <div class="system-group" data-group="devices" role="group" data-scroll-focus>
-        <section class="panel devices-panel" aria-labelledby="devices-title"><div class="panel-heading">
+        <section class="panel device-card devices-panel" aria-labelledby="devices-title"><div class="panel-heading">
             <h2 id="devices-title" data-i18n="system.devices-title">{{i18n:system.devices-title}}</h2>
-            <p id="devices-summary" role="status" data-i18n="system.devices-summary">{{i18n:system.devices-summary}}</p>
-          </div><p id="devices-thresholds" class="fine-print"></p><p id="devices-google-note" class="fine-print" hidden data-i18n="system.devices-google-note">{{i18n:system.devices-google-note}}</p><button type="button" class="button outline" id="devices-retry" hidden data-i18n="system.devices-retry">{{i18n:system.devices-retry}}</button><ul id="devices-list" class="devices-list" aria-label="{{i18n:system.devices-list.label}}" aria-busy="false" hidden data-i18n-aria-label="system.devices-list.label"></ul></section>
-        <section class="panel apple-import-panel" id="apple-import-panel" aria-labelledby="apple-import-title" aria-busy="false">
-          <div class="panel-heading"><h2 id="apple-import-title" data-i18n="system.apple-import-title">{{i18n:system.apple-import-title}}</h2></div>
-          <p id="apple-import-help" class="fine-print" data-i18n="system.apple-import-help">{{i18n:system.apple-import-help}}</p>
-          <div class="apple-import-form"><label for="apple-import-file" class="sr-only" data-i18n="system.apple-import-file">{{i18n:system.apple-import-file}}</label><input type="file" id="apple-import-file" accept=".zip,.xml,application/zip,application/xml,text/xml" /><button type="button" class="button primary" id="apple-import-start" disabled data-i18n="system.apple-import-start">{{i18n:system.apple-import-start}}</button></div>
-          <progress id="apple-import-progress" class="apple-import-progress" max="100" value="0" aria-label="{{i18n:system.apple-import-progress.label}}" hidden data-i18n-aria-label="system.apple-import-progress.label"></progress>
-          <p id="apple-import-status" role="status" aria-live="polite"></p>
-          <p id="apple-import-receiver" class="fine-print"></p>
-        </section>
-        </div>
-        <div class="system-group" data-group="sync" role="group" data-scroll-focus>
-        <section class="panel sync-history">
-          <h2 data-i18n="system.veriTurleri">{{i18n:system.veriTurleri}}</h2>
-          <p class="fine-print" data-i18n="system.esitlemeIslerininDurumuSaatin">{{i18n:system.esitlemeIslerininDurumuSaatin}}</p>
-          <div class="table-scroll" data-scroll-focus role="region" aria-label="{{i18n:system.esitlemeIslerininDurumu.label}}" data-i18n-aria-label="system.esitlemeIslerininDurumu.label">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col" data-i18n="system.veriTuru">{{i18n:system.veriTuru}}</th>
-                  <th scope="col" data-i18n="system.sonBasariliEsitleme">{{i18n:system.sonBasariliEsitleme}}</th>
-                  <th scope="col" data-i18n="system.durum">{{i18n:system.durum}}</th>
-                  <th scope="col" data-i18n="system.kayit">{{i18n:system.kayit}}</th>
-                </tr>
-              </thead>
-              <tbody id="sync-rows"></tbody>
-            </table>
-          </div>
-        </section>
+            <details class="device-status-note">
+              <summary><span id="devices-summary" role="status" data-i18n="system.devices-summary">{{i18n:system.devices-summary}}</span></summary>
+              <p id="devices-thresholds" class="fine-print"></p>
+            </details>
+          </div><p id="devices-google-note" class="fine-print" hidden data-i18n="system.devices-google-note">{{i18n:system.devices-google-note}}</p><button type="button" class="button outline" id="devices-retry" hidden data-i18n="system.devices-retry">{{i18n:system.devices-retry}}</button><ul id="devices-list" class="devices-list" aria-label="{{i18n:system.devices-list.label}}" aria-busy="false" hidden data-i18n-aria-label="system.devices-list.label"></ul></section>
+          <section class="panel device-card apple-import" id="apple-import-panel" aria-labelledby="apple-import-title" hidden>
+            <div class="panel-heading"><h2 id="apple-import-title"></h2></div>
+            <form id="apple-import-form">
+              <p id="apple-import-hint" class="fine-print"></p>
+              <div class="apple-import-picker">
+                <label for="apple-import-file" id="apple-import-label" class="button outline"></label>
+                <span id="apple-import-filename" class="fine-print" aria-hidden="true" dir="auto"></span>
+                <input type="file" id="apple-import-file" aria-describedby="apple-import-hint" accept=".zip,.xml" required>
+              </div>
+              <button class="button outline" id="apple-import-start" type="submit" disabled></button>
+            </form>
+            <progress id="apple-import-progress" aria-labelledby="apple-import-title" hidden></progress>
+            <p id="apple-import-status" class="fine-print" role="status" aria-atomic="true"></p>
+            <p id="apple-import-error" class="fine-print" role="alert"></p>
+            <button class="button outline" id="apple-import-retry" type="button" hidden></button>
+            <h3 id="apple-import-history-title" class="device-name"></h3>
+            <p id="apple-import-empty" class="fine-print" hidden></p>
+            <ul id="apple-import-history" class="devices-list" role="list" aria-labelledby="apple-import-history-title" hidden></ul>
+          </section>
         </div>
         <div class="system-group" data-group="settings" role="group" data-scroll-focus>
           <section class="panel settings-panel"><h2 data-i18n="system.gorunum">{{i18n:system.gorunum}}</h2><label class="setting-row" for="timezone" data-i18n="system.saatDilimi">{{i18n:system.saatDilimi}}<select id="timezone"><option value="auto" data-i18n="system.cihazSaati">{{i18n:system.cihazSaati}}</option><option value="Europe/Istanbul" data-i18n="system.istanbul">{{i18n:system.istanbul}}</option><option value="UTC">UTC</option></select></label><label class="setting-row" for="language" data-i18n="system.dil">{{i18n:system.dil}}<select id="language"><option value="tr" lang="tr" data-i18n="system.turkce">{{i18n:system.turkce}}</option><option value="en" lang="en">English</option></select></label><label class="setting-row" for="model-motion" data-i18n="system.bedenModeliOtomatikDonsun">{{i18n:system.bedenModeliOtomatikDonsun}}<input type="checkbox" id="model-motion" /></label><div class="setting-row"><span data-i18n="system.logoUmayVeArka">{{i18n:system.logoUmayVeArka}}</span><button type="button" class="button outline" id="appearance-open" aria-haspopup="dialog"><span class="button-icon" data-icon="brush"></span> <span data-i18n="system.ozellestir">{{i18n:system.ozellestir}}</span></button></div><p class="fine-print" id="display-preferences-note" role="status" data-i18n="system.display-preferences-note">{{i18n:system.display-preferences-note}}</p><p class="fine-print" id="language-note" data-i18n="system.language-note">{{i18n:system.language-note}}</p></section>

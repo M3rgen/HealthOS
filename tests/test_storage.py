@@ -55,8 +55,9 @@ async def test_daily_date_corrections_archive_http_and_keep_neighbor(sessions, b
             await runner.run(google)
         archived = await stored(sessions)
         assert len(archived) == index + 1 and archived[-1].body == wire and archived[-1].complete
-        # Sync marks an absent unnamed record as source-deleted; backfill keeps it.
-        expected = None if index == 1 and (named or lane == "sync") else 60
+        # A named record is rewritten by its broken revision. An absent unnamed one stays: sync
+        # notes its first complete miss only (pending_misses.py), backfill never marks.
+        expected = None if index == 1 and named else 60
         card = await read(sessions, first, last)
         values = [r["value"] for r in streams(card, "resting_bpm", 0)]
         assert values == ([] if expected is None else [expected])
@@ -189,9 +190,10 @@ async def test_duplicate_ids_in_one_batch_are_upserted_once(sessions, monkeypatc
     original_raw = storage._upsert_raw_many
     original_normalized = storage._upsert_normalized_many
 
-    async def spy_raw(session, rows):
-        seen_batches.append([row["google_data_point_id"] for row in rows])
-        await original_raw(session, rows)
+    async def spy_raw(session, rows, **options):
+        if rows:  # a round folds sightings onto its existing rows first (none here)
+            seen_batches.append([row["google_data_point_id"] for row in rows])
+        return await original_raw(session, rows, **options)
 
     async def spy_normalized(session, model, rows):
         seen_batches.append([row["google_data_point_id"] for row in rows])

@@ -1,31 +1,41 @@
 """Manual and device workout reads, writes and source placement for the dashboard."""
 
+from collections.abc import Sequence
 from datetime import date
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.providers import APPLE, GOOGLE
+from app.core.config import Settings
+from app.core.plugin_sdk import DuplicatePolicy
+from app.core.plugin_types import CandidateKey, ReadWindow, SourceSelection, WorkoutRecord
+from app.core.providers import APPLE
 from app.core.timeutil import as_utc
 from app.models.health import ExerciseSession
 from app.models.identity_queries import plan_each_query
 from app.models.manual import ManualWorkout
 from app.schemas.dashboard import Workout
-from app.services import identities, providers
-from app.services.identities.source_precedence import (
+from app.services import readers
+from app.services.identities import (
     MANUAL,
     PRIMARY,
+    SECONDARY,
     Observation,
     Policy,
     label,
     resolve_sessions,
 )
-from app.services.providers.ingestion_readers import ARCHIVES
-from app.services.readers import Archives
-from app.services.readers.dashboard_window import monthly_window
-from app.services.readers.manual_validation import validate_workout
+from app.services.providers import active_archives, relayed_workouts
+from app.services.readers import (
+    Archives,
+    monthly_window,
+    validate_workout,
+    workout_choices,
+)
+
+from .active_readers import ArchiveSelection, read_policy
 
 
 def workout_dict(row: ManualWorkout | ExerciseSession, source: str) -> Workout:
@@ -53,104 +63,73 @@ def workout_dict(row: ManualWorkout | ExerciseSession, source: str) -> Workout:
     }
 
 
-def relayed_apple_workouts(rows: list[dict]) -> dict[str, str]:
-    """Apple workouts Google also lists: key of the Apple row -> key of the Google row.
-
-    Google relays Apple Health data with the source code ``HEALTH_KIT``, the code Apple's own
-    rows carry, so ``resolve_sessions`` (which never sets one source against itself) would
-    list both. An Apple row that overlaps a Google ``HEALTH_KIT`` row by at least half of the
-    shorter of the two is the same workout: it is folded under that row (the first such by
-    start time) instead of being listed again.
-    """
-    google = sorted(
-        (
-            row
-            for row in rows
-            if row["provider"] == GOOGLE
-            and row["source_code"] == providers.apple_readers.HEALTH_KIT
-        ),
-        key=lambda row: (row["start_time"], str(row["id"])),
-    )
-    folded: dict[str, str] = {}
-    for row in rows:
-        if row["provider"] != APPLE:
-            continue
-        match = next(
-            (
-                other
-                for other in google
-                if providers.apple_readers.overlap_share(
-                    row["start_time"], row["end_time"], other["start_time"], other["end_time"]
-                )
-                >= providers.apple_readers.SAME_WORKOUT
-            ),
-            None,
-        )
-        if match is not None:
-            folded[_workout_key(row)] = _workout_key(match)
-    return folded
-
-
-def _workout_key(row: dict) -> str:
-    return f"{row['source_code']}:{row['provider']}:{row['id']}"
-
-
-def _alternative(row: dict) -> dict:
-    return {
-        "id": row["id"],
-        "source": label(row["source_code"]),
-        "source_code": row["source_code"],
-        "start_time": row["start_time"],
-        "end_time": row["end_time"],
-    }
-
-
 def place_workouts(rows: list[dict], policy: Policy | None = None) -> list[dict]:
     """Label every row's source and place the device rows under the activity policy: a
     session that overlaps a higher-ranked source's session is ``secondary`` and listed among
     that session's ``alternatives``; nothing is merged or summed. Manual rows stay as they are.
-    An Apple workout Google also relays (``relayed_apple_workouts``) is ``secondary`` under
-    the Google row (or under the row that Google row is itself folded under).
     """
     policy = policy or Policy.from_settings()
-    folded = relayed_apple_workouts(rows)
-    placed = [row for row in rows if _workout_key(row) not in folded]
+    if any(row["provider"] == APPLE for row in rows):
+        place_plugin_workouts(rows, policy, ())
+        return rows
     placements = resolve_sessions(
         [
             Observation(
                 row["source_code"],
                 row,
                 provider=row["provider"],
-                record_id=_workout_key(row),
+                record_id=f"{row['source_code']}:{row['id']}",
                 start=row["start_time"],
                 end=row["end_time"],
             )
-            for row in placed
+            for row in rows
         ],
         policy,
     )
-    by_key = {_workout_key(row): row for row in rows}
+    by_key = {f"{row['source_code']}:{row['id']}": row for row in rows}
     for key, row in by_key.items():
-        if key in folded:
-            continue
         placement = placements[key]
         row["source"] = label(row["source_code"])
         row["priority"] = placement.priority
         row["group"] = (
             by_key[placement.group]["id"] if placement.group in by_key else placement.group
         )
-        row["alternatives"] = [_alternative(item.value) for item in placement.alternatives]
-    for key, holder_key in folded.items():
-        row, holder = by_key[key], by_key[holder_key]
-        primary = holder
-        if holder["priority"] == identities.source_precedence.SECONDARY:
-            primary = next((other for other in placed if other["id"] == holder["group"]), holder)
-        row["source"] = label(row["source_code"])
-        row["priority"] = identities.source_precedence.SECONDARY
-        row["group"] = primary["id"]
-        row["alternatives"] = []
-        primary["alternatives"].append(_alternative(row))
+        row["alternatives"] = [
+            {
+                "id": item.value["id"],
+                "source": label(item.source),
+                "source_code": item.source,
+                "start_time": item.value["start_time"],
+                "end_time": item.value["end_time"],
+            }
+            for item in placement.alternatives
+        ]
     return rows
+
+
+def place_plugin_workouts(
+    rows: list[dict[str, Any]], policy: Policy, matchers: Sequence[DuplicatePolicy]
+) -> None:
+    if any(row["provider"] == APPLE for row in rows):
+        matchers = (relayed_workouts, *matchers)
+    place_workout_selection(
+        rows, workout_choices(cast(Sequence[WorkoutRecord], rows), policy, matchers)
+    )
+
+
+def place_workout_selection(rows: list[dict[str, Any]], selection: SourceSelection) -> None:
+    by_key = {CandidateKey(row["source_code"], row["provider"], row["id"]): row for row in rows}
+    for row in rows:
+        row.update(source=label(row["source_code"]), priority=PRIMARY, group=None, alternatives=[])
+    for child, holder in selection.holders:
+        row = by_key[child]
+        row.update(priority=SECONDARY, group=holder.record_id)
+        by_key[holder]["alternatives"].append(
+            {
+                key: row[key]
+                for key in ("id", "source", "source_code", "provider", "start_time", "end_time")
+            }
+        )
 
 
 async def create_workout(session: AsyncSession, values: dict[str, Any]) -> Workout:
@@ -163,15 +142,24 @@ async def create_workout(session: AsyncSession, values: dict[str, Any]) -> Worko
 
 
 async def list_workouts(
-    session: AsyncSession, first: date, zone: ZoneInfo, *, archives: Archives = ARCHIVES
+    session: AsyncSession,
+    first: date,
+    zone: ZoneInfo,
+    *,
+    archives: Archives | None = None,
+    settings: Settings | None = None,
 ) -> list[Workout]:
+    selection = ArchiveSelection.capture(archives, active_archives(settings))
+    snapshot = selection.snapshot
     window = monthly_window(first, zone)
     start, stop = window.start, window.stop
     await plan_each_query(session)
     rows = []
-    for archive in archives:
+    for archive in selection.archives:
         if archive.workouts is not None:
             rows.extend(await archive.workouts(session, start, stop))
+    plugin_window = ReadWindow(start, stop, zone.key)
+    extra = await snapshot.plugins.read(plugin_window, "workouts", Sequence[WorkoutRecord])
     manual = (
         await session.scalars(
             select(ManualWorkout).where(
@@ -180,8 +168,21 @@ async def list_workouts(
             )
         )
     ).all()
-    rows.extend(workout_dict(row, "Manuel") for row in manual)
+    selected, candidates, policies = await snapshot.plugins.workout_inputs(
+        plugin_window,
+        rows,
+        reads=extra,
+        manual_rows=cast(Sequence[WorkoutRecord], [workout_dict(row, "Manuel") for row in manual]),
+        relay_match=relayed_workouts,
+    )
+    rows = cast(list[dict[str, Any]], selected)
     for row in rows:
         row.setdefault("has_track", False)  # Only FIT-backed readers can have a track.
-    place_workouts(rows)
-    return sorted(rows, key=lambda row: row["start_time"], reverse=True)
+    policy = read_policy(settings)
+    if candidates is not None:
+        place_workout_selection(
+            rows, readers.plugin_reading.resolve_workout_choices(candidates, policy, policies)
+        )
+    else:
+        place_workouts(rows, policy)
+    return sorted(cast(list[Workout], rows), key=lambda row: row["start_time"], reverse=True)

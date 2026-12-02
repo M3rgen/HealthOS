@@ -23,6 +23,9 @@
   background: none;
   display: inline-flex;
   align-items: center;
+  /* The 44 px touch minimum (accessibility.css) is wider than short labels ("Plan", "Spor");
+     centre the label in it so the menu row stays centred on its line. */
+  justify-content: center;
   padding: 0 14px;
   font-size: 0.9375rem;
   font-weight: 500;

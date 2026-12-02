@@ -24,9 +24,10 @@ run(async () => {
       await page.route('**/api/dashboard/measurements', route => route.fulfill({
         json: [{ ...fx.measurements[0], id: payload, metric: payload }],
       }));
-      await page.route('**/sync/status', route => route.fulfill({
-        json: [{ ...fx.syncStatus[0], data_type: payload, status: payload }],
-      }));
+      // A device card and its source record carry the payload as names, a connection and a type.
+      await page.route('**/api/devices', route => route.fulfill({ json: { ...fx.devices,
+        devices: [{ ...fx.devices.devices[0], id: marker, name: payload, data_types: [payload] }],
+        groups: [{ ...fx.devices.groups[0], id: marker, name: payload, connection: payload, members: [marker], data_types: [payload] }] } }));
       await page.route('**/api/dashboard/workouts?**', route => route.fulfill({
         json: [{ ...fx.workouts(new URL(route.request().url()).searchParams)[0],
           id: payload, source: payload, source_code: marker, exercise_type: payload, alternatives: [] }],
@@ -70,16 +71,21 @@ run(async () => {
       await page.locator('[data-page="system"]').click();
       // The responsive tab bar is installed on the next layout pass.
       await page.waitForFunction(() => innerWidth > 900 || document.querySelector('#system-panels').hasAttribute('data-tabbed'));
-      await showSystemGroup(page, 'sync');
-      await page.waitForFunction(value => document.querySelector('#sync-rows').textContent.includes(value), payload);
-      assert.equal(await page.locator('#sync-rows td').nth(2).textContent(), payload);
+      await showSystemGroup(page, 'devices');
+      await page.waitForFunction(value => document.querySelector('#devices-list').textContent.includes(value), payload);
+      assert.equal(await page.locator('#devices-list .device-name').textContent(), payload);
+      assert.equal(await page.locator('#devices-list .device-kind').textContent(), payload);
+      await page.locator('#devices-list .device-details').click();
+      assert.equal(await page.locator('#devices-details .device-member-name').textContent(), payload);
+      assert.ok((await page.locator('#devices-details').textContent()).includes(payload));
+      await page.keyboard.press('Escape');
       await contained(page);
       await showSystemGroup(page, 'status');
       await page.locator('#webhook-status-open').click();
       await page.locator('#webhook-status-details dd').first().waitFor();
       assert.ok((await page.locator('#webhook-status-details').textContent()).includes('Bilinmiyor'));
       await contained(page);
-      for (const selector of ['#history-rows', '#measurement-rows', '#workout-rows', '#sync-rows', '#webhook-status-details'])
+      for (const selector of ['#history-rows', '#measurement-rows', '#workout-rows', '#devices-list', '#devices-details', '#webhook-status-details'])
         assert.equal(await page.locator(`${selector} img, ${selector} [onerror]`).count(), 0, selector);
       assert.equal(await page.evaluate(() => Boolean(window.markupUnsafe)), false);
       assert.deepEqual(errors, []);

@@ -5,17 +5,21 @@ by the adapter installed from conftest, never by application startup.
 """
 
 import hashlib
+import sqlite3
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 
+from app.db.metric_history import LOCK_TIMEOUT_MS
 from app.models.raw_versions import RawApiResponse, RawHealthDataVersion
 from app.models.state import RawHealthData
 from app.parsers.identity import google_name, record_identity
 from app.services.identities.identity_backfill_reading import spec_for
+from app.services.readers.coverage_cells import CellsUnusable
 from app.services.readers.measurement_windows import raw_interval_window
+from app.services.readers.step_packets import PacketsUnusable
 from support.sqlite_guards import SQLITE_TRIGGER_SQL
 from support.sqlite_ownership import _SqliteLock
 
@@ -36,12 +40,28 @@ async def granted(*args, **kwargs):
     return True
 
 
+async def projection_write_lock(session):
+    # Take SQLite's single writer lock before comparing raw versions.
+    await session.execute(text("UPDATE plugin_projection_outputs SET row_id = row_id WHERE 0"))
+
+
 async def no_rejections(*args, **kwargs):
     return set()
 
 
 async def no_role_risk(*args, **kwargs):
     return None
+
+
+async def no_step_packets(*args, **kwargs):
+    # Step packets and their triggers exist on PostgreSQL only: reads stay raw.
+    raise PacketsUnusable
+    yield  # pragma: no cover - makes this an async generator, as the PostgreSQL reader
+
+
+async def no_coverage_cells(*args, **kwargs):
+    # Coverage cells and their triggers exist on PostgreSQL only: reads stay raw.
+    raise CellsUnusable
 
 
 @asynccontextmanager
@@ -62,7 +82,7 @@ async def verify_trigger_definitions(session):
             await session.execute(
                 text("SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'trigger'")
             )
-        ).tuples()
+        )
     }
     for trigger, (table, sql) in SQLITE_TRIGGER_SQL.items():
         if (table, trigger) not in stored:
@@ -85,9 +105,7 @@ async def response_body_mismatches(session):
     rows = await session.execute(
         text("SELECT payload_hash, raw_body FROM webhook_events WHERE raw_body IS NOT NULL")
     )
-    webhooks = [
-        digest for digest, body in rows.tuples() if hashlib.sha256(body).hexdigest() != digest
-    ]
+    webhooks = [digest for digest, body in rows if hashlib.sha256(body).hexdigest() != digest]
     return errors, webhooks
 
 
@@ -133,11 +151,53 @@ def one_step_window(session, raw, start, stop):
     return (raw_interval_window("steps", raw, start, stop),)
 
 
+def _restore_history_timeout(dbapi_connection, record, state):
+    # The session can return the physical connection from commit, rollback or close.
+    previous = record.info.pop("metric_history_busy_timeout", None)
+    if previous is not None and not state.terminate_only:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(f"PRAGMA busy_timeout = {previous}")
+        finally:
+            cursor.close()
+
+
+async def open_history_write(session, _plugin_id, _owner_key):
+    connection = await session.connection()
+    pool = connection.engine.pool
+    if not event.contains(pool, "reset", _restore_history_timeout):
+        event.listen(pool, "reset", _restore_history_timeout)
+    previous = (await connection.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
+    connection.info.setdefault("metric_history_busy_timeout", previous)
+    await connection.exec_driver_sql(f"PRAGMA busy_timeout = {LOCK_TIMEOUT_MS}")
+    await connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def retry_history_write(_session, exc):
+    if exc.connection_invalidated:
+        return False
+    code = getattr(exc.orig, "sqlite_errorcode", None)
+    return code is not None and (
+        code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        or code in (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+    )
+
+
 OPERATIONS = {
+    "app.db.metric_history.open_history_read": no_lock,
+    "app.db.metric_history.open_history_write": open_history_write,
+    "app.db.metric_history.retry_history_write": retry_history_write,
     "app.services.interpretation.google_daily_readers._step_window_parts": one_step_window,
+    "app.services.readers.measurement_windows.step_window_parts": one_step_window,
+    "app.services.providers.plugin_sources.check_projection_snapshot": projection_write_lock,
+    "app.services.readers.coverage_cells.projected_cells": no_coverage_cells,
+    "app.services.readers.coverage_maintenance.available": denied,
     "app.services.readers.heart_maintenance.fence": denied,
     "app.services.readers.heart_projection.packets": no_role_risk,
-    "app.sync.ownership._run_lock": _SqliteLock,
+    "app.services.readers.step_maintenance.available": denied,
+    "app.services.readers.step_maintenance.fence": denied,
+    "app.services.readers.step_packets.packed_documents": no_step_packets,
+    "app.db.ownership._run_lock": _SqliteLock,
     "app.db.downgrade_guard._refuse_while_held": refuse_while_held,
     "app.services.identities.source_chain_locks.lock_data_type": no_lock,
     "app.services.identities.source_chain_locks.try_lock_deferrals": granted,

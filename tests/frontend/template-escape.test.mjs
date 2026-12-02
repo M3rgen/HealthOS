@@ -19,9 +19,12 @@ const ALLOW = {
     exclusions: 'joined escape()/num() values just above',
   },
   'devices.js': {
-    'when(device.last_data, text.noDatedRecordInline)': 'when() returns escaped <time> markup',
-    'when(device.google_last_sync)': 'when() returns escaped <time> markup',
-    'when(device.garmin_last_pull)': 'when() returns escaped <time> markup',
+    'when(view.last_data, text.noDatedRecordInline)': 'when() returns escaped <time> markup',
+    'when(view.google_last_sync)': 'when() returns escaped <time> markup',
+    'when(view.garmin_last_pull)': 'when() returns escaped <time> markup',
+    first: 'stamp() returns escaped dates, else escape()',
+    last: 'stamp() returns escaped dates, else escape()',
+    items: 'memberItem() markup built with escape()/num() and stamp()',
     google: 'built above from when()',
     pull: 'built above from when()',
     rank: 'built above with escape()',
@@ -220,7 +223,6 @@ test('HTML sinks still reject raw strings, arbitrary calls and unbranded wrapper
     'el.innerHTML = measurementRowsMarkup(rows);',
     'el.innerHTML = measurementMessageMarkup(raw);',
     'el.innerHTML = metricHistoryChartMarkup(metric, days, width, height);',
-    'morphChildren(el, syncRowsMarkup(rows));',
     'morphChildren(el, workoutDaysMarkup(rows, zone));',
     'morphChildren(el, webhookDetailsFragment(status, date));',
   ];

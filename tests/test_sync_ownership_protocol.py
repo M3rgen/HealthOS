@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from app.sync import ownership
+from app.db import ownership
 from app.sync.ownership import OwnedSessions, OwnershipLost, run_ownership
 
 

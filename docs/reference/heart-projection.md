@@ -1,5 +1,7 @@
 # Google heart chart projection
 
+This page describes the heart packets and, [below](#google-step-packets), the step packets.
+
 `google_heart_hours` is disposable data, keyed by UTC hour. Each packet keeps every
 validated original sample: raw row id, raw source time, parsed sample time, original
 binary float (hexadecimal, including signed zero), and the complete platform value.
@@ -108,3 +110,128 @@ buffers, `fsync=off` in temporary databases and concurrent tests. Only PostgreSQ
 buffers were cold; OS/disk caches were not cleared. The local packet table used
 836,321,280 bytes for all 13,505,000 samples before correction batches. This neither
 estimates production capacity nor establishes the separate production HDD gate.
+
+## Google step packets
+
+`google_step_hours` (migration `20261128_0050_step_projection`) applies the same idea to the
+dashboard's step reads, which on a cold cache spent most of their time reading one random heap
+page of `raw_health_data` per step record. It is disposable data, keyed by UTC hour. A packet
+holds `[raw id, key, start, end, current raw document]` for every step row that the default
+dashboard eligibility counts (`DashboardSources().normalized(Steps, "steps")`: live raw row,
+neither side quarantined, not held elsewhere) and whose raw interval touches the hour: every
+hour that `[source_start_time, source_end_time)` overlaps, or the start's hour when the end is
+not after the start. The document is copied as jsonb, so a packet read decodes exactly what a
+raw read decodes; payload validation, hourly allocation and sums run unchanged at read time,
+and parser changes need no rebuild. Entries are in the raw reader's (start, key) order. Rows
+longer than 31 days or with bounds outside the years 1-9999 are never packed.
+
+**Reads.** The dashboard's step read (`daily_values`) and the newest windows of the step
+archive bounds read packets in one statement whose gate checks, in the same snapshot, that the
+fill has reached the window's first hour, that no hour of the window is dirty (revision,
+method, missing body), that no unpacked step row can reach the window, and that the long
+steps' index is valid; each packet also proves its SHA-256. Otherwise the read uses the raw
+reader, as before. A known hour without a packet holds no packed row: any later write that
+touches it creates the hour (dirty). Source-deleted inclusion and traced reads (archive
+evidence) always use the raw reader; `read_steps` itself is the raw reader. SQLite never
+builds or reads packets.
+
+**Maintenance.** No command: the existing `derived-refresh` job (every five minutes) first
+repairs up to 48 dirty known hours, newest first, then fills: one chunk of about a day per
+snapshot, at least one chunk and then more for about 20 seconds per run, newest hours first, so
+the recent weeks serve the dashboard long before the oldest hours are filled. Hours that no
+step row can touch (no row starts in them and none reaches them from an earlier start within
+31 days) are skipped through index lookups, so an outlying timestamp does not stretch the fill.
+Every build reads a `REPEATABLE READ, READ ONLY` snapshot with the eligibility predicates of
+the step reader (index ranges, no sequential scan) and writes its packets with the hour
+revisions of that snapshot in a short transaction (`lock_timeout` 2 s) that holds the step
+writer fence exclusively; the fence is tried, never queued for, and polled for about 2 s while
+writers hold it, then the run gives up until the next one. A change committed after the
+snapshot leaves its hours dirty for the next repair. A failed run is logged by
+exception type only and retried five minutes later.
+
+**Invalidation.** As for heart packets: after-row triggers record each affected hour once per
+transaction (both the old and the new bounds of a changed row, every hour a long row touches)
+in `google_step_pending` and bump its revision; corrections, quarantine on either side,
+deletion and revival, supersession and source-device decisions dirty their hours in the
+writer's transaction, including bulk SQL. Before its first bump a writer takes the step fence
+shared (before-row triggers with the same `WHEN`), so it never holds an hour row a build's
+write waits for, and writers never wait for each other on it. A raw UPDATE that changes none of `data_type`,
+`raw_json`, the two source times, `source_deleted_at` or `is_quarantined` bumps nothing. Since
+`20261128_0051` a record returned unchanged does not update its raw row at all (its sighting goes
+to `raw_health_data_seen`), so no packet trigger runs for it; folding a sighting onto a row
+before its payload changes moves `last_seen_at` alone and bumps nothing either. Deleting or truncating packets by hand
+forgets the fill (the reads use raw data and the job fills again).
+
+**Differences from the heart packets.** The fill runs in the scheduler, chunked, instead of a
+one-pass maintenance command; writers take the fence shared and builds read without it (they
+rely on snapshot revisions), so only a build's short write makes a writer wait; a read uses packets for the whole window
+or not at all (rows span hours; a mixed read would need deduplication against raw data); the
+fill cursor moves from the newest hour down; packets keep the raw documents, not validated
+samples.
+
+**Cost.** Each known hour is one packet row; the documents are TOAST-compressed (a
+measurement copy held 120 days of steps in about 3 MB). Each trigger call costs a few index
+probes on step writes only; other data types evaluate only the `WHEN` clause. The first fill
+reads every step row once through the step reader's index ranges, a day per chunk; its
+duration on the production disk has not been measured.
+
+## Coverage hour cells
+
+`coverage_hours` (migration `20261128_0052_coverage_cells`) serves the coverage report
+(`GET /api/sync/coverage`) for every data type without a metric adapter. That report reads, per
+type and window, each raw row: its exclusion class (counted, quarantined, marked deleted at the
+source, superseded; `EXCLUSION_POLICY`) and, for the counted rows, the `dataSource` and the local
+day of the start. On a cold cache that was one random heap page per row (and a normalized-table
+probe per row). A cell holds the same facts per data type, UTC hour of `source_start_time` and
+source: the rows of each class and the earliest counted start; `coverage_sources` keeps each
+source's jsonb as stored, keyed by the SHA-256 of its text (grouping by text keeps apart values
+that decode differently, such as `1` and `1.0`). The classes come from the very expressions the
+raw reader uses (`record_classes` in `app/models/coverage_projection.py`). Types with a metric adapter
+(`steps`, `sleep`, the daily summaries with a metric, `weight`, `height`, `body-fat`), the
+wake-dated `respiratory-rate-sleep-summary` and `heart-rate` (tens of thousands of rows a day:
+a window of a few days exceeds the report's record limit, counted from an index, while its
+cells would cost most of the fill and a trigger call on the most written rows) are not
+projected. Starts outside the years 1-9999
+are never kept (no window reaches them).
+
+**Reads.** One statement decides and reads: the type's fill has reached the window's first hour
+and no hour of the window is dirty; otherwise, or when a counted cell's source is missing, the
+report reads the raw archive as before. Cells answer only windows whose bounds are whole UTC
+hours and whose cell hours each fall on one local date (no offset change inside the hour, one
+date at both ends): every row of such an hour has that hour's local day. That holds for every
+zone with whole-hour offsets, across daylight saving changes; daily types count on UTC dates
+and always qualify; other windows (a `+05:30` zone, say) read raw data. The record limit
+(`coverage_record_limit`) counts the same rows from the cells. Both readers list a type's source
+regimes in one order: by the source's earliest counted start, then by fingerprint (the raw
+reader used to emit them in whatever order its plan met the rows).
+
+**Maintenance.** No command: the `derived-refresh` job (every five minutes), after the heart and
+step packets, repairs up to 720 dirty known (type, hour)s, newest first, then fills: per data
+type, newest hours first, a span of hours per transaction (six at first, halved after a slow
+chunk and doubled after a quick one, between one hour and eight days), at least one chunk and then more for
+about 20 seconds per run; the type with the newest unfilled hours goes first, so recent windows
+of every type become readable long before the oldest hours are filled. Each build is one
+`REPEATABLE READ` transaction holding a try-lock (a second builder gives up): it rewrites the
+cells of its hours from its snapshot (a cell whose rows all moved keeps zeros; the builder never
+deletes cells) and deletes only the dirty rows that snapshot saw. A write committed after the
+snapshot keeps its own dirty row, so its hour stays unreadable until the next build. A failed
+run is logged by exception type only and retried five minutes later.
+
+**Invalidation.** After-row triggers on `raw_health_data`, `raw_health_data_supersessions`,
+`raw_source_devices` and the normalized tables whose quarantine can hide a projected row append
+the affected (type, hour)s to `coverage_dirty`, before and after the change, once per
+transaction and hour: a row's own hour, the rows a changed holder holds, the old row of a link,
+the rows a device decision brings in or out of force, and the raw row of a normalized row whose
+quarantine changed. Every key starts with the writing transaction's id, so writers never wait for
+each other or for a build, and nothing is locked. A raw UPDATE that changes none of `data_type`,
+`google_data_point_id`, `source_start_time`, `source_deleted_at`, `is_quarantined` or the
+`dataSource` member appends nothing (the `WHEN` clause filters it before any event is queued).
+Since migration `20261128_0051_raw_seen` a record returned unchanged is not rewritten at all
+(its sighting goes to `raw_health_data_seen`, which no cell reads); a sighting folded back onto
+the raw row (`last_seen_at` only) appends nothing either. Truncating an input table, or deleting or
+truncating cells or sources by hand, forgets every type's fill.
+
+**Steps.** `steps` keeps the raw reader, now on the step window's closed index ranges
+(`step_window_parts`, as the dashboard's step reader): the record limit, the source streams and
+the normalized exclusions each read the intervals that meet the window, instead of every older
+step row from the first one.

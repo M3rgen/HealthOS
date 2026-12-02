@@ -6,6 +6,8 @@ import { $, $$ } from './dom.js';
 import { t } from './i18n/index.js';
 import { state } from './state.js';
 
+import { isPluginRoute } from './plugins/routes.js';
+
 const HOME = 'overview';
 export const PAGES = [HOME, 'measurements', 'system', 'sports', 'plan'];
 const PREFIX = '#/';
@@ -13,6 +15,7 @@ const PREFIX = '#/';
 /** The page a URL fragment names, or null when it names none. @param {string} hash */
 export function pageFromHash(hash) {
   const name = hash.startsWith(PREFIX) ? hash.slice(PREFIX.length) : '';
+  if (isPluginRoute(hash)) return 'system';
   return PAGES.includes(name) ? name : null;
 }
 
@@ -50,9 +53,12 @@ function keepFocus() {
 export function setupPages({ onChange, loaders, firstLoaders = loaders }) {
   history.scrollRestoration = 'manual';
 
+  let previousHash = location.hash;
+
   /** @param {string} page */
   function open(page) {
-    if (page !== state.activePage) history.pushState(null, '', urlFor(page));
+    if (page !== state.activePage || isPluginRoute(location.hash)) history.pushState(null, '', urlFor(page));
+    previousHash = location.hash;
     show(page);
     onChange();
     focusVisible(menuButton(page));
@@ -61,7 +67,8 @@ export function setupPages({ onChange, loaders, firstLoaders = loaders }) {
 
   function follow() {
     const page = pageFromHash(location.hash) ?? HOME;
-    if (page === state.activePage) return;
+    if (page === state.activePage && previousHash === location.hash) return;
+    previousHash = location.hash;
     // The dialog belongs to the page being left.
     /** @type {HTMLDialogElement[]} */ ($$('dialog[open]')).forEach(dialog => dialog.close());
     show(page);
@@ -72,6 +79,7 @@ export function setupPages({ onChange, loaders, firstLoaders = loaders }) {
 
   $$('[data-page]').forEach(el => el.addEventListener('click', () => open(/** @type {string} */ (el.dataset.page))));
   window.addEventListener('popstate', follow);
+  window.addEventListener('hashchange', follow);
 
   const first = pageFromHash(location.hash) ?? HOME;
   if (location.hash && first === HOME) history.replaceState(null, '', urlFor(HOME));

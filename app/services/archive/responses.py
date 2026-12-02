@@ -66,7 +66,7 @@ async def verify_responses(session: AsyncSession) -> tuple[int, list[str]]:
                 "(SELECT 1 FROM raw_api_responses a WHERE a.id = t.response_id)"
             )
         )
-        for (key,) in rows.tuples():
+        for (key,) in rows:
             errors.append(f"{table} {key} refers to a missing Google response")
     return count, errors
 
@@ -125,7 +125,7 @@ async def load_response(session: AsyncSession, response_id: int) -> RawApiRespon
 @database_operation
 async def response_body_mismatches(session: AsyncSession):
     errors = []
-    for (row_id,) in (await session.execute(_PG_BODY_MISMATCH)).tuples():
+    for (row_id,) in await session.execute(_PG_BODY_MISMATCH):
         errors.append(f"stored Google response {row_id} no longer matches its SHA-256")
     webhooks = (await session.execute(_PG_WEBHOOK_MISMATCH)).scalars().all()
     return errors, webhooks

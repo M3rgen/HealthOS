@@ -55,6 +55,9 @@ async def test_dashboard_policy(application):
     assert csp["default-src"] == ["'self'"]
     assert csp["script-src"] == ["'self'", "'wasm-unsafe-eval'"]
     assert csp["style-src"] == ["'self'"]
+    assert csp["style-src-attr"] == ["'unsafe-inline'"]
+    assert csp["form-action"] == ["'self'"]
+    assert len(csp) == 12
     assert csp["img-src"] == ["'self'", "blob:", "data:"]
     assert csp["font-src"] == ["'self'", "data:"]
     assert csp["worker-src"] == ["'self'", "blob:"]
@@ -135,7 +138,10 @@ async def test_webhook_receiver_gets_headers_too(application):
 async def test_interactive_docs_get_their_cdn_exception_only(application):
     async with client(application) as http:
         docs = await http.get("/docs")
+        public = await http.get("/docs", headers={"Host": "hooks.example"})
         dashboard_csp = (await http.get("/health/live")).headers["content-security-policy"]
+    assert public.status_code == 400
+    assert public.headers["content-security-policy"] == app_policy(None)
     csp = assert_hardened(docs)
     assert csp["script-src"].count("https://cdn.jsdelivr.net") == 1
     assert "cdn.jsdelivr.net" not in dashboard_csp
@@ -144,13 +150,13 @@ async def test_interactive_docs_get_their_cdn_exception_only(application):
 @pytest.mark.parametrize(
     "name, cached",
     [
-        ("body.d736859b.glb", True),
+        ("body-male.6d3e3553.glb", True),
         ("body-0123456789abcdef.glb", True),
         ("body.glb", False),
         ("body.compressed.glb", False),
         ("body.D736859B.glb", False),
         ("body.d73685.glb", False),
-        ("LICENSE-CC0.txt", False),
+        ("PROVENANCE.md", False),
     ],
 )
 async def test_models_are_immutable_only_with_a_content_hash(tmp_path, name, cached):

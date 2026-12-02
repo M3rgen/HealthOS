@@ -56,7 +56,7 @@ run(async () => {
       assert.ok(result.heights.every(height => height >= 120), `${label}: a group is too short to use: ${result.heights}`);
       if (result.tabbed) {
         assert.equal(result.visibleGroups, 1, `${label}: one group per tab`);
-        for (const key of ['devices', 'sync', 'settings', 'status']) {
+        for (const key of ['devices', 'settings', 'status']) {
           await page.locator(`#system-tab-${key}`).click();
           await page.waitForTimeout(40);
           const shown = await measure(page);
@@ -89,7 +89,7 @@ run(async () => {
         assert.equal(await page.evaluate(() => document.activeElement.id), 'system-tab-devices', `${label}: arrow keys move between tabs`);
         assert.equal(await page.locator('[data-group="devices"]').isVisible(), true);
       } else {
-        assert.equal(result.visibleGroups, 4, `${label}: every group visible on a wide screen`);
+        assert.equal(result.visibleGroups, 3, `${label}: every group visible on a wide screen`);
         assert.equal(await page.locator('.system-tabs').isVisible(), false);
         // The last card of a group is reachable by scrolling only that group.
         const reachable = await page.evaluate(() => {

@@ -1,0 +1,2648 @@
+{
+ "reference": "a1ecda0ac932c09efc9fe6ef221a56d14f3e1ffe",
+ "scenarios": {
+  "bad-json.json": {
+   "rejection": "Health Auto Export body is not valid JSON (invalid)",
+   "wire_sha256": "a97439d33ccc4254ff7556847815cba4751a64f6afef1b8c076fec5691210b65"
+  },
+  "bad-object.json": {
+   "rejection": "Health Auto Export body is not valid JSON (not_object)",
+   "wire_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  "duplicate-key.json": {
+   "rejection": "Health Auto Export body is not valid JSON (duplicate_key)",
+   "wire_sha256": "985ce1dc7bc8eb61ef1b1916bac7a43c5f3bcef5628df02884b1f6c9720ff9e8"
+  },
+  "export.xml": {
+   "counts": {
+    "activity-summary": 1,
+    "category": 1,
+    "quantity": 15,
+    "record": 1,
+    "workout": 1
+   },
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierStepCount",
+       "unit": "count",
+       "value": "17"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierStepCount"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "17",
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierStepCount:1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
+       "unit": "mi",
+       "value": "1.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierDistanceWalkingRunning"
+     },
+     "rows": [
+      [
+       "distance",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+        "meters": "2414.016",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierDistanceWalkingRunning:df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+       "unit": "kJ",
+       "value": "418.4"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierActiveEnergyBurned"
+     },
+     "rows": [
+      [
+       "energy_expenditure",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+        "kcal": "100",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierActiveEnergyBurned:f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBasalEnergyBurned",
+       "unit": "kcal",
+       "value": "17.2"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBasalEnergyBurned"
+     },
+     "rows": [
+      [
+       "energy_expenditure",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+        "kcal": "17.2",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBasalEnergyBurned:3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierHeartRate",
+       "unit": "count/min",
+       "value": "65"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierHeartRate"
+     },
+     "rows": [
+      [
+       "heart_rate",
+       {
+        "bpm": "65",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierHeartRate:9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierRestingHeartRate",
+       "unit": "count/min",
+       "value": "56"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierRestingHeartRate"
+     },
+     "rows": [
+      [
+       "resting_heart_rate",
+       {
+        "bpm": "56",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierRestingHeartRate:a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierOxygenSaturation",
+       "unit": "%",
+       "value": "0.97"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierOxygenSaturation"
+     },
+     "rows": [
+      [
+       "oxygen_saturation",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierOxygenSaturation:024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+        "source_timezone": "+01:00",
+        "spo2": "97",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierRespiratoryRate",
+       "unit": "count/min",
+       "value": "14.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierRespiratoryRate"
+     },
+     "rows": [
+      [
+       "respiratory_rate",
+       {
+        "breaths_per_minute": "14.5",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+        "metric_type": "HKQuantityTypeIdentifierRespiratoryRate",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierRespiratoryRate:253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierVO2Max",
+       "unit": "mL/min·kg",
+       "value": "44.1"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierVO2Max"
+     },
+     "rows": [
+      [
+       "vo2_max",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+        "metric_type": "HKQuantityTypeIdentifierVO2Max",
+        "ml_per_kg_min": "44.1",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierVO2Max:3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBodyMass",
+       "unit": "lb",
+       "value": "176.37"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBodyMass"
+     },
+     "rows": [
+      [
+       "weight",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+        "kilograms": "80.00009",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBodyMass:d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBodyTemperature",
+       "unit": "degF",
+       "value": "98.6"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBodyTemperature"
+     },
+     "rows": [
+      [
+       "temperature",
+       {
+        "celsius": "37",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+        "metric_type": "HKQuantityTypeIdentifierBodyTemperature",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBodyTemperature:e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierSyntheticUnknown",
+       "unit": "u",
+       "value": "3.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierSyntheticUnknown"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierSyntheticUnknown",
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierSyntheticUnknown:5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00",
+        "unit": "u",
+        "value": "3.5"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "beats": [
+        {
+         "bpm": "61",
+         "time": "10:01:02.11 PM"
+        },
+        {
+         "bpm": "63",
+         "time": "10:01:03.05 PM"
+        }
+       ],
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+       "unit": "ms",
+       "value": "48.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
+     },
+     "rows": [
+      [
+       "heart_rate_variability",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+        "metrics": {
+         "sdnn_ms": "48.5"
+        },
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierHeartRateVariabilitySDNN:4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKCategoryTypeIdentifierSleepAnalysis",
+       "value": "HKCategoryValueSleepAnalysisAsleepCore"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+      "kind": "category",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKCategoryTypeIdentifierSleepAnalysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "device": "Test Watch",
+        "duration_seconds": "300",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:category:2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+        "light_sleep_seconds": "300",
+        "provider": "APPLE",
+        "source_record_id": "export:HKCategoryTypeIdentifierSleepAnalysis:2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e:core",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "children": [
+        {
+         "children": [
+          {
+           "key": "HKMetadataKeySyncVersion",
+           "tag": "MetadataEntry",
+           "value": "2"
+          },
+          {
+           "path": "/workout-routes/route_2026-11-06_5.00pm.gpx",
+           "tag": "FileReference"
+          }
+         ],
+         "creationDate": "2026-11-06 17:30:30 +0100",
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "sourceName": "Test Watch",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "tag": "WorkoutRoute"
+        }
+       ],
+       "creationDate": "2026-11-06 17:30:30 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "duration": "30.5",
+       "durationUnit": "min",
+       "endDate": "2026-11-06 17:30:30 +0100",
+       "events": [
+        {
+         "date": "2026-11-06 17:00:00 +0100",
+         "duration": "10",
+         "durationUnit": "min",
+         "type": "HKWorkoutEventTypeSegment"
+        },
+        {
+         "date": "2026-11-06 17:00:00 +0100",
+         "type": "HKWorkoutEventTypePause"
+        }
+       ],
+       "metadata": {
+        "HKAverageMETs": "9.5 kcal/hr·kg",
+        "HKIndoorWorkout": "0"
+       },
+       "routes": [
+        "/workout-routes/route_2026-11-06_5.00pm.gpx"
+       ],
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 17:00:00 +0100",
+       "statistics": [
+        {
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "sum": "250",
+         "type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+         "unit": "kcal"
+        },
+        {
+         "average": "150",
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "maximum": "175",
+         "minimum": "120",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "type": "HKQuantityTypeIdentifierHeartRate",
+         "unit": "count/min"
+        }
+       ],
+       "totalDistance": "5.1",
+       "totalDistanceUnit": "km",
+       "totalEnergyBurned": "300",
+       "totalEnergyBurnedUnit": "kcal",
+       "workoutActivityType": "HKWorkoutActivityTypeRunning"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+      "end": "2026-11-06T16:30:30+00:00",
+      "record_identity": "ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+      "kind": "workout",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T16:00:00+00:00",
+      "type": "HKWorkoutActivityTypeRunning"
+     },
+     "rows": [
+      [
+       "exercise_sessions",
+       {
+        "calories_kcal": "300",
+        "device": "Test Watch",
+        "distance_meters": "5100",
+        "duration_seconds": "1830",
+        "end_time": "2026-11-06T16:30:30+00:00",
+        "exercise_type": "Running",
+        "google_data_point_id": "apple:export:workout:ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+        "provider": "APPLE",
+        "source_record_id": "export:HKWorkoutActivityTypeRunning:ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T16:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "sourceName": "Test iPhone",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBloodPressureSystolic",
+       "unit": "mmHg",
+       "value": "120"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+      "kind": "quantity",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBloodPressureSystolic"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierBloodPressureSystolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:export:quantity:9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBloodPressureSystolic:9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "120"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "sourceName": "Test iPhone",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBloodPressureDiastolic",
+       "unit": "mmHg",
+       "value": "80"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+      "kind": "quantity",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBloodPressureDiastolic"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierBloodPressureDiastolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:export:quantity:4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBloodPressureDiastolic:4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "80"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "metadata": {
+        "HKWasUserEntered": "1"
+       },
+       "records": [
+        "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0"
+       ],
+       "sourceName": "Test iPhone",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKCorrelationTypeIdentifierBloodPressure"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "53c854d24d416bd869cc6a0f92832f6bd09daba82c99cd5eb170b879fc12a9c2",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "53c854d24d416bd869cc6a0f92832f6bd09daba82c99cd5eb170b879fc12a9c2",
+      "kind": "record",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKCorrelationTypeIdentifierBloodPressure"
+     },
+     "rows": [],
+     "skipped": 1
+    },
+    {
+     "raw": {
+      "body": {
+       "activeEnergyBurned": "450.5",
+       "activeEnergyBurnedGoal": "500",
+       "activeEnergyBurnedUnit": "kcal",
+       "appleExerciseTime": "35",
+       "appleExerciseTimeGoal": "30",
+       "appleMoveTime": "0",
+       "appleMoveTimeGoal": "0",
+       "appleStandHours": "11",
+       "appleStandHoursGoal": "12",
+       "dateComponents": "2026-11-06"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "53ab22f9aaa8dca44d53a907c34fd68427d86a903a0a53c73597a74b69bece79",
+      "end": null,
+      "record_identity": "f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001",
+      "kind": "activity-summary",
+      "source_name": null,
+      "start": null,
+      "type": "ActivitySummary"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:activeEnergyBurned",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurned",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurned",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "kcal",
+        "value": "450.5"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:activeEnergyBurnedGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurnedGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurnedGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "kcal",
+        "value": "500"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleExerciseTime",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTime",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTime",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "35"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleExerciseTimeGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTimeGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTimeGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "30"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleMoveTime",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTime",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTime",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "0"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleMoveTimeGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTimeGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTimeGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "0"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleStandHours",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHours",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHours",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "count",
+        "value": "11"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleStandHoursGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHoursGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHoursGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "count",
+        "value": "12"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {
+    "ExportDate": 1,
+    "Me": 1,
+    "SyntheticUnknown": 1
+   },
+   "wire_sha256": "3227f06c09ec4af3ed48a683c0fed9e0782206d36b81976b4b2a74c802cc97b7"
+  },
+  "localized.zip": {
+   "counts": {
+    "activity-summary": 1,
+    "category": 1,
+    "quantity": 15,
+    "record": 1,
+    "workout": 1
+   },
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierStepCount",
+       "unit": "count",
+       "value": "17"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierStepCount"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "17",
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierStepCount:1be91dbfe6eb38177143f066fb7d81302fe59898a3a7112ae12f5ca8c7511902",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
+       "unit": "mi",
+       "value": "1.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierDistanceWalkingRunning"
+     },
+     "rows": [
+      [
+       "distance",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+        "meters": "2414.016",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierDistanceWalkingRunning:df84200d71d509441e71bb788f09ca9357ef0911c6796e1e52007ec9eb839c4a",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+       "unit": "kJ",
+       "value": "418.4"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierActiveEnergyBurned"
+     },
+     "rows": [
+      [
+       "energy_expenditure",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+        "kcal": "100",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierActiveEnergyBurned:f382b5ecd6586aeacdae9e29a50d88246d9a6b06d70ff04f96afe90d5ab149ad",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBasalEnergyBurned",
+       "unit": "kcal",
+       "value": "17.2"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBasalEnergyBurned"
+     },
+     "rows": [
+      [
+       "energy_expenditure",
+       {
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+        "kcal": "17.2",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBasalEnergyBurned:3e81f98df2e3ae78cdda0436b6766706c92a94c8a324819babb2adea24bff9ed",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierHeartRate",
+       "unit": "count/min",
+       "value": "65"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierHeartRate"
+     },
+     "rows": [
+      [
+       "heart_rate",
+       {
+        "bpm": "65",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierHeartRate:9c4030a003e27ed0d0bcf45c86cb7e3e0e2685beeacd8efe544de4d996ab65d6",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierRestingHeartRate",
+       "unit": "count/min",
+       "value": "56"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierRestingHeartRate"
+     },
+     "rows": [
+      [
+       "resting_heart_rate",
+       {
+        "bpm": "56",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierRestingHeartRate:a42e7103b467206f03636b1c134131b4c88bac6760940684ab5a8596acc70f83",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierOxygenSaturation",
+       "unit": "%",
+       "value": "0.97"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierOxygenSaturation"
+     },
+     "rows": [
+      [
+       "oxygen_saturation",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierOxygenSaturation:024ffeba41bcedf36651678efe8e3aa4e28c3874289da4ac29c65cea3e6afdaa",
+        "source_timezone": "+01:00",
+        "spo2": "97",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierRespiratoryRate",
+       "unit": "count/min",
+       "value": "14.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierRespiratoryRate"
+     },
+     "rows": [
+      [
+       "respiratory_rate",
+       {
+        "breaths_per_minute": "14.5",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+        "metric_type": "HKQuantityTypeIdentifierRespiratoryRate",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierRespiratoryRate:253029ca3321b77f19e403558cf4462a12fa755e3292af4170a79d15ffe5c924",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierVO2Max",
+       "unit": "mL/min·kg",
+       "value": "44.1"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierVO2Max"
+     },
+     "rows": [
+      [
+       "vo2_max",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+        "metric_type": "HKQuantityTypeIdentifierVO2Max",
+        "ml_per_kg_min": "44.1",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierVO2Max:3ecb9233c928fd1b8284f514e23d31c9fd2a66835e167ac19a823b106cedec86",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBodyMass",
+       "unit": "lb",
+       "value": "176.37"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBodyMass"
+     },
+     "rows": [
+      [
+       "weight",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+        "kilograms": "80.00009",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBodyMass:d733489ee42a3fb5b4a90304c5223fbde988845aff3f7cf43c67123c299ca907",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBodyTemperature",
+       "unit": "degF",
+       "value": "98.6"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBodyTemperature"
+     },
+     "rows": [
+      [
+       "temperature",
+       {
+        "celsius": "37",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+        "metric_type": "HKQuantityTypeIdentifierBodyTemperature",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBodyTemperature:e5fea2d6799a86f81062a89b9bf3152417208cd98fb1928f36912a3f75f00edc",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierSyntheticUnknown",
+       "unit": "u",
+       "value": "3.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierSyntheticUnknown"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierSyntheticUnknown",
+        "device": "Test Watch",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:quantity:5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierSyntheticUnknown:5f8882e4714f72813b88235491c5c834a32f9d851923d9da74a9a3233f7e1ac5",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00",
+        "unit": "u",
+        "value": "3.5"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "beats": [
+        {
+         "bpm": "61",
+         "time": "10:01:02.11 PM"
+        },
+        {
+         "bpm": "63",
+         "time": "10:01:03.05 PM"
+        }
+       ],
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+       "unit": "ms",
+       "value": "48.5"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+      "kind": "quantity",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
+     },
+     "rows": [
+      [
+       "heart_rate_variability",
+       {
+        "device": "Test Watch",
+        "google_data_point_id": "apple:export:quantity:4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+        "metrics": {
+         "sdnn_ms": "48.5"
+        },
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierHeartRateVariabilitySDNN:4e33108e53c1e554f5cfd1481ce5dfe8a50d0d6068e3779c489ca41b2344d0f5",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 10:05:00 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "endDate": "2026-11-06 10:05:00 +0100",
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 10:00:00 +0100",
+       "type": "HKCategoryTypeIdentifierSleepAnalysis",
+       "value": "HKCategoryValueSleepAnalysisAsleepCore"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+      "end": "2026-11-06T09:05:00+00:00",
+      "record_identity": "2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+      "kind": "category",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "HKCategoryTypeIdentifierSleepAnalysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "device": "Test Watch",
+        "duration_seconds": "300",
+        "end_time": "2026-11-06T09:05:00+00:00",
+        "google_data_point_id": "apple:export:category:2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e",
+        "light_sleep_seconds": "300",
+        "provider": "APPLE",
+        "source_record_id": "export:HKCategoryTypeIdentifierSleepAnalysis:2b22618f5221868bc267aa8be218b6b0d2b140f235243b3f8ee840c4c99ad49e:core",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "children": [
+        {
+         "children": [
+          {
+           "key": "HKMetadataKeySyncVersion",
+           "tag": "MetadataEntry",
+           "value": "2"
+          },
+          {
+           "path": "/workout-routes/route_2026-11-06_5.00pm.gpx",
+           "tag": "FileReference"
+          }
+         ],
+         "creationDate": "2026-11-06 17:30:30 +0100",
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "sourceName": "Test Watch",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "tag": "WorkoutRoute"
+        }
+       ],
+       "creationDate": "2026-11-06 17:30:30 +0100",
+       "device": "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1, software:10.1>",
+       "duration": "30.5",
+       "durationUnit": "min",
+       "endDate": "2026-11-06 17:30:30 +0100",
+       "events": [
+        {
+         "date": "2026-11-06 17:00:00 +0100",
+         "duration": "10",
+         "durationUnit": "min",
+         "type": "HKWorkoutEventTypeSegment"
+        },
+        {
+         "date": "2026-11-06 17:00:00 +0100",
+         "type": "HKWorkoutEventTypePause"
+        }
+       ],
+       "metadata": {
+        "HKAverageMETs": "9.5 kcal/hr·kg",
+        "HKIndoorWorkout": "0"
+       },
+       "routes": [
+        "/workout-routes/route_2026-11-06_5.00pm.gpx"
+       ],
+       "sourceName": "Test Watch",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 17:00:00 +0100",
+       "statistics": [
+        {
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "sum": "250",
+         "type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+         "unit": "kcal"
+        },
+        {
+         "average": "150",
+         "endDate": "2026-11-06 17:30:30 +0100",
+         "maximum": "175",
+         "minimum": "120",
+         "startDate": "2026-11-06 17:00:00 +0100",
+         "type": "HKQuantityTypeIdentifierHeartRate",
+         "unit": "count/min"
+        }
+       ],
+       "totalDistance": "5.1",
+       "totalDistanceUnit": "km",
+       "totalEnergyBurned": "300",
+       "totalEnergyBurnedUnit": "kcal",
+       "workoutActivityType": "HKWorkoutActivityTypeRunning"
+      },
+      "channel": "export",
+      "device": "Apple Watch",
+      "digest": "ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+      "end": "2026-11-06T16:30:30+00:00",
+      "record_identity": "ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+      "kind": "workout",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T16:00:00+00:00",
+      "type": "HKWorkoutActivityTypeRunning"
+     },
+     "rows": [
+      [
+       "exercise_sessions",
+       {
+        "calories_kcal": "300",
+        "device": "Test Watch",
+        "distance_meters": "5100",
+        "duration_seconds": "1830",
+        "end_time": "2026-11-06T16:30:30+00:00",
+        "exercise_type": "Running",
+        "google_data_point_id": "apple:export:workout:ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+        "provider": "APPLE",
+        "source_record_id": "export:HKWorkoutActivityTypeRunning:ecfac157650277372dff96080ba2734c93e301a4c381c1da759ff93b1f23897d",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T16:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "sourceName": "Test iPhone",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBloodPressureSystolic",
+       "unit": "mmHg",
+       "value": "120"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+      "kind": "quantity",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBloodPressureSystolic"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierBloodPressureSystolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:export:quantity:9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBloodPressureSystolic:9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "120"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "sourceName": "Test iPhone",
+       "sourceVersion": "10.1",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKQuantityTypeIdentifierBloodPressureDiastolic",
+       "unit": "mmHg",
+       "value": "80"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+      "kind": "quantity",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKQuantityTypeIdentifierBloodPressureDiastolic"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:HKQuantityTypeIdentifierBloodPressureDiastolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:export:quantity:4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+        "provider": "APPLE",
+        "source_record_id": "export:HKQuantityTypeIdentifierBloodPressureDiastolic:4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "80"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "creationDate": "2026-11-06 08:00:00 +0100",
+       "endDate": "2026-11-06 08:00:00 +0100",
+       "metadata": {
+        "HKWasUserEntered": "1"
+       },
+       "records": [
+        "9b277268aba4b2c95385d938d75546d0febc98dc2be36df4a4aa33167e0c8b2e",
+        "4fa02ecc842ca45954e209e5e48cdc60c68297ade7d42c52d52523deb0effed0"
+       ],
+       "sourceName": "Test iPhone",
+       "startDate": "2026-11-06 08:00:00 +0100",
+       "type": "HKCorrelationTypeIdentifierBloodPressure"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "53c854d24d416bd869cc6a0f92832f6bd09daba82c99cd5eb170b879fc12a9c2",
+      "end": "2026-11-06T07:00:00+00:00",
+      "record_identity": "53c854d24d416bd869cc6a0f92832f6bd09daba82c99cd5eb170b879fc12a9c2",
+      "kind": "record",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "HKCorrelationTypeIdentifierBloodPressure"
+     },
+     "rows": [],
+     "skipped": 1
+    },
+    {
+     "raw": {
+      "body": {
+       "activeEnergyBurned": "450.5",
+       "activeEnergyBurnedGoal": "500",
+       "activeEnergyBurnedUnit": "kcal",
+       "appleExerciseTime": "35",
+       "appleExerciseTimeGoal": "30",
+       "appleMoveTime": "0",
+       "appleMoveTimeGoal": "0",
+       "appleStandHours": "11",
+       "appleStandHoursGoal": "12",
+       "dateComponents": "2026-11-06"
+      },
+      "channel": "export",
+      "device": null,
+      "digest": "53ab22f9aaa8dca44d53a907c34fd68427d86a903a0a53c73597a74b69bece79",
+      "end": null,
+      "record_identity": "f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001",
+      "kind": "activity-summary",
+      "source_name": null,
+      "start": null,
+      "type": "ActivitySummary"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:activeEnergyBurned",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurned",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurned",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "kcal",
+        "value": "450.5"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:activeEnergyBurnedGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurnedGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:activeEnergyBurnedGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "kcal",
+        "value": "500"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleExerciseTime",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTime",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTime",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "35"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleExerciseTimeGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTimeGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleExerciseTimeGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "30"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleMoveTime",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTime",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTime",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "0"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleMoveTimeGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTimeGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleMoveTimeGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "min",
+        "value": "0"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleStandHours",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHours",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHours",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "count",
+        "value": "11"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:ActivitySummary:appleStandHoursGoal",
+        "end_time": "2026-11-07T00:00:00+00:00",
+        "google_data_point_id": "apple:export:activity-summary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHoursGoal",
+        "provider": "APPLE",
+        "source_record_id": "export:ActivitySummary:f34225049cb37f4f9fdaa8345183ce1993ec7e761259d3012ec9d3b16548d001:appleStandHoursGoal",
+        "start_time": "2026-11-06T00:00:00+00:00",
+        "unit": "count",
+        "value": "12"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {
+    "ExportDate": 1,
+    "Me": 1,
+    "SyntheticUnknown": 1
+   },
+   "zip_members": [
+    {
+     "compression": 8,
+     "flags": 8,
+     "name": "exportacije/izvoz.xml",
+     "sha256": "3227f06c09ec4af3ed48a683c0fed9e0782206d36b81976b4b2a74c802cc97b7"
+    },
+    {
+     "compression": 8,
+     "flags": 8,
+     "name": "apple_health_export/export_cda.xml",
+     "sha256": "9c12e9817875a3db8844a43dce72cb5e9bdea139f78683e9af808adf9e3ee240"
+    },
+    {
+     "compression": 8,
+     "flags": 8,
+     "name": "apple_health_export/workout-routes/route_2026-11-06_5.00pm.gpx",
+     "sha256": "01c5a78d5168d55f9c8bb0a766b9da6e50aaa2f05157df0adcbaf7a52f4120bf"
+    }
+   ]
+  },
+  "nonfinite.json": {
+   "rejection": "Health Auto Export body is not valid JSON (constant)",
+   "wire_sha256": "243c3d2f7ff615c722393d5c82732f896c97d172c419df41b907f35f511d158d"
+  },
+  "phone-correction.json": {
+   "counts": {
+    "hae-metric": 2
+   },
+   "invalid": 0,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "step_count",
+       "point": {
+        "date": "2026-11-06 00:00:00 +0100",
+        "qty": 2345,
+        "source": "Test Watch"
+       },
+       "units": "count"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "368a6f693ca69014b37cb94d37958b01f88280a144b7843e7c5f95c93e17d906",
+      "end": null,
+      "record_identity": "98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T23:00:00+00:00",
+      "type": "step_count"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "2345",
+        "device": "Test Watch",
+        "end_time": "2026-11-05T23:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "provider": "APPLE",
+        "source_record_id": "hae:step_count:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T23:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "heart_rate",
+       "point": {
+        "Avg": 68.5,
+        "Max": 120,
+        "Min": 55,
+        "date": "2026-11-06 10:00:00 +0100",
+        "source": "Test Watch"
+       },
+       "units": "count/min"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "4a92ea81a7058699ca84b36bb1da45bceef0c94e9e92aaba04857ab4d5487eef",
+      "end": null,
+      "record_identity": "4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "heart_rate"
+     },
+     "rows": [
+      [
+       "heart_rate",
+       {
+        "bpm": "68.5",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:hae:hae-metric:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "provider": "APPLE",
+        "source_record_id": "hae:heart_rate:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {},
+   "wire_sha256": "a0dfe611032fe3b49da8d55a6334bdca8e2ee5a733b52d55f42706b1b7bc6952"
+  },
+  "phone-duplicate.json": {
+   "counts": {
+    "hae-metric": 2
+   },
+   "invalid": 0,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "step_count",
+       "point": {
+        "date": "2026-11-06 00:00:00 +0100",
+        "qty": 1234,
+        "source": "Test Watch"
+       },
+       "units": "count"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "c38a7217b8668897bcea87af5620a0933bb5c2830fa06e846f83f308e91c7b05",
+      "end": null,
+      "record_identity": "98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T23:00:00+00:00",
+      "type": "step_count"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "1234",
+        "device": "Test Watch",
+        "end_time": "2026-11-05T23:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "provider": "APPLE",
+        "source_record_id": "hae:step_count:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T23:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "heart_rate",
+       "point": {
+        "Avg": 68.5,
+        "Max": 120,
+        "Min": 55,
+        "date": "2026-11-06 10:00:00 +0100",
+        "source": "Test Watch"
+       },
+       "units": "count/min"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "4a92ea81a7058699ca84b36bb1da45bceef0c94e9e92aaba04857ab4d5487eef",
+      "end": null,
+      "record_identity": "4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "heart_rate"
+     },
+     "rows": [
+      [
+       "heart_rate",
+       {
+        "bpm": "68.5",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:hae:hae-metric:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "provider": "APPLE",
+        "source_record_id": "hae:heart_rate:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {},
+   "wire_sha256": "0c199252e1ab7f2b504c4166a8fcaf273039bf5722c10b1f27e41231a2cb3a7a"
+  },
+  "phone.json": {
+   "counts": {
+    "hae-metric": 2
+   },
+   "invalid": 0,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "step_count",
+       "point": {
+        "date": "2026-11-06 00:00:00 +0100",
+        "qty": 1234,
+        "source": "Test Watch"
+       },
+       "units": "count"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "c38a7217b8668897bcea87af5620a0933bb5c2830fa06e846f83f308e91c7b05",
+      "end": null,
+      "record_identity": "98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T23:00:00+00:00",
+      "type": "step_count"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "1234",
+        "device": "Test Watch",
+        "end_time": "2026-11-05T23:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "provider": "APPLE",
+        "source_record_id": "hae:step_count:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T23:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "heart_rate",
+       "point": {
+        "Avg": 68.5,
+        "Max": 120,
+        "Min": 55,
+        "date": "2026-11-06 10:00:00 +0100",
+        "source": "Test Watch"
+       },
+       "units": "count/min"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "4a92ea81a7058699ca84b36bb1da45bceef0c94e9e92aaba04857ab4d5487eef",
+      "end": null,
+      "record_identity": "4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T09:00:00+00:00",
+      "type": "heart_rate"
+     },
+     "rows": [
+      [
+       "heart_rate",
+       {
+        "bpm": "68.5",
+        "device": "Test Watch",
+        "google_data_point_id": "apple:hae:hae-metric:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "provider": "APPLE",
+        "source_record_id": "hae:heart_rate:4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+        "source_timezone": "+01:00",
+        "timestamp": "2026-11-06T09:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {},
+   "wire_sha256": "0c199252e1ab7f2b504c4166a8fcaf273039bf5722c10b1f27e41231a2cb3a7a"
+  },
+  "skips.json": {
+   "counts": {
+    "hae-metric": 1
+   },
+   "invalid": 2,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "step_count",
+       "point": {
+        "date": "2026-11-06 00:00:00 +0100",
+        "qty": 1234,
+        "source": "Test Watch"
+       },
+       "units": "count"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "c38a7217b8668897bcea87af5620a0933bb5c2830fa06e846f83f308e91c7b05",
+      "end": null,
+      "record_identity": "98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T23:00:00+00:00",
+      "type": "step_count"
+     },
+     "rows": [
+      [
+       "steps",
+       {
+        "count": "1234",
+        "device": "Test Watch",
+        "end_time": "2026-11-05T23:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "provider": "APPLE",
+        "source_record_id": "hae:step_count:98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T23:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {
+    "symptoms": 1
+   },
+   "wire_sha256": "402f6d233a19b6de44dff204b012cfcdc5fd0eca7deb6dc2fa1810b00106aa2f"
+  },
+  "truncated.xml": {
+   "rejection": "export.xml is not well-formed: unclosed token (line 71, column 1)",
+   "wire_sha256": "d7c7d23ab189b16c5d8bf4d66334f22f3bc47a667235f5e081db43ef6bf66288"
+  },
+  "v1.json": {
+   "counts": {
+    "hae-metric": 1,
+    "hae-workout": 1
+   },
+   "invalid": 0,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "sleep_analysis",
+       "point": {
+        "asleep": 0,
+        "awake": 0.5,
+        "core": 4.0,
+        "date": "2026-11-06 00:00:00 +0100",
+        "deep": 1.25,
+        "inBed": 7.75,
+        "inBedEnd": "2026-11-06 07:00:00 +0100",
+        "inBedStart": "2026-11-05 23:00:00 +0100",
+        "rem": 2.0,
+        "sleepEnd": "2026-11-06 06:55:00 +0100",
+        "sleepStart": "2026-11-05 23:10:00 +0100",
+        "source": "Test Watch",
+        "totalSleep": 7.25
+       },
+       "units": "hr"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "b751a22eb9e5fad7cff3427732bf53c38845e377a811d11cd8afa3b0dd743b88",
+      "end": "2026-11-06T05:55:00+00:00",
+      "record_identity": "eb8b6867cd374eb806ab946935e31515d5f7a4d9f79b67a2ee1cb16730711dc1",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T22:10:00+00:00",
+      "type": "sleep_analysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "awake_seconds": "1800",
+        "deep_sleep_seconds": "4500",
+        "device": "Test Watch",
+        "duration_seconds": "26100",
+        "end_time": "2026-11-06T05:55:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:eb8b6867cd374eb806ab946935e31515d5f7a4d9f79b67a2ee1cb16730711dc1",
+        "light_sleep_seconds": "14400",
+        "provider": "APPLE",
+        "rem_sleep_seconds": "7200",
+        "source_record_id": "hae:sleep_analysis:eb8b6867cd374eb806ab946935e31515d5f7a4d9f79b67a2ee1cb16730711dc1:night",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T22:10:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "version": "1",
+       "workout": {
+        "activeEnergy": {
+         "qty": 150,
+         "units": "kcal"
+        },
+        "end": "2026-11-06 12:40:00 +0100",
+        "heartRateData": [
+         {
+          "date": "2026-11-06 12:01:00 +0100",
+          "qty": 98,
+          "units": "count/min"
+         }
+        ],
+        "name": "Walking",
+        "start": "2026-11-06 12:00:00 +0100",
+        "totalEnergy": {
+         "qty": 190,
+         "units": "kcal"
+        }
+       }
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "d54b39ee87f01c2416ede8ebd0d63ea9b12cbef3a798e158f926b2680b8c535c",
+      "end": "2026-11-06T11:40:00+00:00",
+      "record_identity": "f98f6b5e9ffe6d9cb86030396ed7b014848dfa5f7e8daf082ed172a976ac9362",
+      "kind": "hae-workout",
+      "source_name": null,
+      "start": "2026-11-06T11:00:00+00:00",
+      "type": "Walking"
+     },
+     "rows": [
+      [
+       "exercise_sessions",
+       {
+        "calories_kcal": "150",
+        "duration_seconds": "2400",
+        "end_time": "2026-11-06T11:40:00+00:00",
+        "exercise_type": "Walking",
+        "google_data_point_id": "apple:hae:hae-workout:f98f6b5e9ffe6d9cb86030396ed7b014848dfa5f7e8daf082ed172a976ac9362",
+        "provider": "APPLE",
+        "source_record_id": "hae:Walking:f98f6b5e9ffe6d9cb86030396ed7b014848dfa5f7e8daf082ed172a976ac9362",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T11:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {},
+   "wire_sha256": "589000bd8d50344b88a20be1c5bebcffd71db611452913557e6e379dcc72c3ce"
+  },
+  "v2.json": {
+   "counts": {
+    "hae-metric": 4,
+    "hae-workout": 1
+   },
+   "invalid": 0,
+   "records": [
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "sleep_analysis",
+       "point": {
+        "date": "2026-11-05 23:10:00 +0100",
+        "end": "2026-11-06 01:10:00 +0100",
+        "endDate": "2026-11-06 01:10:00 +0100",
+        "qty": 2.0,
+        "source": "Test Watch",
+        "start": "2026-11-05 23:10:00 +0100",
+        "startDate": "2026-11-05 23:10:00 +0100",
+        "value": "Core"
+       },
+       "units": "hr"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "4960a54ead166d69c21bcc216346e56eb3167baa80d12ca64a53c33b090b931c",
+      "end": "2026-11-06T00:10:00+00:00",
+      "record_identity": "9ae8d5dafdf134a963aaa895e664a7b9fc996a860cd9acf40838c49ea6ef5d40",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-05T22:10:00+00:00",
+      "type": "sleep_analysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "device": "Test Watch",
+        "duration_seconds": "7200",
+        "end_time": "2026-11-06T00:10:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:9ae8d5dafdf134a963aaa895e664a7b9fc996a860cd9acf40838c49ea6ef5d40",
+        "light_sleep_seconds": "7200",
+        "provider": "APPLE",
+        "source_record_id": "hae:sleep_analysis:9ae8d5dafdf134a963aaa895e664a7b9fc996a860cd9acf40838c49ea6ef5d40:core",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-05T22:10:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "sleep_analysis",
+       "point": {
+        "date": "2026-11-06 01:10:00 +0100",
+        "end": "2026-11-06 02:25:00 +0100",
+        "endDate": "2026-11-06 02:25:00 +0100",
+        "qty": 1.25,
+        "source": "Test Watch",
+        "start": "2026-11-06 01:10:00 +0100",
+        "startDate": "2026-11-06 01:10:00 +0100",
+        "value": "Deep"
+       },
+       "units": "hr"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "d557dc0447332c6ed197df3ce6b28f58087947c312323a42f6cb4ba808c9b83a",
+      "end": "2026-11-06T01:25:00+00:00",
+      "record_identity": "794925965a9c399d0cb1633b68cca991c7a077e959aff697f5d120111e62caef",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T00:10:00+00:00",
+      "type": "sleep_analysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "deep_sleep_seconds": "4500",
+        "device": "Test Watch",
+        "duration_seconds": "4500",
+        "end_time": "2026-11-06T01:25:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:794925965a9c399d0cb1633b68cca991c7a077e959aff697f5d120111e62caef",
+        "provider": "APPLE",
+        "source_record_id": "hae:sleep_analysis:794925965a9c399d0cb1633b68cca991c7a077e959aff697f5d120111e62caef:deep",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T00:10:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "sleep_analysis",
+       "point": {
+        "date": "2026-11-06 02:25:00 +0100",
+        "end": "2026-11-06 04:25:00 +0100",
+        "endDate": "2026-11-06 04:25:00 +0100",
+        "qty": 2.0,
+        "source": "Test Watch",
+        "start": "2026-11-06 02:25:00 +0100",
+        "startDate": "2026-11-06 02:25:00 +0100",
+        "value": "REM"
+       },
+       "units": "hr"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "fbf58f60c0f8295537dc4217e64903accc7a32d041eb48fbc1634257857bff54",
+      "end": "2026-11-06T03:25:00+00:00",
+      "record_identity": "bd709aa220e237c8dffa63a796896dd417479a9534d7edfc1288d7314e752727",
+      "kind": "hae-metric",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T01:25:00+00:00",
+      "type": "sleep_analysis"
+     },
+     "rows": [
+      [
+       "sleep_sessions",
+       {
+        "device": "Test Watch",
+        "duration_seconds": "7200",
+        "end_time": "2026-11-06T03:25:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:bd709aa220e237c8dffa63a796896dd417479a9534d7edfc1288d7314e752727",
+        "provider": "APPLE",
+        "rem_sleep_seconds": "7200",
+        "source_record_id": "hae:sleep_analysis:bd709aa220e237c8dffa63a796896dd417479a9534d7edfc1288d7314e752727:rem",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T01:25:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "aggregation": null,
+       "metric": "blood_pressure",
+       "point": {
+        "date": "2026-11-06 08:00:00 +0100",
+        "diastolic": 80,
+        "source": "Test iPhone",
+        "systolic": 120
+       },
+       "units": "mmHg"
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "f51f380d906a9d586c0acce31b04dc9a4efc786d3bbf15a36a150ba48c5a3fa8",
+      "end": null,
+      "record_identity": "8d1869cab0dd8a847453af10c3393295bceab1465a4eb387cc099ee69bae6b17",
+      "kind": "hae-metric",
+      "source_name": "Test iPhone",
+      "start": "2026-11-06T07:00:00+00:00",
+      "type": "blood_pressure"
+     },
+     "rows": [
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:blood_pressure:diastolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:8d1869cab0dd8a847453af10c3393295bceab1465a4eb387cc099ee69bae6b17:diastolic",
+        "provider": "APPLE",
+        "source_record_id": "hae:blood_pressure:8d1869cab0dd8a847453af10c3393295bceab1465a4eb387cc099ee69bae6b17:diastolic",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "80"
+       }
+      ],
+      [
+       "scalar_metrics",
+       {
+        "attributes": {},
+        "data_type": "apple:blood_pressure:systolic",
+        "device": "Test iPhone",
+        "end_time": "2026-11-06T07:00:00+00:00",
+        "google_data_point_id": "apple:hae:hae-metric:8d1869cab0dd8a847453af10c3393295bceab1465a4eb387cc099ee69bae6b17:systolic",
+        "provider": "APPLE",
+        "source_record_id": "hae:blood_pressure:8d1869cab0dd8a847453af10c3393295bceab1465a4eb387cc099ee69bae6b17:systolic",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T07:00:00+00:00",
+        "unit": "mmHg",
+        "value": "120"
+       }
+      ]
+     ],
+     "skipped": 0
+    },
+    {
+     "raw": {
+      "body": {
+       "version": "2",
+       "workout": {
+        "activeEnergyBurned": {
+         "qty": 300,
+         "units": "kcal"
+        },
+        "distance": {
+         "qty": 5.1,
+         "units": "km"
+        },
+        "duration": 1830,
+        "end": "2026-11-06 17:30:30 +0100",
+        "heartRate": {
+         "avg": {
+          "qty": 150
+         },
+         "max": {
+          "qty": 175
+         },
+         "min": {
+          "qty": 120
+         }
+        },
+        "heartRateData": [
+         {
+          "Avg": 130,
+          "Max": 140,
+          "Min": 120,
+          "date": "2026-11-06 17:01:00 +0100"
+         }
+        ],
+        "id": "11111111-2222-3333-4444-555555555555",
+        "isIndoor": false,
+        "location": "Outdoor",
+        "name": "Outdoor Run",
+        "route": [],
+        "source": {
+         "identifier": "com.apple.health.synthetic",
+         "name": "Test Watch"
+        },
+        "start": "2026-11-06 17:00:00 +0100"
+       }
+      },
+      "channel": "hae",
+      "device": null,
+      "digest": "1c28b5b50534c720c97f608832beb686b74e8da85369329aa99a8399aefaf059",
+      "end": "2026-11-06T16:30:30+00:00",
+      "record_identity": "1c892048f4c913c25247546a0db398164d7e9115d1b2d18dd22b6e70016762c4",
+      "kind": "hae-workout",
+      "source_name": "Test Watch",
+      "start": "2026-11-06T16:00:00+00:00",
+      "type": "Outdoor Run"
+     },
+     "rows": [
+      [
+       "exercise_sessions",
+       {
+        "calories_kcal": "300",
+        "device": "Test Watch",
+        "distance_meters": "5100",
+        "duration_seconds": "1830",
+        "end_time": "2026-11-06T16:30:30+00:00",
+        "exercise_type": "Outdoor Run",
+        "google_data_point_id": "apple:hae:hae-workout:1c892048f4c913c25247546a0db398164d7e9115d1b2d18dd22b6e70016762c4",
+        "provider": "APPLE",
+        "source_record_id": "hae:Outdoor Run:1c892048f4c913c25247546a0db398164d7e9115d1b2d18dd22b6e70016762c4",
+        "source_timezone": "+01:00",
+        "start_time": "2026-11-06T16:00:00+00:00"
+       }
+      ]
+     ],
+     "skipped": 0
+    }
+   ],
+   "skipped": {},
+   "wire_sha256": "42df7fd171b6aef421bdb89175ebc9cbf1c3e40fb911bcbdb8529409bd101515"
+  }
+ }
+}

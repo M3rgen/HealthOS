@@ -89,6 +89,8 @@ class RawHealthData(TimestampMixin, Base):
     raw_json: Mapped[dict] = mapped_column(RawJSON, nullable=False)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The sighting written with the row; a record returned unchanged since has a later one in
+    # raw_health_data_seen. Read a record's last sighting through app/models/raw_seen.py.
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_quarantined: Mapped[bool] = mapped_column(

@@ -9,6 +9,7 @@ import pytest
 from derived_records import sleep, steps, store, summary
 from history_cache_archive import REVISION_READS
 from sqlalchemy import event
+from support.pg_backend import BACKEND
 from test_garmin_normalize import DAY, archive_day
 from test_metric_history import garmin_records, records
 
@@ -69,7 +70,9 @@ async def test_a_page_is_the_dashboard_for_its_metric(archive, metric, timezone)
 def step_bounds_statements(statements, batch_sizes, reads):
     """The first/newest start, the oldest window, then (unless it held every start) the newest
     window, each validating payloads in bounded batches; then the Garmin bounds."""
-    assert statements[0].startswith("SELECT min(raw_health_data.source_start_time)")
+    # The anchor: both extrema (a subquery each) and the step packets' fill state.
+    assert statements[0].startswith("SELECT (SELECT min(raw_health_data.source_start_time)")
+    assert "google_step_projection_state" in statements[0]
     for index in range(1, 1 + reads):
         assert statements[index].startswith("SELECT raw_health_data.raw_json")
         assert "source_end_time > raw_health_data.source_start_time" in statements[index]
@@ -148,18 +151,15 @@ async def test_a_page_reads_its_metric_alone(archive, metric, archive_days):
     }
     assert not read & ELSEWHERE[metric], read
     assert len(revisions) == 2  # Before and after the unchanged bounded streaming miss.
-    # Boundary reads (Google, Garmin, Apple), then one page read per archive: Google, Garmin,
-    # sample data and the GitHub-only Apple extension.
+    # Two boundary reads, then one page read per archive: Google, Garmin, sample data.
     # Google step bounds read the archive's first and newest start, then one window at each
     # end (each end here has a valid day in its first window), or one read when the first
     # window already holds every start (the four-day archive): one or two more statements.
     steps_reads = 2 if archive_days else 1
-    google_bounds = 1 + steps_reads if metric == "steps" else 1
-    assert len(statements) == google_bounds + 6, statements
-    # Apple's boundary query (after the Garmin bounds) aggregates in SQL and loads no payload.
-    apple_bounds = statements[google_bounds + 1]
-    assert "min(" in apple_bounds and "max(" in apple_bounds
-    assert "raw_json" not in apple_bounds
+    # On PostgreSQL the Google step page first asks the hour packets (one gated statement,
+    # unfilled here), then reads raw data.
+    packets = int(BACKEND == "postgres")
+    assert len(statements) == (5 + steps_reads + packets if metric == "steps" else 5), statements
     # Google bounds validate current payloads in bounded batches.
     if metric == "sleep":
         assert (
@@ -171,15 +171,19 @@ async def test_a_page_reads_its_metric_alone(archive, metric, archive_days):
         assert statements[0].startswith(
             "SELECT raw_health_data.data_type, raw_health_data.raw_json"
         )
+        # Rival candidates of a day in the order they were last returned: only they look up
+        # their sightings (raw_health_data_seen).
+        assert "ORDER BY raw_health_data.source_start_time, CASE WHEN" in statements[0]
         assert (
-            "ORDER BY raw_health_data.source_start_time, raw_health_data.last_seen_at"
-            in statements[0]
+            "PARTITION BY raw_health_data.data_type, raw_health_data.source_start_time"
+            in (statements[0])
         )
+        assert "raw_health_data_seen" in statements[0]
         assert batch_sizes[0] == 1000
     if metric == "steps":
         step_bounds_statements(statements, batch_sizes, steps_reads)
     if metric == "sleep":
-        for index in (1, 4, 5):  # Garmin bounds, Garmin page, DEMO page.
+        for index in (1, 3, 4):  # Garmin bounds, Garmin page, DEMO page.
             fields = statements[index].split("\nFROM", 1)[0]
             assert fields.count(".body -> ") == 4
             assert "sleep.body," not in fields and "sleep_summaries.body," not in fields

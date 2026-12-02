@@ -24,6 +24,12 @@ class UnfinishedWebhooks(Protocol):
     async def process_unfinished(self) -> object: ...
 
 
+class ScheduledWarmup(Protocol):
+    """app/services/dashboard_views/overview_warmup.py: reads the Overview ahead of the reader."""
+
+    async def run(self) -> object: ...
+
+
 class ScheduledCatchUpRunner(Protocol):
     """app/sync/scheduled_catch_up.py: catches the due data types up on every tick."""
 

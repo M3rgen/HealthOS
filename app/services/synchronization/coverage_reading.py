@@ -30,18 +30,15 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.providers import GOOGLE
 from app.core.timeutil import as_utc
-from app.models.eligibility import (
-    normalized_counted,
-    normalized_quarantined,
-    raw_counted_of_type,
-)
+from app.models.coverage_projection import record_classes
+from app.models.eligibility import normalized_counted, raw_counted_of_type
 from app.models.health import SleepSession, Steps, Weight
 from app.models.manual import ManualMeasurement
 from app.models.state import RawHealthData
@@ -49,10 +46,14 @@ from app.parsers.common import payload_hash
 from app.parsers.google_daily import DAILY_SPO2_FIELDS
 from app.parsers.sleep import sleep_asleep_seconds
 from app.parsers.text import optional_text
-from app.services.archive.manual_flags import excluded_measurements
-from app.services.readers.current_sleep import current_sleep, sleep_wake_window
-from app.services.readers.current_steps import current_steps
-from app.services.readers.current_weight import current_weight
+from app.services.archive import excluded_measurements
+from app.services.readers import (
+    read_current_sleep,
+    read_current_steps,
+    read_current_weight,
+    sleep_wake_window,
+    step_window_parts,
+)
 
 from .coverage_raw import raw_value_days
 from .coverage_types import Metric, Window
@@ -233,18 +234,27 @@ def stream_of(data_source: object, streams: dict[str, Stream]) -> Stream:
     return streams[fingerprint]
 
 
+def in_order(streams: dict[str, Stream], first: dict[int, datetime]) -> dict[str, Stream]:
+    """The streams by their earliest row's start, then by fingerprint: one order whatever plan
+    read the rows (an index scan meets them in start order, a heap or hash scan in storage
+    order) and whether they came from raw rows or from the coverage hour cells."""
+    last = datetime.max.replace(tzinfo=UTC)
+    return dict(sorted(streams.items(), key=lambda item: (first.get(id(item[1]), last), item[0])))
+
+
 async def google_streams(session: AsyncSession, metric: Metric, window: Window):
     """Per source stream, the days with a value; and the counted rows without one."""
     streams: dict[str, Stream] = {}
+    first: dict[int, datetime] = {}
     invalid = 0
     start, stop = window.start, window.stop
     if metric.read in NORMALIZED:
         async with aclosing(_normalized_records(session, metric, window)) as rows:
-            async for record, normalized in rows:
+            async for record, normalized, started in rows:
                 # SQL scalar extraction can turn booleans into 0/1, changing the fingerprint.
                 data_source = record.get("dataSource")
                 if metric.read == "weight":
-                    measurement = current_weight(record)
+                    measurement = read_current_weight(record)
                     if measurement is None or not normalized:  # the dashboard has no value
                         invalid += 1
                         continue
@@ -255,12 +265,15 @@ async def google_streams(session: AsyncSession, metric: Metric, window: Window):
                         stream.days.add(window.local(timestamp))
                     continue
                 measurement = (
-                    current_steps(record) if metric.read == "steps" else _current_sleep(record)
+                    read_current_steps(record) if metric.read == "steps" else _current_sleep(record)
                 )
                 if measurement is None or not normalized:
                     invalid += 1
                     continue
                 stream = stream_of(data_source, streams)
+                if started is not None:  # the row that met the stream first, by start
+                    at = as_utc(started)
+                    first[id(stream)] = min(first.get(id(stream), at), at)
                 left, right = as_utc(measurement[0]), as_utc(measurement[1])
                 if right <= left:  # no value: the dashboard skips these too (steps and sleep)
                     continue
@@ -273,7 +286,9 @@ async def google_streams(session: AsyncSession, metric: Metric, window: Window):
                 while day <= last:
                     stream.days.add(day)
                     day += timedelta(days=1)
-        return streams, invalid
+        # Steps read their window in index parts (``step_window_parts``), meeting the sources
+        # in no fixed order: list them by their earliest start, as one start range did.
+        return (in_order(streams, first) if metric.read == "steps" else streams), invalid
     # These generators own live cursors; close them even if source grouping fails.
     async with aclosing(raw_value_days(session, metric, window)) as rows:
         async for source, day in rows:
@@ -293,7 +308,7 @@ def _current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
     duration evidence (``SleepAsleep`` without a period), so a negative or NaN
     duration has no value here either, whether it arrived first or as a correction.
     """
-    measurement = current_sleep(record)
+    measurement = read_current_sleep(record)
     if measurement is None:
         return None
     left, right, payload = measurement
@@ -302,7 +317,7 @@ def _current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
 
 async def _normalized_records(
     session: AsyncSession, metric: Metric, window: Window
-) -> AsyncGenerator[tuple[dict, bool], None]:
+) -> AsyncGenerator[tuple[dict, bool, datetime | None], None]:
     """Yield current raw payloads and whether their normalized row exists, one batch at a time.
 
     Steps, sleep and weight read every counted raw record of the window, so a record
@@ -316,38 +331,28 @@ async def _normalized_records(
         raise ValueError("Normalized coverage metric requires a Google data type")
     raw = aliased(RawHealthData)  # normalized_counted probes the raw table itself
     if metric.read == "steps":
-        columns, where = (
-            (raw.raw_json,),
-            (
-                raw.source_end_time > start,
-                raw.source_start_time < stop,
-            ),
-        )
+        # The intervals meeting the window (end > start, start < stop), in index ranges
+        # closed on both sides: one start range would read every older step row.
+        parts = step_window_parts(session, raw, start, stop)
     elif metric.read == "sleep":
-        columns = (raw.raw_json,)
-        where = sleep_wake_window(raw.source_end_time, start, stop)
+        parts = (sleep_wake_window(raw.source_end_time, start, stop),)
     else:
-        columns, where = (
-            (raw.raw_json,),
-            (
-                raw.source_start_time >= start,
-                raw.source_start_time < stop,
-            ),
-        )
+        parts = ((raw.source_start_time >= start, raw.source_start_time < stop),)
     # Aliased: raw_counted's quarantine probe of the normalized table must not correlate.
     row = aliased(model)
-    statement = (
-        select(*columns, row.google_data_point_id.is_not(None))
+    found: ColumnElement[bool] = row.google_data_point_id.is_not(None)
+    query = (
+        select(raw.raw_json, found, raw.source_start_time)
         .select_from(raw)
         .outerjoin(row, raw.google_data_point_id == row.google_data_point_id)
-        .where(
-            raw.data_type == metric.data_type, *where, raw_counted_of_type(raw, metric.data_type)
-        )
     )
+    counted = raw_counted_of_type(raw, metric.data_type)
+    statements = [query.where(raw.data_type == metric.data_type, *part, counted) for part in parts]
+    statement = statements[0] if len(statements) == 1 else union_all(*statements)
     rows = await session.stream(statement, execution_options={"yield_per": _NORMALIZED_BATCH})
     try:
-        async for record, found in rows:
-            yield record, bool(found)
+        async for record, exists, started in rows:
+            yield record, bool(exists), started
     finally:
         await rows.close()
 
@@ -405,6 +410,18 @@ async def _manual_records(
         await rows.close()
 
 
+async def step_rows(session: AsyncSession, start: datetime, stop: datetime) -> int:
+    """How many raw step rows meet ``[start, stop)`` (end after start, start before stop), read
+    from the step window's closed index ranges: one start range would read every older row."""
+    raw = RawHealthData
+    parts = step_window_parts(session, raw, start, stop)
+    counts = [
+        select(func.count().label("rows")).where(raw.data_type == "steps", *part) for part in parts
+    ]
+    union = (counts[0] if len(counts) == 1 else union_all(*counts)).subquery("parts")
+    return int(await session.scalar(select(func.coalesce(func.sum(union.c.rows), 0))) or 0)
+
+
 def _counts(*conditions: ColumnElement[bool]):
     return (func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions)
 
@@ -430,15 +447,17 @@ async def metric_exclusions(session: AsyncSession, metric: Metric, window: Windo
             time_column = case((raw.id.is_(None), model.end_time), else_=raw.source_end_time)
         if metric.read == "steps":
             # Like sleep: a joined correction belongs to its current source interval,
-            # not to the retained normalized row's old one; an orphan keeps its own.
-            low = case((raw.id.is_(None), model.start_time), else_=raw.source_start_time)
-            high = case((raw.id.is_(None), model.end_time), else_=raw.source_end_time)
-            where = (high > window.start, low < window.stop)
+            # not to the retained normalized row's old one; an orphan keeps its own. Read as
+            # disjoint parts, the joined rows by the raw step window's closed index ranges.
+            parts = [
+                (raw.id.is_not(None), *part)
+                for part in step_window_parts(session, raw, window.start, window.stop)
+            ]
+            parts.append(
+                (raw.id.is_(None), model.end_time > window.start, model.start_time < window.stop)
+            )
         else:
-            where = (time_column >= window.start, time_column < window.stop)
-        # Google's complement only: a Garmin row (provider GARMIN) has no raw row by design
-        # and is neither a Google record nor an orphan (app/core/providers.py).
-        where = (*where, model.provider == GOOGLE)
+            parts = [(time_column >= window.start, time_column < window.stop)]
         left_out = ~normalized_counted(model, types)
         quarantined = and_(
             left_out, or_(model.is_quarantined.is_(True), raw.is_quarantined.is_(True))
@@ -457,28 +476,28 @@ async def metric_exclusions(session: AsyncSession, metric: Metric, window: Windo
                     raw.google_data_point_id == model.google_data_point_id,
                 ),
             )
-            .where(*where)
+            # Google's complement only: a Garmin row (provider GARMIN) has no raw row by
+            # design and is neither a Google record nor an orphan (app/core/providers.py).
+            .where(model.provider == GOOGLE)
         )
+        counts = (0, 0, 0, 0)
+        for part in parts:  # disjoint: their counts add up
+            found = tuple((await session.execute(statement.where(*part))).one())
+            counts = tuple(total + int(value) for total, value in zip(counts, found, strict=True))
     else:
         start, stop = window.start, window.stop
         if metric.read == "raw_daily":
             start = datetime.combine(window.first, time.min, UTC)
             stop = datetime.combine(window.end + timedelta(days=1), time.min, UTC)
         raw = RawHealthData
-        left_out = ~raw_counted_of_type(raw, metric.data_type)
-        quarantined = and_(
-            left_out, or_(raw.is_quarantined.is_(True), *normalized_quarantined(raw, types))
-        )
-        deleted = and_(left_out, ~quarantined, raw.source_deleted_at.is_not(None))
-        # What is left: a live, unquarantined raw row whose record another row holds.
-        held = and_(left_out, ~quarantined, raw.source_deleted_at.is_(None))
+        # The same classes the coverage hour cells count (app/models/coverage_projection.py).
+        _, quarantined, deleted, held = record_classes(raw, metric.data_type)
         statement = select(*_counts(quarantined, deleted, held)).where(
             raw.data_type == metric.data_type,
             raw.source_start_time >= start,
             raw.source_start_time < stop,
         )
-    counts = (await session.execute(statement)).one()
-    if metric.read not in NORMALIZED:
+        counts = tuple((await session.execute(statement)).one())
         counts = (counts[0], 0, counts[1], counts[2])
     return dict(
         zip(

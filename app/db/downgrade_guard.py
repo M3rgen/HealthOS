@@ -15,26 +15,38 @@ taken before counting is the one ``DROP`` takes anyway, so no writer can slip in
 
 from alembic import context as alembic_context
 from alembic.operations import Operations, ops, toimpl
-from alembic.runtime.migration import MigrationContext, RevisionStep
+from alembic.runtime.migration import MigrationContext, MigrationStep, RevisionStep
 from sqlalchemy import text
 
 from app.db.dialect import database_operation
 
-# Dropped even with rows: rebuilt from the archive (derived_days, Google heart packets,
-# Garmin FIT track packages and their workout links), their initial-fill cursor
-# (google_heart_projection_state), operational timestamps with a row seeded by their own
-# migration (reliability_state), a resumable pull's bookkeeping (garmin_pull_state) and one
-# display setting (display_preferences).
+# Dropped even with rows: rebuilt from the archive (derived_days, Google heart and step
+# packets, coverage hour cells, their sources and dirty hours, Garmin FIT track packages and
+# their workout links), their initial-fill cursors (google_heart_projection_state,
+# google_step_projection_state, coverage_projection_state), operational timestamps with
+# a row seeded by their own migration (reliability_state), a resumable pull's bookkeeping
+# (garmin_pull_state), one display setting (display_preferences), the sightings of
+# unchanged raw records (raw_health_data_seen: its downgrade copies them onto the raw rows
+# first) and the first misses of records not yet marked deleted (raw_health_data_pending_misses:
+# the previous revision marks on the first miss).
 DISPOSABLE_TABLES = frozenset(
     {
+        "coverage_dirty",
+        "coverage_hours",
+        "coverage_projection_state",
+        "coverage_sources",
         "derived_days",
         "google_heart_hours",
         "google_heart_projection_state",
+        "google_step_hours",
+        "google_step_projection_state",
         "display_preferences",
         "garmin_pull_state",
         "garmin_tracks",
         "garmin_track_sessions",
         "reliability_state",
+        "raw_health_data_seen",
+        "raw_health_data_pending_misses",
     }
 )
 # The operator's existing consent, each named by its revision's own guard ("after a backup").
@@ -117,13 +129,13 @@ BELOW_AUTOCOMMIT: dict[str, list[tuple[str, str | None]]] = {
 }
 
 
-def refuse_lossy_plan(context: MigrationContext) -> None:
+def refuse_lossy_plan(context: MigrationContext) -> list[MigrationStep]:
     """Before anything runs: refuse a plan that would commit a part and then lose rows."""
     # Alembic's own plan for this command; empty (or all upgrades) for everything else.
     plan = context.opts.get("fn")
     if plan is None:
-        return
-    steps = plan(context.get_current_heads(), context)
+        return []
+    steps = list(plan(context.get_current_heads(), context))
     # A stamp moves the version row only: it has no revision to run and loses nothing.
     revisions = {
         step.revision.revision
@@ -131,10 +143,10 @@ def refuse_lossy_plan(context: MigrationContext) -> None:
         if isinstance(step, RevisionStep) and step.is_downgrade
     }
     if AUTOCOMMIT_REVISION not in revisions:
-        return  # One transaction: the guards below still roll all of it back.
+        return steps  # One transaction: the guards below still roll all of it back.
     bind = context.connection
     if bind is None:
-        return  # offline: the op-level guards write their refusal into the script
+        return steps  # offline: the op-level guards write their refusal into the script
     for revision, losses in BELOW_AUTOCOMMIT.items():
         if revision not in revisions:
             continue
@@ -143,6 +155,7 @@ def refuse_lossy_plan(context: MigrationContext) -> None:
             if bind.scalar(text(f"SELECT 1 FROM {table}{condition} LIMIT 1")) is not None:
                 what = f"{table} holds rows" if where is None else f"{table} holds values"
                 raise RuntimeError(_refused(f"{what} ({revision})"))
+    return steps
 
 
 def _refused(what: str) -> str:

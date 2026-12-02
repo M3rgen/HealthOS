@@ -17,8 +17,8 @@ from app.models.eligibility import normalized_counted
 from app.models.health import ExerciseSession
 from app.models.state import RawHealthData
 from app.parsers.common import duration_seconds, number, payload_for
-from app.services.archive.normalization import normalize
-from app.services.identities.source_precedence import google_source
+from app.services.archive import normalize
+from app.services.identities import google_source
 
 from .reading import WorkoutRecord
 
@@ -118,7 +118,7 @@ def _platform(record: object) -> object:
     return source.get("platform") if isinstance(source, dict) else None
 
 
-async def current_workouts(
+async def read_current_workouts(
     session: AsyncSession, start: datetime, stop: datetime
 ) -> list[WorkoutRecord]:
     """Select by current source time, retaining all existing eligibility filters.

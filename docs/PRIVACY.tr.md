@@ -24,6 +24,13 @@ en fazla 31 günlük aralıktan sayfa başına 200 özgün Google kaydı, kapsam
 anahtarları, `.env`, yedekler ve loglar asla gönderilmez. Her turun aktarım fişi neyin
 gönderildiğini gösterir. Umay tek bir soru için birkaç sorgu yapabilir.
 
+Umay'ın `daily` yanıtındaki üst düzey pano değerleri Google ve arşivdeki Garmin verilerini,
+Apple etkinse desteklenen doğrudan Apple verilerini de içerebilir. `inventory`, `records`
+ve `daily.derived` içindeki sağlayıcı kanıtları şimdilik bilinçli olarak Google ham arşiviyle
+sınırlıdır. Google üzerinden gelen Apple kayıtları bu arşive dahildir. Aynı günün pano değerinde
+doğrudan Apple verisi görünürken analitik görünümlerde ve Umay'ın kanıt yanıtlarında bu kayıt
+yer almayabilir. [Aktarım fişleri](UMAY_TRANSFER.md)
+
 **Umay'ın yanıtlarındaki bağlantılar:** Bir veri kaynağından gelen metin modelin yanıtını
 yönlendirebilir ve bir bağlantı veriyi dışarı taşıyabilir. Bu yüzden sohbet yalnız bu HealthOS
 sitesinin kendi sayfalarına giden bağlantıları tıklanabilir bırakır (yeni sekmede açılır); başka bir

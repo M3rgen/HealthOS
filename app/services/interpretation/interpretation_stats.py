@@ -6,8 +6,7 @@ from math import sqrt
 from statistics import median
 from typing import Any, cast
 
-from app.services.shared.finite_math import finite_calculation
-from app.services.shared.query_ranges import DEFAULT_SERIES_FILTER, SeriesFilter
+from app.services.shared import DEFAULT_SERIES_FILTER, SeriesFilter, finite_calculation
 
 from .archive_query import ArchiveQuery
 from .interpretation_baseline_index import baseline_windows

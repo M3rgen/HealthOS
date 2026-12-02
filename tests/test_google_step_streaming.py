@@ -212,7 +212,9 @@ async def test_long_dense_bounds_release_days_and_read_only_the_ends(sessions, m
             # interval spanning the whole archive reaches the newest window by its end.
             assert len(statements) == 3, statements
             assert (
-                statements[0].lstrip().startswith("SELECT min(raw_health_data.source_start_time)")
+                statements[0]
+                .lstrip()
+                .startswith("SELECT (SELECT min(raw_health_data.source_start_time)")
             )
             assert not session.identity_map and not session.new and not session.dirty
     assert maxima["days"] <= 3 and maxima["tails"] <= 2 * 24

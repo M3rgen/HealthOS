@@ -60,7 +60,7 @@ def _column_types(engine) -> dict[str, str]:
             ),
             {"tables": list(TABLES)},
         )
-        return dict(rows.tuples().all())
+        return dict(rows.all())
 
 
 def _version(engine) -> str:

@@ -107,11 +107,11 @@ run(async () => {
       await showSystemGroup(page, 'devices');
       const rows = page.locator('#devices-list .device-row');
       assert.deepEqual(await rows.locator('.device-precedence').allTextContents(), [
-        'Aktivite: ikincil · Sağlık: öncelikli', 'Aktivite: ikincil · Sağlık: ikincil',
-        'Aktivite: sırasız · Sağlık: sırasız', 'Aktivite: öncelikli · Sağlık: ikincil']);
-      const watch = rows.nth(3);
+        'Aktivite: ikincil · Sağlık: öncelikli', 'Aktivite: öncelikli · Sağlık: ikincil',
+        'Aktivite: ikincil · Sağlık: ikincil', 'Aktivite: sırasız · Sağlık: sırasız']);
+      const watch = rows.nth(1);
       assert.equal(await watch.locator('.device-name').textContent(), 'Garmin');
-      assert.match(await watch.locator('.device-kind').textContent(), /Garmin · Saat/);
+      assert.match(await watch.locator('.device-kind').textContent(), /Garmin Connect/);
       assert.equal(await watch.locator('.dot').textContent(), 'Bağlı');
       assert.match(await watch.locator('.device-meta').textContent(), /Son çekim: 30 dk önce/);
       assert.doesNotMatch(await watch.locator('.device-meta').textContent(), /Google son eşitleme/);

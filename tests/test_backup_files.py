@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services.operations import backup_files
+from scripts import backup_files
 
 
 @pytest.mark.parametrize("method", ["age", "gpg"])

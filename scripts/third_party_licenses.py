@@ -59,7 +59,7 @@ The Python packages of the server are not listed here: the Docker image installs
 `uv sync` into `/app/.venv`, and each keeps its licence files and metadata in its own
 `*.dist-info` directory there.
 
-HealthOS itself is MIT licensed (`LICENSE`).
+HealthOS's own code and assets, including the body figures, are MIT licensed (`LICENSE`).
 """
 
 

@@ -37,6 +37,7 @@
 # gpg, and Python 3.11+ (stdlib only) for the metadata. BACKUP_PYTHON names the
 # interpreter; otherwise the first Python 3.11+ among python3, python3.13,
 # python3.12, python3.11 and the checkout's .venv is used, else python3.
+# The system unit instead requires a verified Python in /usr/bin.
 set -euo pipefail
 umask 077
 # Host-side helpers must also work with a read-only source tree.
@@ -68,7 +69,15 @@ pick_python() {
   done
   printf 'python3'
 }
-PYTHON="$(pick_python)"
+python_flags=()
+if [ "${1:-}" = --system ]; then
+  PYTHON="$(system_backup_python)" || exit 1
+  python_flags=(-I -B -S)
+else
+  PYTHON="$(pick_python)"
+fi
+
+backup_python() { "$PYTHON" ${python_flags[@]+"${python_flags[@]}"} "$@"; }
 
 # The file the systemd unit loads with EnvironmentFile= (DEPLOYMENT step 8), read here too so
 # `make backup` behaves like the timer.
@@ -107,7 +116,7 @@ key_file="${key_file:-/etc/healthos/backup.key}"
 # ~/Library/Application Support/HealtOS). It now copies them to the healthos directory; until
 # that has happened, a missing key is looked up at the old path.
 if [ ! -e "$key_file" ]; then
-  legacy_key="$(printf '%s' "$key_file" | sed -e 's|/healthos/|/healtos/|' -e 's|/HealthOS/|/HealtOS/|')"
+  legacy_key="$(printf '%s' "$key_file" | sed -e 's|/healthos/\([^/]*\)$|/healtos/\1|' -e 's|/HealthOS/\([^/]*\)$|/HealtOS/\1|')"
   if [ "$legacy_key" != "$key_file" ] && [ -f "$legacy_key" ]; then
     echo "backup: $key_file not found; using the old path $legacy_key (re-run the installer to copy it)" >&2
     key_file="$legacy_key"
@@ -185,22 +194,17 @@ publish_status_shell() {
     local time_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
     case "$result" in success | failure) ;; *) exit 1 ;; esac
     [[ "$timestamp" =~ $time_pattern && "$reason" =~ ^[a-z_]{1,64}$ ]] || exit 1
-    mkdir -p "$status_dir" && chmod 755 "$status_dir" || exit 1
-    # Keep the read and replace under the Python writer's lock when available.
-    # The subshell closes this descriptor on every exit path.
-    if command -v flock >/dev/null; then
-      exec 9>"$status_dir/.writer.lock" || exit 1
-      flock -x 9 || exit 1
-    fi
+    mkdir -p "$status_dir" && CDPATH='' cd -P -- "$status_dir" || exit 1
+    open_shell_status_lock || exit 1
     previous="$(sed -n 's/.*"last_success_at":[[:space:]]*"\([^"]*\)".*/\1/p' \
-      "$status_dir/status.json")" || previous=""
+      status.json)" || previous=""
     if [[ "$previous" =~ $time_pattern ]]; then success="\"$previous\""; fi
     if [ "$result" = success ]; then success="\"$timestamp\""; fi
-    tmp="$(mktemp "$status_dir/.status-XXXXXXXX")" || exit 1
+    tmp="$(mktemp ./.status-XXXXXXXX)" || exit 1
     if ! {
       printf '{"schema_version": 1, "last_attempt": {"result": "%s", "timestamp": "%s"}, "last_success_at": %s, "failure_reason": "%s"}\n' \
         "$result" "$timestamp" "$success" "$reason" >"$tmp" \
-        && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/status.json"
+        && chmod 644 "$tmp" && mv -f "$tmp" status.json
     }; then
       rm -f "$tmp"
       exit 1
@@ -211,14 +215,19 @@ publish_status_shell() {
 
 write_status() {
   # write_status RESULT MESSAGE; atomic replace, never fatal.
-  local result="$1" message="$2" free tmp file_json timestamp
+  local result="$1" message="$2" free tmp file_json timestamp writer_rc
   timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # Separate directory: only sanitized metadata is mounted into the app. Publish
   # before replacing the private legacy file, so its old success can be migrated.
-  if ! "$PYTHON" "$ROOT/scripts/write_backup_status.py" "$status_dir" \
-    "$backup_dir/$STATUS_NAME" "$result" "$timestamp" 2>/dev/null; then
-    publish_status_shell "$result" "$timestamp" host_helper_failed
-  fi
+  writer_rc=0
+  backup_python "$ROOT/scripts/write_backup_status.py" "$status_dir" \
+    "$backup_dir/$STATUS_NAME" "$result" "$timestamp" 2>/dev/null || writer_rc=$?
+  # The Python writer reserves exit 2 for lock failure.
+  case "$writer_rc" in
+    0) ;;
+    2) echo "backup: could not publish status metadata (writer lock refused)" >&2 ;;
+    *) publish_status_shell "$result" "$timestamp" host_helper_failed ;;
+  esac
   mkdir -p "$backup_dir" 2>/dev/null || return 0
   free="$(free_bytes_of "$backup_dir" || true)"
   if [ -n "$output" ] && [ "$result" = success ]; then
@@ -272,8 +281,8 @@ fail() {
   exit 1
 }
 
-if ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
-  python_version="$("$PYTHON" -V 2>&1)" || python_version=none
+if ! backup_python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+  python_version="$(backup_python -V 2>&1)" || python_version=none
   fail "needs python3 >= 3.11 on the host (found: $python_version); see docs/DEPLOYMENT.md"
 fi
 
@@ -368,16 +377,16 @@ fi
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 output="$backup_dir/health-$stamp.dump.$method"
-partial="$("$PYTHON" -m app.services.operations.backup_files create "$output")" \
+partial="$(backup_python "$ROOT/scripts/backup_files.py" create "$output")" \
   || fail "cannot allocate a private encrypted dump file"
 
 if ! docker compose ${compose_env[@]+"${compose_env[@]}"} --profile backup run --rm -T backup \
-  | "$PYTHON" -m app.services.operations.backup_files check-stream \
+  | backup_python "$ROOT/scripts/backup_files.py" check-stream \
   | "${encrypt[@]}" >"$partial"; then
   fail "pg_dump failed or was empty, or encryption failed; no backup was written"
 fi
 [ -s "$partial" ] || fail "encrypted dump is empty; no backup was written"
-output="$("$PYTHON" -m app.services.operations.backup_files publish "$partial" "$output")" \
+output="$(backup_python "$ROOT/scripts/backup_files.py" publish "$partial" "$output")" \
   || fail "cannot publish encrypted dump; existing backups were preserved"
 partial=""
 size_bytes="$(wc -c <"$output" | tr -d ' ')"

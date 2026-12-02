@@ -70,6 +70,7 @@ function chatEventHandlers({ view, messages, onReady }) {
       view.paint(event.text);
       messages.scrollToEnd();
     },
+    plugin_confirmation: (event) => { if (flags.busy) messages.propose(event); },
     health_transfer: (/** @type {ChatFrame} */ event) => messages.updateTransfer(/** @type {import('./ui-types').TransferReceipt} */ (/** @type {unknown} */ (event))),
     delta(/** @type {ChatFrame} */ event) {
       answerArrived();

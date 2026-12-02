@@ -67,7 +67,7 @@ async def events(sessions) -> list[tuple]:
                 ManualMeasurementFlagEvent.reason,
             ).order_by(ManualMeasurementFlagEvent.id)
         )
-        return list(rows.tuples())
+        return list(rows)
 
 
 @pytest.fixture
@@ -306,7 +306,7 @@ def test_the_migration_installs_the_guards_and_its_downgrade_keeps_flags(
                 name: sql
                 for name, sql in connection.execute(
                     text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
-                ).tuples()
+                )
             }
             for name, (_, sql) in sqlite_guards.definitions(flag_models.GUARDS).items():
                 assert " ".join(stored[name].split()) == " ".join(sql.split())

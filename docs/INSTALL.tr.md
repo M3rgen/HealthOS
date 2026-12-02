@@ -32,18 +32,62 @@ kendisi asla `sudo` çağırmaz: root iken sistem birimleri, normal kullanıcıy
 kurar; `sudo` gerektiren komutlar yazdırılır, onları siz çalıştırırsınız. Türkçe sorular için sonuna `-s -- --lang tr` ekleyin:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash -s -- --lang tr
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash -s -- --lang tr
 ```
 
 **Windows 10/11** (PowerShell, kendi kullanıcınızla):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 ```
 
-İki komut da bir sürüm kurar (burada v0.2.5): kurulum aracı kendi etiketini
+İki komut da bir sürüm kurar (burada v0.3.0): kurulum aracı kendi etiketini
 (`HEALTHOS_INSTALLER_VERSION`) klonlar; siz istemedikçe hareketli `main` dalını değil.
+
+**Doğrulanmış kurulum.** [Sürüm sayfasından](https://github.com/M3rgen/HealthOS/releases)
+iki kurulum dosyasının SHA-256 özeti ve tam commit kimliği yayımlanmış bir sürüm seçin.
+O etiketin kurulum dosyasını diske indirin ve özetini sürüm notlarındaki değerle karşılaştırın.
+
+```sh
+curl -fsSL '<install.sh sürüm adresi>' -o install.sh
+sha256sum install.sh             # Linux
+shasum -a 256 install.sh         # macOS
+```
+
+```powershell
+Invoke-WebRequest -UseBasicParsing '<install.ps1 sürüm adresi>' -OutFile install.ps1
+Get-FileHash -Algorithm SHA256 .\install.ps1
+```
+
+Özet eşleşirse `bash install.sh --expect-commit '<sürüm commit kimliği>'` ya da
+`.\install.ps1 -ExpectCommit '<sürüm commit kimliği>'` çalıştırın. Sürüm notlarındaki 40
+onaltılık karakterin tamamını girin. İki kurucu da `HEALTHOS_EXPECT_COMMIT` değişkenini
+kabul eder ve yapılandırmaya geçmeden Git HEAD değerini doğrular. Yükseltme sırasında
+klonu kendiniz güncelleyin ve kurucuyu yeniden çalıştırarak yeni ucu doğrulayın.
+
+İlk imzalı sürümden itibaren kurucu dosyasının özetini karşılaştırdıktan sonra
+`bash install.sh --verify-tag` ya da `.\install.ps1 -VerifyTag` kullanın. Etiketi açıkça
+seçmek için adını `--ref` veya `-Ref` ile verin. Kurucu etiketin SSH imzasını doğrular ve
+etiketin gösterdiği commit'i HEAD ile karşılaştırır. İki denetimi birlikte çalıştırmak için
+beklenen commit kimliğini de verin. Önceki imzasız sürümlerde commit kimliğini doğrulayın.
+İmza doğrulaması isteğe bağlıdır.
+
+İki doğrulama seçeneği de temiz bir klon gerektirir. Bu kural, var olan bir klondaki kuru
+koşuda da geçerlidir. Kurucu commit'i veya etiketi doğruladıktan sonra değiştirilen veya
+silinen izlenen dosyaları, dizine eklenen değişiklikleri ve `assume-unchanged` ya da
+`skip-worktree` işaretli dosyaları reddeder. Etkilenen yolları gösterir ve klonu kullanmadan
+durur. İzlenmeyen `.env`, yerel veri ve yedekler kabul edilir. Denetim başarısız olursa temiz
+bir klon kullanın ya da doğrulama seçenekleri olmadan çalıştırın. İkinci durumda mevcut
+doğrulanmamış kaynak uyarısı kuralları geçerlidir.
+
+Sürüm imza anahtarının `SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ` parmak izini
+klonun dışındaki sürüm notlarıyla karşılaştırın. Depo dışından edindiğiniz açık anahtarı
+`--signer-key 'ssh-ed25519 BASE64'`, `-SignerKey 'ssh-ed25519 BASE64'` ya da
+`HEALTHOS_SIGNER_KEY` ile iki alan halinde tek satırda verin. Bu seçim gömülü anahtarın
+yerine verdiğiniz anahtarı kullanır ve imza doğrulamasını açar. Git 2.34 veya yenisi ve SSH
+imzalarını doğrulayabilen `ssh-keygen` gerekir (OpenSSH 8.8 veya yenisi önerilir). Windows'ta
+Git for Windows ile gelen OpenSSH araçlarını veya PATH üzerindeki uyumlu `ssh-keygen` aracını kullanın.
 
 **Geliştirme sürümü** (`main`, sürüm değil):
 
@@ -60,14 +104,14 @@ curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/main/install.sh | b
 yeniden klonlamaz:
 
 ```sh
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 less install.sh
 ./install.sh --lang tr            # ya da önce: ./install.sh --lang tr --dry-run
 ```
 
 ```powershell
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Lang tr     # ya da -DryRun ekleyin
@@ -79,14 +123,14 @@ Kabuk erişimi olan bir kodlama ajanı (Claude Code, OpenAI Codex CLI ya da benz
 [AI_INSTALL.md](AI_INSTALL.md) adımlarını izleyerek sizin yerinize yapabilir. Ona şu istemi verin:
 
 ```text
-Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme.
+Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme.
 ```
 
 Terminalde doğrudan çalıştırmak için:
 
 ```sh
-claude "Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme."
-codex "Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme."
+claude "Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme."
+codex "Bu bilgisayara HealthOS'u kur: https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md adımlarını izle; yönetici izni ya da hesap bilgisi gereken her adımdan önce bana sor ve hiçbir veriyi silme."
 ```
 
 İsterseniz istemi Claude Code'a, Codex'e ya da komut çalıştırabilen başka bir ajana yapıştırın.
@@ -97,9 +141,8 @@ kurulum aracını yanıtlarınızla soru sormadan çalıştırır.
 
 Sırasıyla:
 
-1. Makineyi denetler: Git, Compose v2 ile Docker ve çalışan bir Docker motoru. Eksik bir şey varsa
-   işletim sisteminize göre nasıl kurulacağını söyler ve durur (çıkış kodu 2); kendiliğinden
-   sistem paketi kurmaz.
+1. Makineyi ve önkoşulları denetler. Yığını başlatmak için Compose v2 ve çalışan bir Docker
+   motoru gerekir. Eksik araçlar için kurulum komutlarını gösterir.
 2. Bir HealthOS klonunun içinde çalışmıyorsa `https://github.com/M3rgen/HealthOS.git` deposunu
    `--ref` (varsayılan: kurulum aracının kendi sürüm etiketi; `main` yalnız `--ref main` ile) ile
    kurulum dizinine klonlar.
@@ -108,13 +151,11 @@ Sırasıyla:
    `.env` önce `~/.local/state/healthos/env-backups/` (Windows: `%LOCALAPPDATA%\HealthOS\env-backups\`) altına kopyalanır; yeniden çalıştırma yalnızca
    [Kurulum aracının değiştirdikleri](#kurulum-aracının-değiştirdikleri-ve-asla-yapmadıkları)
    bölümündeki birkaç değeri değiştirebilir. Gizli anahtarlar asla değiştirilmez.
-5. İsterseniz yedek anahtarını oluşturur; günlük yedeği, yeniden başlatmadan sonra otomatik
-   açılışı ve Umay köprüsünü makinenin kendi zamanlayıcısıyla (systemd, launchd ya da Görev
-   Zamanlayıcı) kurar.
-6. `--no-start` verilmediyse ve tam kipte eksik değer yoksa yığını derleyip başlatır
-   (`docker compose up -d --build`),
-   `/health/live` yanıt verene kadar bekler, sonra pano adresini, erişim anahtarını (bir kez) ve
-   sonraki adımları yazar.
+5. Etkin Compose port bağlamalarını denetler. `--no-start` verilmediyse ve zorunlu değerler
+   girildiyse yığını derleyip başlatır (`docker compose up -d --build`). Her iki kipte de göçten
+   önce `POSTGRES_APP_USER` ve `POSTGRES_APP_PASSWORD` ayarlanmalıdır.
+6. Seçtiğiniz makine görevlerini (yedek, otomatik açılış ve Umay) kurar ve pano adresini,
+   erişim anahtarını (bir kez) ve sonraki adımları yazar.
 
 Ardından makinede **<http://localhost:8000>** adresini açın (sunucudaysa SSH tüneli üzerinden,
 [aşağıya](#panoyu-başka-bir-bilgisayardan-açmak) bakın) ve anahtarı girin. İlk derleme
@@ -160,8 +201,14 @@ Türkçedir.
    oluşturmayı önerir; bkz. [Yedekler](#yedekler).
 7. **Yeniden başlatmadan sonra açılış.** Varsayılan evet.
 8. **Umay köprüsü hizmet olarak.** Varsayılan hayır; bkz. [Umay](../README.md#optional-umay).
+9. **Profil cinsiyeti.** Atla (varsayılan), erkek ya da kadın. Yalnız genel bakışta gösterilen
+   beden figürünü seçer ve sonra panelden (genel bakış, figürün altında) değiştirilebilir; atla
+   belirtilmemiş bırakır, hiçbir şey tahmin edilmez. Yanıt `.env` dosyasına
+   `HEALTHOS_PROFILE_SEX` olarak yazılır; uygulama onu bir kez, bir sonraki açılışta ve profil hiç
+   yanıtlanmamışken uygular ([yapılandırma](reference/config.md)); atla hiçbir şey yazmaz. `.env`
+   içinde zaten bir yanıt varsa soru sorulmaz ve yanıt korunur.
 
-Sonunda planı (platform, kip, kaynaklar, dizin, makine işleri, `COMPOSE_FILE`) gösterir ve onay
+Sonunda planı (platform, kip, kaynaklar, dizin, makine işleri, profil cinsiyeti, `COMPOSE_FILE`) gösterir ve onay
 ister; hayır derseniz hiçbir şey değişmez.
 
 ### Deneme ve tam kip
@@ -208,6 +255,9 @@ değerlerini listeler. Verileriniz aynı veritabanı biriminde kalır.
 | `--sources google,garmin,apple` ya da `none` | `-Sources …` | Virgülle ayrılmış veri kaynakları (varsayılan `none`). `.env` dosyasına `HEALTHOS_SOURCES` olarak, var olan `.env` içinde hâlâ açık kaynaklarla birlikte yazılır. |
 | `--dir YOL` | `-Dir YOL` | Kurulum dizini. Varsayılan: bir klonun içinde çalışıyorsa o klon; değilse Linux'ta `/opt/healthos` (root) ya da `~/healthos`, macOS'ta `~/healthos`, Windows'ta `%USERPROFILE%\healthos`. |
 | `--ref REF` | `-Ref REF` | Klonlanacak Git dalı ya da etiketi. Varsayılan: kurulum aracının kendi sürüm etiketi (`v` + `HEALTHOS_INSTALLER_VERSION`, örn. `v0.2.2`); `main` yalnız `--ref main` ile. |
+| `--expect-commit ID` | `-ExpectCommit ID` | Git HEAD için 40 onaltılık karakterden oluşan tam commit kimliğini doğrular. `HEALTHOS_EXPECT_COMMIT` değişkeni de kullanılabilir. |
+| `--verify-tag` | `-VerifyTag` | Seçilen sürüm etiketinin SSH imzasını doğrular ve etiketin gösterdiği commit'i Git HEAD ile karşılaştırır. |
+| `--signer-key 'TÜR BASE64'` | `-SignerKey 'TÜR BASE64'` | Gömülü anahtarın yerine verilen `ssh-ed25519` açık anahtarıyla etiket doğrulamasını açar. `HEALTHOS_SIGNER_KEY` değişkeni de kullanılabilir. |
 | `--garmin-key-file YOL` | `-GarminKeyFile YOL` | Makinedeki Garmin Personal API anahtar dosyası. Açıkça verilen yol yoksa hata (çıkış kodu 2). Seçenek verilmezse eksik varsayılan anahtar dosyası Garmin'i bir notla kapalı bırakır, çıkış kodu 0. |
 | `--google-client-id ID` | `-GoogleClientId ID` | Google OAuth istemci kimliği. |
 | `--google-client-secret S` | `-GoogleClientSecret S` | Google OAuth istemci gizli anahtarı. |
@@ -215,14 +265,25 @@ değerlerini listeler. Verileriniz aynı veritabanı biriminde kalır.
 | `--backups yes\|no` | `-Backups yes\|no` | Günlük şifreli yedeği zamanlar (tam kipte varsayılan yes, deneme kipinde no). |
 | `--autostart yes\|no` | `-Autostart yes\|no` | Yeniden başlatmadan sonra HealthOS'u geri getirir (varsayılan yes). |
 | `--umay yes\|no` | `-Umay yes\|no` | Umay köprüsünü hizmet olarak kurar (varsayılan no). |
+| `--profile-sex male\|female\|skip` | `-ProfileSex male\|female\|skip` | Yalnız beden figürünü seçen profil cinsiyeti (varsayılan `skip`: belirtilmedi, hiçbir şey yazılmaz; büyük/küçük harf fark etmez). `.env` dosyasına `HEALTHOS_PROFILE_SEX` olarak yalnız bu anahtar boşken yazılır; var olan yanıt korunur, bayrak farklıysa not düşülür. Başka bir değer çıkış kodu 2'dir. |
 | `--yes`, `--non-interactive` | `-NonInteractive` | Hiç sormaz; seçenekleri ve varsayılanları kullanır. |
-| `--dry-run` | `-DryRun` | Her eylemi yapmadan yazar: klonlama, Docker ve hizmet yok. Yazacağı `.env` dosyası `--env-out` yoluna gider (varsayılan `<dizin>/.env.dry-run`); gerçek bir dosyanın üzerine asla yazmaz. |
+| `--dry-run` | `-DryRun` | Klonlamadan ve hizmet başlatmadan kurulumu önizler. Docker ve klon varsa `--env-out` yolundaki önizleme ile Compose portlarını raporlar (varsayılan `<dizin>/.env.dry-run`). |
 | `--env-out YOL` | `-EnvOut YOL` | `--dry-run` kipinin yazacağı `.env` dosyasının yeri. Yalnızca `--dry-run` ile geçerlidir (aksi halde çıkış kodu 2); klonun `.env` dosyasını, her `.env.bak-*` dosyasını ve önceki bir önizleme olmayan var olan her dosyayı reddeder. |
-| `--no-start` | `-NoStart` | Yalnızca yapılandırır; yığını derlemez ve başlatmaz. |
+| `--no-start` | `-NoStart` | Yığını başlatmadan yapılandırır ve Docker varsa Compose portlarını raporlar. Yeni Apple alıcısı belirtecini yerel olarak üretir. |
+| `--allow-non-loopback-ports` | `-AllowNonLoopbackPorts` | Bu çalıştırmada döngü adresi dışındaki port bağlamalarını ve desteklenmeyen ağ ayarlarını uyarıya çevirir. Compose yapılandırması çözülemez veya okunamazsa kurulum durur. |
 | `--help` | `-Help` | İngilizce ve Türkçe kullanım bilgisi. |
 
 Çıkış kodları: `0` başarılı, `1` bir adım başarısız oldu, `2` hatalı seçenek ya da desteklenmeyen
 ortam (örneğin Git ya da Docker yok, 32 bit işletim sistemi).
+
+Kurucu, başlatmadan önce özel dosyalar ve etkin profiller dahil çözümlenmiş Compose modelini
+denetler. Yayımlanan portlar `127.0.0.1` veya `::1` adresine bağlanmalıdır. Bir servis
+`network_mode` ayarını boş bırakabilir, `bridge` ya da `none` kullanabilir veya
+`service:<ad>` ile aynı modeldeki bir servise başvurabilir. `host` ve `container:…` gibi diğer
+kipler başlatmayı engeller. Sürücüsü `bridge` dışında olan (`macvlan` ve `ipvlan` dâhil),
+`external: true` ayarlı ya da adı `host` olan ağlar da engellenir. Depodaki Caddy
+`webhook` profili yayımladığı 80/443 portları nedeniyle işaretlenir. Denetim Compose modelini
+okur. Çalışan Docker Engine'i ve ana makine güvenlik duvarını incelemez.
 
 `--google-client-secret` gibi değerler kabuk geçmişinize yazılabilir; bunları vermeyin, kurulum
 aracı sorsun ya da sonradan `.env` dosyasına yazın.
@@ -261,7 +322,9 @@ HealthOS her kaydı ve her yedeği saklar; kurulum aracı da aynı kurala uyar.
   anahtar dosyası yazılıysa Garmin sayılır), alıcıyı açtığınızda `APPLE_RECEIVER_ENABLED` değeri
   `false` ise `true` olur ve
   `--garmin-key-file` / `-GarminKeyFile` açıkça verilirse Garmin anahtar dosyası yolu. Her değişiklik
-  bildirilir. Bayrak yalnızca değeri boşsa ya da `false`, `0`, `no`, `off` (büyük/küçük harf fark
+  bildirilir. `HEALTHOS_PROFILE_SEX` yalnız boşken doldurulur: var olan yanıt asla değiştirilmez
+  (profili panelden değiştirin); uygulamanın reddedeceği bir değer (`male`, `female` ya da boş
+  dışındaki her şey) eksikler arasında listelenir, yığın bu değerle başlatılmaz. Bayrak yalnızca değeri boşsa ya da `false`, `0`, `no`, `off` (büyük/küçük harf fark
   etmez) ise `true` yapılır. Bir kaynağı asla kapatmaz (`…_ENABLED=false` değerini kendiniz yazın); var olan diğer
   değerler olduğu gibi kalır. `APP_ENV` yazılmaz, onu Compose dosyaları belirler. Var olan bir gizli
   anahtar asla değiştirilmez: yeni bir
@@ -309,7 +372,7 @@ bir sanal makine ya da Docker için iç içe sanallaştırması (nesting) açık
 sudo apt install git age python3      # Fedora: sudo dnf install git age python3
 sudo systemctl enable --now docker
 docker compose version
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash -s -- --lang tr
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash -s -- --lang tr
 ```
 
 **root ya da kendi kullanıcınız.**
@@ -317,6 +380,10 @@ curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh |
 - **root olarak** (tek satırlık komutta `bash` yerine `sudo bash`, ya da `sudo bash install.sh`):
   kurulum `/opt/healthos` dizinine, birimler `/etc/systemd/system/` altına, yedek anahtarı
   `/etc/healthos/backup.key` yoluna gider. Bu, [dağıtım rehberiyle](DEPLOYMENT.md) aynıdır.
+  Yedek betikleri ve gerçek yollarındaki `/` dahil bütün üst dizinler root'a ait olmalı,
+  grup ve diğer kullanıcılar bunlara yazamamalıdır. Kurucu sistem yedek birimlerini kurmadan,
+  birim ise her yedekleme öncesinde bunu denetler. Root'a ait bir konuma kurun ya da
+  kurucuyu `sudo` olmadan çalıştırarak kullanıcı birimlerini kurun.
 - **Kendi kullanıcınızla** (kullanıcı `docker` çalıştırabilmeli, yani `docker` grubunda
   olmalı): kurulum `~/healthos`, yedek anahtarı `~/.config/healthos/backup.key`. Etkileşimli
   çalıştırmada kurulum aracı, sistem birimleri için `sudo` ile yeniden çalıştırabilmeniz için
@@ -462,7 +529,7 @@ Git (`xcode-select --install` ya da Homebrew); yedekler için `brew install age`
 (`brew install python`; Xcode komut satırı araçlarındaki `python3` çok eski).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash -s -- --lang tr
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash -s -- --lang tr
 ```
 
 Kurulum aracı macOS'u algılar ve önceden seçer. Kurulum dizini: `~/healthos`. Yedek anahtarı:
@@ -489,7 +556,7 @@ yedekler için `winget install FiloSottile.age`. Windows PowerShell 5.1 ve Power
 de çalışır.
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 ```
 
 Kurulum aracı Windows'u algılar ve önceden seçer. Bütün platformları listeler ama bu bilgisayara
@@ -612,18 +679,25 @@ Anahtarın süresi sınırlıdır; yenilemek için dosyanın içeriğini değiş
 
 - **`export.zip` yüklemek kurulum istemez.** iPhone'da: Sağlık › profil resmi › *Tüm Sağlık
   Verilerini Dışa Aktar*; `export.zip` dosyasını panoyu açtığınız bilgisayara aktarın ve Sistem
-  sayfasında (“Apple Sağlık içe aktar”) yükleyin. Sonradan yüklenen daha yeni bir dışa aktarım
+  › Cihazlarım bölümünde yükleyin. Sonradan yüklenen daha yeni bir dışa aktarım
   yalnızca yeni kayıtları ekler.
-- **Health Auto Export alıcısı (isteğe bağlı, varsayılan kapalı).** Alıcı için evet deyin (ya da
-  `--apple-receiver yes`). Kurulum aracı `APPLE_RECEIVER_ENABLED=true` yazar, alıcı belirtecini
-  `~/.config/healthos/apple-receiver-token` dosyasında oluşturur (Windows'ta
-  `%USERPROFILE%\.config\healthos\apple-receiver-token`; var olan dosya korunur, asla
-  yenilenmez), onu `docker-compose.apple.yml` ile salt okunur bağlar ve uygulamanın REST API
-  otomasyonu için `Authorization: Bearer …` başlığını bir kez yazdırır. Yalnızca
-  `POST /webhooks/apple-health` yolunu kendi HTTPS tünelinizden geçirin ve
-  `APPLE_RECEIVER_ENDPOINT_URI` değerini o adrese ayarlayın (kurulum aracı sorar). Bkz.
-  [README](../README.md#optional-apple-watch--apple-health) ve
-  [Apple başvurusu](REFERENCE.md#apple-health-github-version).
+- **Health Auto Export alıcısı varsayılan olarak kapalıdır.** Sihirbazda evet deyin ya da Unix'te
+  `--apple-receiver yes`, Windows'ta `-AppleReceiver yes` kullanın. Kurulum aracı
+  `HEALTHOS_SOURCES` içinde `apple` kaynağını seçer, `APPLE_RECEIVER_ENABLED=true` yazar ve
+  belirteç dosyasını salt okunur bağlayan `docker-compose.apple.yml` dosyasını ekler. Belirteç
+  dosyası yoksa uygulama imajında `healthos apple-token` komutunu çağırır. `--no-start`
+  kipinde aynı biçimdeki belirteci yerel olarak üretir. Varsayılan yol `~/.config/healthos/apple-receiver-token` (Windows'ta
+  `%USERPROFILE%\.config\healthos\apple-receiver-token`). Var olan belirteç korunur. Yeni
+  belirtecin değeri terminalde bir kez gösterilir.
+  Terminal çıktısı kaydediliyorsa `script`, PowerShell `Start-Transcript`, oturum içi
+  yönlendirme, terminal günlüğü ve yardımcı ajan dökümleri bu değeri de kaydeder. Kurulum
+  kayıt altında yapıldıysa `healthos apple-token --file <private-file> --rotate` komutuyla
+  belirteci yenileyin ve göndericiyi güncelleyin.
+- Alıcı yolu için `APPLE_RECEIVER_ENDPOINT_URI` içinde tam HTTPS adresi ve ek Compose
+  dosyasının bağladığı ayrı belirteç dosyası gerekir. Sihirbaz HTTPS adresini sorar. Sonradan
+  ayarlamak için boş bırakabilirsiniz. Tünelde yalnızca o ana makinedeki
+  `POST /webhooks/apple-health` yolunu geçirecek kuralı ayrıca ekleyin.
+  [Apple telefon alıcısı](reference/apple.md#phone-receiver).
 
 ### Şimdilik kaynak yok
 
@@ -661,24 +735,32 @@ olarak yazılır.
   `/etc/healthos/backup.env` içinde). O zaman çalınan bir makine kendi yedeklerini okuyamaz.
 - **Yedeklerin kendisini de makinenin dışına kopyalayın**, zaten kullandığınız yöntemle; HealthOS
   makine dışı kopya yapmaz.
-- **Bir yedeği kanıtlayın:** canlı veritabanına hiç dokunmayan geri yükleme tatbikatıyla:
+- **Kendi aldığınız yedeği doğrulayın.** Geri yükleme tatbikatı geçici bir veritabanını hedefler
+  ve karşılaştırma için canlı veritabanını okur. Arşivin SQL komutları canlı PostgreSQL
+  hizmetinde veritabanı sahibi yetkisiyle çalışır. Bu rol, HealthOS ile gelen kurulumda süper
+  kullanıcıdır. Kaynağını bilmediğiniz arşivleri geri yüklemeyin.
+
   `make restore FILE=backups/health-<damga>.dump.age` (Windows:
   `powershell -ExecutionPolicy Bypass -File .\scripts\restore.ps1 backups\health-<damga>.dump.age`). Bkz.
   [işletim rehberi](RUNBOOK.md#backup-verify-and-restore-drill).
+  İki betik de atılabilir kopyayla canlı veritabanının Alembic sürümlerinin eşleşmesini ister.
+  Fark varsa kopyayı saklar ve satır sayılarını göstermeden hata verir.
 
 ## Güncelleme
 
 Güncelleme her platformda aynıdır: yedek alın, yeni sürümün etiketine geçin, kurulum aracını
 yeniden çalıştırın. Kurulum aracının yaptığı klon bir sürüm etiketindedir (dal yok), bu yüzden
-`git pull` işe yaramaz; istediğiniz sürümün etiketini kullanın (burada bir sonraki, v0.2.5):
+`git pull` işe yaramaz; istediğiniz sürümün etiketini kullanın (burada bir sonraki, v0.3.0):
 
 ```sh
 cd ~/healthos                 # ya da /opt/healthos, ya da %USERPROFILE%\healthos
 make backup                  # ya da: bash scripts/backup.sh  (Windows: .\scripts\backup.ps1)
 git fetch --tags
-git checkout v0.2.5          # main dalındaki bir klonda bunun yerine: git pull --ff-only
+git checkout v0.3.0          # main dalındaki bir klonda bunun yerine: git pull --ff-only
 ./install.sh --lang tr       # Windows: .\install.ps1 -Lang tr
 ```
+
+Root'a ait sistem kurulumunda Git ve kurulum komutlarını `sudo` ile çalıştırın.
 
 Önceki yanıtların aynısını (kip, kaynaklar) verin ya da aynı seçenekleri geçin, çünkü
 `COMPOSE_FILE` son çalıştırmanın seçimlerini izler.

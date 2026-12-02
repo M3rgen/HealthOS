@@ -69,6 +69,29 @@ def test_security_policy_links_to_private_vulnerability_reporting():
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        "docs/reference/data-safety.md",
+        "docs/RUNBOOK.md",
+        "SECURITY.md",
+        "scripts/restore.sh",
+        "scripts/restore.ps1",
+    ],
+)
+def test_restore_guidance_limits_the_drill_to_backups_the_operator_made(name):
+    lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+    if name == "scripts/restore.sh":
+        lines = [line.removeprefix("# ") for line in lines[: lines.index("set -euo pipefail")]]
+    elif name == "scripts/restore.ps1":
+        lines = lines[: lines.index("#>")]
+    text = " ".join(" ".join(lines).split())
+    assert "backups you made" in text
+    assert "live PostgreSQL service as the database owner, a superuser" in text
+    assert "Do not restore archives of unknown origin" in text
+    assert "live database is untouched" not in text
+
+
+@pytest.mark.parametrize(
     "name", ["README.md", "CONTRIBUTING.md", "docs/DEVELOPMENT.md", "docs/DEPLOYMENT.md"]
 )
 def test_guides_keep_dated_status_in_changelog(name):
@@ -199,10 +222,26 @@ def test_every_setting_and_template_variable_is_documented():
     assert missing == []
 
 
+@pytest.mark.parametrize(
+    "setting,default,label",
+    [
+        ("APPLE_IMPORT_MAX_UPLOAD_BYTES", 8 * 1024**3, "8 GiB"),
+        ("APPLE_IMPORT_MAX_UNCOMPRESSED", 16 * 1024**3, "16 GiB"),
+    ],
+)
+def test_apple_import_limits_match_settings_template_and_reference(setting, default, label):
+    documented = (ROOT / "docs/reference/config.md").read_text(encoding="utf-8")
+    row = next(line for line in documented.splitlines() if f"`{setting}`" in line)
+    assert f"default {label}, range 1 MiB–64 GiB" in row
+    field = Settings.model_fields[setting.lower()]
+    assert field.default == default
+    assert parse_env(ROOT / ".env.example")[setting] == str(default)
+
+
 def test_every_openapi_path_is_documented(monkeypatch):
     from app import main
 
-    monkeypatch.setenv("HEALTHOS_SOURCES", "google,garmin")
+    monkeypatch.setenv("HEALTHOS_SOURCES", "google,garmin,apple")
     settings = Settings(_env_file=None, app_env="test")
     monkeypatch.setattr(main, "get_settings", lambda: settings)
     paths = main.create_app().openapi()["paths"]
@@ -328,3 +367,82 @@ def test_markdown_archive_matches_git_listing(tmp_path):
     generated.parent.mkdir(parents=True)
     generated.write_text("generated", encoding="utf-8")
     assert set(tracked_markdown(archive_root)) == set(tracked_markdown(repository))
+
+
+def test_metric_history_standard_distinguishes_entry_and_cumulative_limits():
+    standard = (ROOT / "docs/plugins/STANDARD.md").read_text(encoding="utf-8")
+    paragraph = next(
+        block for block in standard.split("\n\n") if "128 KiB" in block and "16,384" in block
+    )
+    sentences = " ".join(paragraph.split()).split(". ")
+    assert any(
+        "128 KiB" in sentence and "`metric_output_budget`" in sentence for sentence in sentences
+    )
+    assert any(
+        "16,384" in sentence and "65,536" in sentence and "`history_quota`" in sentence
+        for sentence in sentences
+    )
+
+
+def test_combined_health_standard_documents_the_daily_contract():
+    from app.core.plugin_health_contract import DAILY_METRICS, MEASURES
+
+    standard = (ROOT / "docs/plugins/STANDARD.md").read_text(encoding="utf-8")
+    health = standard.split("### Combined health reads", 1)[1].split("### Core scheduler", 1)[0]
+    signature = next(line for line in health.splitlines() if "call.health.daily(" in line)
+    assert all(f'"{metric}"' in signature for metric in DAILY_METRICS)
+    for metric in ("steps", "spo2"):
+        unit, definitions = MEASURES[metric]
+        assert all(f"`{value}`" in health for value in (unit, *definitions))
+    assert "`oxygen_saturation`" in health and "`unsupported_metric`" in health
+    assert "projection witness" in health and "physical raw record" in health
+    assert "every accepted record that enters the selection" in health
+    publication = standard.split("A top-level receipt selects", 1)[1].split(
+        "The database is the source", 1
+    )[0]
+    assert "SpO₂" in publication and '`missing_reason="mixed_definition"`' in publication
+    testkit = standard.split("For health fixtures", 1)[1].split("Run `pytest -q`", 1)[0]
+    assert "`steps`" in testkit and "`spo2`" in testkit
+
+
+def test_combined_health_standard_states_the_safe_integer_range():
+    standard = (ROOT / "docs/plugins/STANDARD.md").read_text(encoding="utf-8")
+    health = standard.split("### Combined health reads", 1)[1].split("### Core scheduler", 1)[0]
+    assert "integer with magnitude greater than 2^53" in " ".join(health.split())
+
+
+def test_plugin_standard_matches_sql_reply_limits():
+    from app.core.plugin_sql_result import SQL_BYTES, SQL_COLUMNS, SQL_ROWS
+    from app.core.plugin_wire_values import MAX_CHUNK
+
+    standard = (ROOT / "docs/plugins/STANDARD.md").read_text(encoding="utf-8")
+    sql = standard.split("### Bounded SQL results\n", 1)[1].split("\n\n### ", 1)[0]
+    for bound in (
+        f"{SQL_ROWS} rows",
+        f"{SQL_COLUMNS} columns",
+        f"{SQL_BYTES // 1024**2} MiB",
+        f"{MAX_CHUNK // 1024} KiB",
+    ):
+        assert bound in sql
+
+
+@pytest.mark.parametrize("name", ["docs/RUNBOOK.md", "docs/plugins/STANDARD.md"])
+def test_plugin_docs_document_local_safe_mode_refusal(name):
+    host = (ROOT / "app/cli/plugin_host.py").read_text(encoding="utf-8")
+    documented = (ROOT / name).read_text(encoding="utf-8")
+    assert 'raise PluginCommandError("safe_mode_active", 1)' in host
+    assert "`safe_mode_active`" in documented
+
+
+def test_plugin_recovery_documents_worker_failure_marker_directory(tmp_path):
+    from app.services.operations.plugin_worker_ownership import WorkerFailureMarkers
+
+    markers = WorkerFailureMarkers(tmp_path / "active")
+    runbook = (ROOT / "docs/RUNBOOK.md").read_text(encoding="utf-8")
+    recovery = runbook.split("## Plugin recovery point\n", 1)[1].split("\n## ", 1)[0]
+    assert f"`{markers.root.relative_to(tmp_path).as_posix()}/`" in recovery
+
+
+def test_plugin_runbook_does_not_describe_per_plugin_worker_lock_files():
+    runbook = (ROOT / "docs/RUNBOOK.md").read_text(encoding="utf-8")
+    assert not re.search(r"\.worker-\S*\.lock\b", runbook)

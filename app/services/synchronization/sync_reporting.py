@@ -15,9 +15,11 @@ async def sync_status(session: AsyncSession) -> dict:
         select(BackfillJob.status, func.count()).group_by(BackfillJob.status)
     )
     from app.models.identity_tables import IdentityReconcileState
-    from app.services.archive.source_deletions import deferred_deletions
-    from app.services.identities.identity_reconcile_window import failed_nights
-    from app.services.identities.identity_schema import identity_tables_missing
+    from app.services.identities import (
+        failed_nights,
+        identity_tables_missing,
+        read_deferred_deletions,
+    )
 
     identity = []
     open_chains: list[dict] = []
@@ -29,7 +31,7 @@ async def sync_status(session: AsyncSession) -> dict:
             )
         ).all()
         open_chains = await _chains_to_review(session)
-        deferred = await deferred_deletions(session)
+        deferred = await read_deferred_deletions(session)
     return {
         "raw_records": raw_count,
         "sync": [
@@ -67,7 +69,7 @@ async def sync_status(session: AsyncSession) -> dict:
 
 async def _chains_to_review(session: AsyncSession) -> list[dict]:
     from app.models.identity_tables import RawSourceChain
-    from app.services.identities.source_chain_repository import load_chains
+    from app.services.identities import load_chains
 
     found = []
     names = (await session.scalars(select(RawSourceChain.data_type).distinct())).all()

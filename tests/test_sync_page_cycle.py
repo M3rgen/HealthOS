@@ -12,11 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from support.retrieval import rows, status
 
+from app.db import conflicts
 from app.google_health.client import Page
 from app.models.state import BackfillJob, JobStatus, RawHealthData, SyncState
 from app.services.providers import ingestion
 from app.services.synchronization.retrieval import ReceiptWriter, token_hash
-from app.sync import backfill, errors, incremental, page_cycle
+from app.sync import backfill, incremental, page_cycle
 
 
 def test_only_the_shared_cycle_iterates_ingestion_pages():
@@ -131,7 +132,7 @@ async def test_database_conflict_retries_the_whole_page_before_progress(
         return stats
 
     monkeypatch.setattr(ingestion, "store_page", conflicting)
-    monkeypatch.setattr(errors, "CONFLICT_BACKOFF", 0)
+    monkeypatch.setattr(conflicts, "CONFLICT_BACKOFF", 0)
     runner, client = Runner(sessions, lane), Client(Page([point()], None))
     await runner.run(client)
     assert len(attempts) == 2 and attempts[0] == attempts[1]

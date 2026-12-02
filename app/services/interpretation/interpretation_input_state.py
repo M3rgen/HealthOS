@@ -13,10 +13,10 @@ from app.db.dialect import database
 from app.models.identity_tables import RawSourceDevice
 from app.models.manual import ManualMeasurement
 from app.models.manual_flags import ManualMeasurementFlagEvent
-from app.services.identities.identity_common import among
+from app.services.identities import among
 
 
-async def input_rows[T](session: AsyncSession, statement: Select[tuple[T]]) -> list[T]:
+async def input_rows[T](session: AsyncSession, statement: Select[T]) -> list[T]:
     """Hydrate bounded ORM batches on the session thread, yielding between batches."""
     result = await session.stream_scalars(statement.execution_options(yield_per=256))
     rows = []

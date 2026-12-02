@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
-from support.migration_chain import HEAD
+from support.migration_chain import PLUGIN_SENDING
 
 from app.db.guards import definitions
 from app.models.identity_constants import GUARDED_TABLES
@@ -108,8 +108,10 @@ async def test_real_tampering_after_a_restore_is_still_reported(
     assert any(reported in error for error in errors), errors
 
 
-def test_v0_2_2_apple_revision_upgrades_keeping_its_rows(database_url, alembic_config) -> None:
-    """A database at v0.2.2's 20261107_a001 upgrades to head with every Apple row in place."""
+@pytest.mark.parametrize("stamp", ["20261107_a001", "20261109_p001"])
+def test_apple_upgrade_preserves_evidence_and_requires_resolved_revision(
+    database_url, alembic_config, stamp
+) -> None:
     engine = create_engine(database_url.replace("+asyncpg", "+psycopg"))
     apple_ddl = """
     CREATE TABLE apple_payloads (id bigserial PRIMARY KEY, body bytea NOT NULL);
@@ -124,38 +126,50 @@ def test_v0_2_2_apple_revision_upgrades_keeping_its_rows(database_url, alembic_c
     command.upgrade(alembic_config, "20261109_p001")
     try:
         with engine.begin() as connection:
-            # Reproduce the stamp written by both v0.2.2 and the retired placeholder.
-            connection.execute(text("UPDATE alembic_version SET version_num = '20261107_a001'"))
+            connection.execute(
+                text("UPDATE alembic_version SET version_num = :stamp"), {"stamp": stamp}
+            )
             connection.exec_driver_sql(apple_ddl)
             connection.execute(
                 text("INSERT INTO apple_payloads (body) VALUES (:body)"), {"body": b"synthetic"}
             )
             connection.execute(text("INSERT INTO apple_raw_records (body) VALUES ('{\"k\": 1}')"))
-        command.upgrade(alembic_config, "head")
+        if stamp == "20261107_a001":
+            with pytest.raises(RuntimeError, match=f"Apple archive is incomplete for {stamp}"):
+                command.upgrade(alembic_config, "head")
+            expected = stamp
+        else:
+            command.upgrade(alembic_config, PLUGIN_SENDING)
+            expected = PLUGIN_SENDING
         with engine.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).all() == [
-                (HEAD,)
+                (expected,)
             ]
             assert connection.scalar(text("SELECT count(*) FROM apple_payloads")) == 1
             assert bytes(connection.scalar(text("SELECT body FROM apple_payloads"))) == b"synthetic"
             assert connection.scalar(text("SELECT count(*) FROM apple_raw_records")) == 1
-            triggers = connection.scalars(
+            assert connection.scalar(text("SELECT body FROM apple_raw_records")) == {"k": 1}
+            triggers = connection.execute(
                 text(
-                    "SELECT tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
-                    "WHERE c.relname LIKE 'apple_%' AND NOT tgisinternal"
+                    "SELECT tgname, tgenabled = 'A' FROM pg_trigger t JOIN pg_class c "
+                    "ON c.oid = t.tgrelid "
+                    "WHERE starts_with(c.relname, 'apple_') AND NOT tgisinternal"
                 )
             ).all()
-        assert sorted(triggers) == ["apple_payloads_append_only", "apple_raw_records_append_only"]
+        assert sorted(triggers) == [
+            ("apple_payloads_append_only", True),
+            ("apple_raw_records_append_only", True),
+        ]
     finally:
         engine.dispose()
 
 
-@pytest.mark.parametrize("table", ["apple_payloads", "apple_raw_records", "elsewhere"])
+@pytest.mark.parametrize(
+    "table", ["apple_payloads_shadow", "apple_raw_records_shadow", "elsewhere"]
+)
 async def test_verify_reports_unregistered_guards_regardless_of_table_name(
     pg_sessions, table
 ) -> None:
-    if any(relation == table for relation, _, _ in definitions()[2]):
-        pytest.skip("registered here: the GitHub-only Apple extension guards its own tables")
     async with pg_sessions() as session:
         await session.execute(text(f"CREATE TABLE {table} (id bigserial PRIMARY KEY)"))
         await session.execute(

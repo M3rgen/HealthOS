@@ -16,7 +16,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.google_health.data_types import REGISTRY
-from app.services.interpretation.interpretation_types import ACTIONS
+from app.services.interpretation import ACTIONS
 
 from .codex_health import ArchiveQuery
 
@@ -64,8 +64,8 @@ SAFE_KEYS = frozenset(
     priority_score suggestion evidence lookback_days
     today timezone streams data_type count first last undated_count note start_date end_date
     records start end source_timezone payload next_offset days date steps sleep_seconds
-    sleep_assumptions resting_bpm hrv_ms spo2 partial status profile charts heart_rate
-    sleep_method weight height body_fat muscle metric value measured_at source derived
+    sleep_assumptions resting_bpm hrv_ms hrv_definition spo2 partial status profile charts
+    heart_rate sleep_method weight height body_fat muscle metric value measured_at source derived
     schema_version method_version source_selection state revision result day_seconds
     manual_profile missing_metrics intraday_samples source_metadata definition unit
     time_basis uncertainties observations measurement_metadata sleep record source_start

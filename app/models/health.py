@@ -33,7 +33,10 @@ class SourceMixin:
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     google_data_point_id: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     provider: Mapped[str] = mapped_column(
-        String(16), nullable=False, default=GOOGLE, server_default=GOOGLE
+        String(16).with_variant(String(40), "postgresql"),
+        nullable=False,
+        default=GOOGLE,
+        server_default=GOOGLE,
     )
     source_record_id: Mapped[str | None] = mapped_column(String(512))
     device: Mapped[str | None] = mapped_column(String(255))

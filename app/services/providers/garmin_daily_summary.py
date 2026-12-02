@@ -107,7 +107,7 @@ async def daily_summaries(session: AsyncSession, first: date, last: date) -> lis
     days: list[dict[str, Any]] = []
     day, records = None, {}
     try:
-        async for key, kind, present, *values in rows.tuples():
+        async for key, kind, present, *values in rows:
             if day is not None and key != day:
                 days.append(day_summary(day, records))
                 records = {}

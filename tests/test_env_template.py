@@ -59,3 +59,28 @@ def test_an_env_without_the_line_keeps_the_older_behavior(from_template):
     from_template.delenv("HEALTHOS_SOURCES")
     with pytest.raises(ValidationError, match="GOOGLE_CLIENT_ID"):
         Settings(_env_file=None)
+
+
+def test_apple_is_selected_without_garmin_or_google_keys(from_template):
+    from_template.setenv("HEALTHOS_SOURCES", "apple")
+    settings = Settings(_env_file=None)
+    assert settings.apple_enabled
+    assert settings.healthos_sources == ["apple"]
+    assert not settings.garmin_enabled and not settings.google_enabled
+    assert settings.apple_import_max_upload_bytes == 8 * 1024**3
+    assert settings.apple_import_max_uncompressed == 16 * 1024**3
+
+
+@pytest.mark.parametrize("name", ["APPLE_IMPORT_MAX_UPLOAD_BYTES", "APPLE_IMPORT_MAX_UNCOMPRESSED"])
+def test_apple_byte_limit_boundaries_match_verifier(from_template, name):
+    from scripts.verify_configuration import check_apple_import_limits
+
+    for size in (2**20, 64 * 1024**3):
+        from_template.setenv(name, str(size))
+        assert getattr(Settings(_env_file=None), name.lower()) == size
+        assert check_apple_import_limits({name: str(size)}) == []
+    for size in (2**20 - 1, 64 * 1024**3 + 1):
+        from_template.setenv(name, str(size))
+        with pytest.raises(ValidationError, match=name.lower()):
+            Settings(_env_file=None)
+        assert check_apple_import_limits({name: str(size)})

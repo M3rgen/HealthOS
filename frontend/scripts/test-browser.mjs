@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs every browser check in tests/browser against a Vite server this script starts on a free
-// port. All backend routes are answered by synthetic fixtures inside each check; the Vite proxy
-// points at a closed local port, so a running HealthOS backend (and its archive) is never reached.
+// port. Each check uses synthetic data. The document-policy check starts a separate loopback
+// dashboard with the shipped middleware and WebSocket. The Vite proxy points at a closed port.
 //
 //   npm run test:browser                      # build into .test-output/dist, serve with vite preview
 //   npm run test:browser -- --dev             # vite dev server instead (no build step)

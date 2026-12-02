@@ -1,7 +1,7 @@
 """Find and decompress ``export.xml`` inside the Health app's ``export.zip``.
 
-The upload arrives as a stream in order, not as a seekable file, so ``ZipExportReader``
-reads the zip's local file headers as they come (the central directory at the end is never
+Uploads and CLI imports pass raw chunks to the shared import stream. For ZIP input,
+``ZipExportReader`` reads local file headers as they come (the central directory is never
 needed): deflated entries (method 8) are inflated until their stream ends, so their sizes
 need not be known and a trailing data descriptor is skipped; stored entries (method 0)
 need their sizes in the local header (zip64 extra field included). Encrypted entries are
@@ -16,20 +16,16 @@ limited against zip bombs (``ExportTooLarge``): in total (``max_output``, 16 GiB
 ``APPLE_IMPORT_MAX_UNCOMPRESSED``) and in its ratio to the zip bytes read so far
 (``max_ratio``, 100:1, checked once the output passes ``RATIO_GRACE``). Real exports compress
 about 10-20:1; a deflate bomb reaches about 1000:1 and is refused within its first 64 MiB.
-
-``open_export_path`` is the CLI's way in: a zip on disk (seekable, read with ``zipfile``,
-the same member choice) or a bare ``export.xml``, yielded in chunks.
 """
 
 from __future__ import annotations
 
 import struct
-import zipfile
 import zlib
 from collections.abc import Iterator
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
-from app.apple.export_xml import ExportFormatError
+from .export_xml import ExportFormatError
 
 LOCAL_HEADER = b"PK\x03\x04"
 CENTRAL_HEADER = b"PK\x01\x02"
@@ -62,7 +58,7 @@ class ExportTooLarge(ExportFormatError):
 class OutputGuard:
     """Counts decompressed bytes against the total and ratio limits."""
 
-    __slots__ = ("max_output", "max_ratio", "grace", "output")
+    __slots__ = ("grace", "max_output", "max_ratio", "output")
 
     def __init__(
         self,
@@ -106,20 +102,20 @@ def looks_like_export(head: bytes) -> bool:
 
 class _Entry:
     __slots__ = (
-        "name",
-        "method",
-        "descriptor",
-        "zip64",
-        "compressed",
-        "remaining",
-        "consumed",
-        "inflater",
         "candidate",
-        "skip",
-        "probe",
-        "selected",
+        "compressed",
+        "consumed",
         "crc",
+        "descriptor",
         "expected_crc",
+        "inflater",
+        "method",
+        "name",
+        "probe",
+        "remaining",
+        "selected",
+        "skip",
+        "zip64",
     )
 
     def __init__(self, name: str, method: int, flags: int, crc: int) -> None:
@@ -170,7 +166,7 @@ class ZipExportReader:
     def close(self) -> bytes:
         return b"".join(self.iter_close())
 
-    def iter_feed(self, data: bytes) -> Iterator[bytes]:
+    def iter_feed(self, data: bytes | memoryview) -> Iterator[bytes]:
         """Like ``feed``, yielding the output in pieces of at most 256 KiB (bounded memory
         however well the chunk compresses)."""
         if self._closed:
@@ -178,8 +174,11 @@ class ZipExportReader:
         self.input_bytes += len(data)
         if self._state == "done":
             return
-        self._buffer += data
-        yield from self._run(final=False)
+        for offset in range(0, len(data), PIECE):
+            self._buffer += data[offset : offset + PIECE]
+            yield from self._run(final=False)
+            if self._state == "done":
+                break
 
     def iter_close(self) -> Iterator[bytes]:
         if self._closed:
@@ -208,13 +207,13 @@ class ZipExportReader:
                 progressed = False
                 for piece in self._data():
                     progressed = True
-                    if piece:
-                        yield piece
+                    # Member selection can join buffered probe bytes to a full piece.
+                    for offset in range(0, len(piece), PIECE):
+                        yield piece[offset : offset + PIECE]
                 if self._state == "data" and not progressed:
                     return
-            elif self._state == "descriptor":
-                if not self._descriptor(final):
-                    return
+            elif self._state == "descriptor" and not self._descriptor(final):
+                return
 
     def _header(self, final: bool) -> bool:
         buffer = self._buffer
@@ -440,41 +439,3 @@ def _has_zip64(extra: bytes) -> bool:
             return True
         offset += 4 + size
     return False
-
-
-def _select_member(archive: zipfile.ZipFile) -> zipfile.ZipInfo:
-    for info in archive.infolist():
-        if info.is_dir() or not is_candidate_name(info.filename):
-            continue
-        if info.flag_bits & 0x01:
-            raise ExportFormatError(f"the zip entry {info.filename[:120]!r} is encrypted; refused")
-        with archive.open(info) as member:
-            head = member.read(PROBE_BYTES)
-        if looks_like_export(head):
-            return info
-    raise ExportFormatError("no Apple Health export.xml in the zip")
-
-
-def open_export_path(
-    path: Path, chunk_size: int = 1 << 20, *, max_output: int = DEFAULT_MAX_OUTPUT
-) -> Iterator[bytes]:
-    """The bytes of the export's ``export.xml`` from a zip or a bare ``.xml`` on disk, in
-    chunks of at most ``chunk_size`` bytes (decompressed). A zip member is held to the same
-    limits as an upload (``ExportTooLarge``), its ratio taken against its compressed size."""
-    with open(path, "rb") as handle:
-        is_zip = handle.read(4) == LOCAL_HEADER
-    if not is_zip:
-        with open(path, "rb") as handle:
-            while chunk := handle.read(chunk_size):
-                yield chunk
-        return
-    try:
-        with zipfile.ZipFile(path) as archive:
-            info = _select_member(archive)
-            guard = OutputGuard(max_output)
-            with archive.open(info) as member:
-                while chunk := member.read(chunk_size):
-                    guard.add(len(chunk), info.compress_size)
-                    yield chunk
-    except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError) as error:
-        raise ExportFormatError(f"the zip cannot be read: {error}") from None

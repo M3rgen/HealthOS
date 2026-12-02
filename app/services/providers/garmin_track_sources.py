@@ -23,12 +23,13 @@ from app.core.fit import FIT_FILE, FIT_RECORD_PREFIX
 from app.models.garmin_files import GarminActivityFile, GarminActivityFileResult
 from app.models.garmin_tracks import GarminTrack, GarminTrackSession
 from app.models.health import ExerciseSession
+from app.models.raw_seen import last_seen
 from app.models.state import RawHealthData
 
 from .fit_tracks import METHOD_VERSION
 
 if TYPE_CHECKING:
-    from app.services.readers.reading import WorkoutRecord
+    from app.services.readers import WorkoutRecord
 
 ACTIVITY_PREFIX = "activities:"
 LONG_KEY_PREFIX = "sha256:"
@@ -98,7 +99,7 @@ async def _downloaded(session: AsyncSession, activities: list[str]) -> dict[str,
             .join(files, files.id == result.file_id)
             .where(_ready(files.sha256))
         )
-        found.update((activity, content) for activity, content in rows.tuples())
+        found.update((activity, content) for activity, content in rows)
     return found
 
 
@@ -116,10 +117,10 @@ async def _uploaded(session: AsyncSession, keys: list[str]) -> dict[str, str]:
             )
             .where(link.source_record_id.in_(keys[start : start + _BATCH]))
             .where(_ready(link.source_sha256))
-            .order_by(link.source_record_id, raw.last_seen_at, link.source_sha256)
+            .order_by(link.source_record_id, last_seen(raw), link.source_sha256)
         )
         # Ordered: the newest upload of each workout is written last.
-        found.update((key, content) for key, content in rows.tuples())
+        found.update((key, content) for key, content in rows)
     return found
 
 
@@ -185,7 +186,7 @@ async def mark_tracks(session: AsyncSession, rows: "list[WorkoutRecord]") -> "li
                 ExerciseSession.id.in_(ids[start : start + _BATCH])
             )
         )
-        keys.update((str(key), source) for key, source in found.tuples())
+        keys.update((str(key), source) for key, source in found)
     tracks = await track_sources(session, keys) if keys else {}
     for row in rows:
         row["has_track"] = row["id"] in tracks

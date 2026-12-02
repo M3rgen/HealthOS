@@ -13,8 +13,15 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.core.apple_paths import APPLE_RECEIVER_PATH
-from app.core.host_validation import WEBHOOK_PATH, hostname
+from app.core.host_validation import (
+    ADMISSION_KEY,
+    WEBHOOK_PATH,
+    PublicWebhookPolicy,
+    WebhookAdmission,
+    deny_host,
+    hostname,
+    is_private_request,
+)
 
 COOKIE_NAME = "healthos_ui"
 COOKIE_MAX_AGE = 30 * 24 * 3600
@@ -22,12 +29,10 @@ LOGIN_PATH = "/login"
 LOGOUT_PATH = "/logout"
 # Requests that must work without the UI token. The OAuth callback arrives as a
 # cross-site redirect (SameSite=Strict cookies are withheld) and is guarded by the
-# single-use HMAC-signed state and a separate Lax OAuth session cookie. The Apple
-# receiver checks its own bearer token (APPLE_RECEIVER_TOKEN_FILE), never the UI token.
+# single-use HMAC-signed state and a separate Lax OAuth session cookie.
 EXEMPT = frozenset(
     {
         ("POST", WEBHOOK_PATH),
-        ("POST", APPLE_RECEIVER_PATH),
         ("GET", "/health/live"),
         ("HEAD", "/health/live"),
         ("GET", LOGIN_PATH),
@@ -84,6 +89,23 @@ class SessionStore:
         self._expiry[_digest(session_id)] = now + (self.ttl if ttl_seconds is None else ttl_seconds)
         return session_id
 
+    def remaining_for_digest(self, digest: str) -> float:
+        """Remaining lifetime of an already verified, in-memory session digest."""
+        return max(0.0, self._expiry.get(digest, 0.0) - self.clock())
+
+    def restore_digest(self, digest: str, expires_at: float) -> bool:
+        """Restore the single digest consumed on a planned boot, with its remaining TTL."""
+        if (
+            expires_at <= self.clock()
+            or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+        ):
+            return False
+        if len(self._expiry) >= self.MAX_SESSIONS or digest in self._expiry:
+            return False
+        self._expiry[digest] = expires_at
+        return True
+
     def valid(self, session_id: str | None) -> bool:
         if not session_id:
             return False
@@ -133,6 +155,14 @@ def session_cookies(headers: Headers) -> list[str]:
         for name, value in _cookies(header)
         if name == COOKIE_NAME
     ]
+
+
+def authenticated_session_digest(headers: Headers, sessions: SessionStore | None) -> str | None:
+    """Bind a user gesture and its live chat to the same unambiguous browser login."""
+    cookies = session_cookies(headers)
+    if len(cookies) == 1 and sessions is not None and sessions.valid(cookies[0]):
+        return _digest(cookies[0])
+    return None
 
 
 def request_authenticated(
@@ -202,14 +232,34 @@ def wants_html(scope: Scope, headers: Headers) -> bool:
 class UITokenMiddleware:
     """Require APP_UI_TOKEN (bearer header or login cookie) for every private route."""
 
-    def __init__(self, app: ASGIApp, token: str | None, sessions: SessionStore) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: str | None,
+        sessions: SessionStore,
+        *,
+        policy: PublicWebhookPolicy | None = None,
+    ) -> None:
         self.app = app
         self.token = token
         self.sessions = sessions
+        self.policy = policy
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
+            return
+        if not is_private_request(scope):
+            # Reuse the Host middleware's grant even when the two layers are constructed
+            # separately. An ordinary login can never authorize a request on a public host.
+            decision = scope.get(ADMISSION_KEY)
+            policy = self.policy
+            if policy is None and isinstance(decision, WebhookAdmission):
+                policy = decision.policy
+            if policy is not None and await policy.admit(scope):
+                await self.app(scope, receive, send)
+            else:
+                await deny_host(scope, receive, send)
             return
         if not self.token:
             public = scope["type"] == "http" and (

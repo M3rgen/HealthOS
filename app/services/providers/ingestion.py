@@ -19,8 +19,8 @@ from app.google_health.client import Page
 from app.google_health.data_types import DataTypeSpec, supported_data_types
 from app.google_health.pagination import PaginationOptions, iter_pages
 from app.models.state import SyncState
-from app.services.archive.source_deletions import mark_source_deletions
-from app.services.archive.storage import StoreStats, store_page
+from app.services.archive import StoreStats, SyncRules, mark_source_deletions, store_page
+from app.services.identities import silent_sources
 from app.services.readers import ArchiveReaders
 
 from .garmin_ingestion import GarminSource as GarminSource
@@ -140,7 +140,12 @@ class GoogleSource(PageSource):
         end: datetime,
         fetched_since: datetime,
     ) -> int:
-        return await mark_source_deletions(session, spec, start, end, fetched_since)
+        # A stream this fetch did not return at all is held back (source_silence.py); a missed
+        # record is marked on its second complete miss a day later (pending_misses.py).
+        silent = await silent_sources(session, spec.name, fetched_since)
+        return await mark_source_deletions(
+            session, spec, start, end, fetched_since, rules=SyncRules(silent=silent)
+        )
 
     @property
     def readers(self) -> ArchiveReaders:

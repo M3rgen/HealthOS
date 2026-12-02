@@ -7,15 +7,22 @@ import socket
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from cryptography.fernet import Fernet
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.receiver_endpoints import APPLE_RECEIVER_PATH, canonical_receiver_endpoint
 from app.core.secret_strength import legacy_strong_secret, strong_secret
-from app.core.sources import readable_garmin_key, safe_database_url, selected_sources
+from app.core.sources import (
+    APPLE_IMPORT_MAX_BYTES,
+    APPLE_IMPORT_MIN_BYTES,
+    readable_garmin_key,
+    safe_database_url,
+    selected_sources,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,18 +109,36 @@ class Settings(BaseSettings):
     )
 
     healthos_sources: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["google"])
+    healthos_plugins_enabled: bool = True
+    healthos_plugins_safe_mode: bool = False
+    healthos_plugin_registry: str = (
+        "https://raw.githubusercontent.com/M3rgen/healthos-plugins/main/index.json"
+    )
+    healthos_plugin_code_dir: Path = Path("/var/lib/healthos/plugins/code")
+    healthos_plugin_state_dir: Path = Path("/var/lib/healthos/plugins/state")
+    healthos_plugin_secrets_dir: Path = Path("/var/lib/healthos/plugins/secrets")
+    healthos_plugin_migration_socket: Path = Path("/run/healthos-plugins/migrate.sock")
+    healthos_plugin_helper_uid: int = Field(default=10002, gt=0)
+    healthos_plugin_dev_dir: Path | None = None
+    healthos_plugin_managed_restart: Literal["auto", "off"] = "auto"
     # Keeps a secret that passes only the previous strength rule, with a warning at every start,
     # so an upgrade does not take an installation down before its secrets can be rotated.
     healthos_allow_legacy_secrets: bool = False
     # Production refuses a superuser database login; this date (at most 30 days ahead) lets an
     # install made before POSTGRES_APP_* keep starting until then (app/core/role_policy.py).
     healthos_allow_superuser_until: date | None = None
+    # Answers the profile's sex once at deployment (installer): applied at start-up only while
+    # the profile has never been answered, so a choice made in the interface always stays.
+    healthos_profile_sex: Literal["male", "female"] | None = None
     app_env: str = "development"
     app_host: str = "127.0.0.1"
     app_port: int = 8000
     log_level: str = "INFO"
     database_url: str = "postgresql+asyncpg://health:health@postgres:5432/health"
     api_read_statement_timeout_seconds: int = Field(default=25, ge=0, le=2_147_483)
+    # Minutes between the Overview warm-ups (app/services/dashboard_views/overview_warmup.py);
+    # one also runs at startup. 0 switches both off; APP_ENV=test never runs them.
+    overview_warm_interval_minutes: int = Field(default=10, ge=0, le=1440)
     codex_bridge_url: str = "wss://host.docker.internal:8766"
     codex_bridge_token: str | None = None
     # Single-user UI/API bearer token; empty is allowed only on loopback outside production.
@@ -234,23 +259,18 @@ class Settings(BaseSettings):
     # What the Garmin source is called in Cihazlarım (the Personal API exposes no device model).
     garmin_device_name: str = Field(default="Garmin", min_length=1, max_length=120)
 
-    # Apple Health (app/apple, app/api/apple.py). Two ways in, both writing the archive's own
-    # Apple tables: an upload of the Health app's export.zip/export.xml from the local UI
-    # (always available, behind the UI token like every private route), and a receiver for
-    # the Health Auto Export iOS app's REST API automation, off unless enabled. The receiver
-    # admits only requests that carry the token kept in APPLE_RECEIVER_TOKEN_FILE; with
-    # APPLE_RECEIVER_ENDPOINT_URI set, that https host may reach the receiver path, nothing else.
     apple_receiver_enabled: bool = False
-    apple_receiver_token_file: Path = Path("~/.config/healthos/apple-receiver-token")
+    apple_receiver_token_file: Path | None = None
     apple_receiver_endpoint_uri: str | None = None
-    apple_receiver_max_body_bytes: int = Field(
-        default=32 * 1024 * 1024, ge=1024 * 1024, le=256 * 1024 * 1024
+    apple_receiver_max_body_bytes: int = Field(default=32 * 1024**2, ge=1024**2, le=256 * 1024**2)
+    apple_receiver_requests_per_minute: int = Field(default=30, ge=1, le=1000)
+
+    # The Apple export stream is bounded both before and after ZIP decompression.
+    apple_import_max_upload_bytes: int = Field(
+        default=8 * 1024**3, ge=APPLE_IMPORT_MIN_BYTES, le=APPLE_IMPORT_MAX_BYTES
     )
-    apple_receiver_requests_per_minute: int = Field(default=30, ge=1, le=1_000)
-    apple_import_max_upload_bytes: int = Field(default=8 * 1024**3, ge=1024 * 1024, le=64 * 1024**3)
-    # Most bytes an export.zip may decompress to (zip-bomb guard; a 100:1 ratio guard also holds).
     apple_import_max_uncompressed: int = Field(
-        default=16 * 1024**3, ge=1024 * 1024, le=64 * 1024**3
+        default=16 * 1024**3, ge=APPLE_IMPORT_MIN_BYTES, le=APPLE_IMPORT_MAX_BYTES
     )
 
     # Source precedence (app/services/source_precedence.py): when two sources report the same
@@ -265,6 +285,29 @@ class Settings(BaseSettings):
     def normalize_sources(cls, value: str | list[str]) -> list[str]:
         return selected_sources(value)
 
+    @field_validator("healthos_plugin_dev_dir", mode="before")
+    @classmethod
+    def optional_plugin_directory(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("apple_receiver_token_file", "apple_receiver_endpoint_uri", mode="before")
+    @classmethod
+    def empty_receiver_setting(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("apple_receiver_endpoint_uri")
+    @classmethod
+    def exact_apple_endpoint(cls, value: str | None) -> str | None:
+        return canonical_receiver_endpoint(value, path=APPLE_RECEIVER_PATH) if value else None
+
+    @field_validator("healthos_profile_sex", mode="before")
+    @classmethod
+    def normalize_profile_sex(cls, value: object) -> object:
+        # An empty line in .env means not given; case and surrounding spaces do not matter.
+        if isinstance(value, str):
+            return value.strip().casefold() or None
+        return value
+
     @model_validator(mode="after")
     def resolve_legacy_garmin(self) -> Settings:
         # Explicit HEALTHOS_SOURCES is authoritative, including none. Without it, keep
@@ -277,6 +320,16 @@ class Settings(BaseSettings):
     @property
     def google_enabled(self) -> bool:
         return "google" in self.healthos_sources
+
+    @property
+    def apple_enabled(self) -> bool:
+        return "apple" in self.healthos_sources
+
+    @property
+    def active_apple_receiver_endpoint(self) -> str | None:
+        if self.apple_enabled and self.apple_receiver_enabled and self.apple_receiver_token_file:
+            return self.apple_receiver_endpoint_uri
+        return None
 
     @property
     def production(self) -> bool:
@@ -389,26 +442,6 @@ class Settings(BaseSettings):
         if any(not code.replace("_", "").isalnum() for code in codes):
             raise ValueError("source codes are letters, digits and underscores (FITBIT, GARMIN)")
         return ",".join(codes)
-
-    @field_validator("apple_receiver_endpoint_uri", mode="before")
-    @classmethod
-    def valid_apple_endpoint(cls, value: object) -> object:
-        if value is None or (isinstance(value, str) and not value.strip()):
-            return None
-        if not isinstance(value, str):
-            raise ValueError("APPLE_RECEIVER_ENDPOINT_URI must be a URL")
-        from urllib.parse import urlsplit
-
-        from app.core.apple_paths import APPLE_RECEIVER_PATH
-
-        parts = urlsplit(value.strip())
-        if parts.scheme != "https" or not parts.hostname or parts.path != APPLE_RECEIVER_PATH:
-            raise ValueError(
-                f"APPLE_RECEIVER_ENDPOINT_URI must be an https URL ending in {APPLE_RECEIVER_PATH}"
-            )
-        if parts.query or parts.fragment or parts.username or parts.password:
-            raise ValueError("APPLE_RECEIVER_ENDPOINT_URI takes no query, fragment or user info")
-        return value.strip()
 
     @field_validator("app_ui_token", mode="before")
     @classmethod

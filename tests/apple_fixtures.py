@@ -2,8 +2,8 @@
 streamed, never materialized) and Health Auto Export request bodies.
 
 Every value is made up (sources "Test Watch"/"Test iPhone"); the shapes follow Apple's
-export.xml and Health Auto Export's documented format (see app/apple/export_xml.py and
-app/apple/hae.py).
+export.xml and Health Auto Export's documented format (see app.apple.export_xml and
+app.apple.hae).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import struct
 import zipfile
 import zlib
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from xml.sax.saxutils import quoteattr
 
 WATCH = "Test Watch"
@@ -84,7 +85,11 @@ def record(
     children: Iterable[str] = (),
     **extra: object,
 ) -> str:
-    attrs: dict[str, object] = {"type": record_type, "sourceName": source, "sourceVersion": "10.1"}
+    attrs: dict[str, object] = {
+        "type": record_type,
+        "sourceName": source,
+        "sourceVersion": "10.1",
+    }
     if device is not None:
         attrs["device"] = device
     if unit is not None:
@@ -96,7 +101,9 @@ def record(
     return element("Record", attrs, *children)
 
 
-def hrv_record(beats: Iterable[tuple[int, str]] = ((61, "10:01:02.11 PM"), (63, "10:01:03.05 PM"))):
+def hrv_record(
+    beats: Iterable[tuple[int, str]] = ((61, "10:01:02.11 PM"), (63, "10:01:03.05 PM")),
+):
     items = [element("InstantaneousBeatsPerMinute", {"bpm": bpm, "time": t}) for bpm, t in beats]
     return record(
         "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
@@ -210,7 +217,12 @@ def workout(
         children.append(
             element(
                 "WorkoutRoute",
-                {"sourceName": source, "creationDate": end, "startDate": start, "endDate": end},
+                {
+                    "sourceName": source,
+                    "creationDate": end,
+                    "startDate": start,
+                    "endDate": end,
+                },
                 *metadata(HKMetadataKeySyncVersion="2"),
                 element("FileReference", {"path": route}),
             )
@@ -237,7 +249,10 @@ def activity_summary(day: str = "2026-11-06", energy: str = "450.5") -> str:
 
 
 def export_head(
-    *, locale: str = "en_US", export_date: str = "2026-11-07 10:00:00 +0100", doctype: bool = True
+    *,
+    locale: str = "en_US",
+    export_date: str = "2026-11-07 10:00:00 +0100",
+    doctype: bool = True,
 ) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -269,7 +284,9 @@ def full_export() -> bytes:
         ),
         hrv_record(),
         sleep_record(
-            "AsleepCore", start="2026-11-06 01:00:00 +0100", end="2026-11-06 02:00:00 +0100"
+            "AsleepCore",
+            start="2026-11-06 01:00:00 +0100",
+            end="2026-11-06 02:00:00 +0100",
         ),
         record("HKDataTypeSleepDurationGoal", "8", unit="hr"),
         blood_pressure(),
@@ -330,7 +347,10 @@ def export_zip(xml: bytes, *, name: str = "apple_health_export/export.xml", **op
     return zip_bytes(
         [
             (name, xml),
-            ("apple_health_export/export_cda.xml", b'<?xml version="1.0"?><ClinicalDocument/>'),
+            (
+                "apple_health_export/export_cda.xml",
+                b'<?xml version="1.0"?><ClinicalDocument/>',
+            ),
             (
                 "apple_health_export/workout-routes/route_2026-11-06_5.00pm.gpx",
                 b'<?xml version="1.0"?><gpx version="1.1"><trk/></gpx>',
@@ -400,7 +420,15 @@ def streamed_zip(name: str, chunks: Iterable[bytes], level: int = 1) -> Iterator
     directory = central + raw_name + central_extra
     yield directory
     yield struct.pack(
-        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(directory), min(offset, 0xFFFFFFFF), 0
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,
+        len(directory),
+        min(offset, 0xFFFFFFFF),
+        0,
     )
 
 
@@ -418,7 +446,11 @@ def generated_export(records: int, *, batch: int = 500) -> Iterator[bytes]:
     for first in range(0, records, batch):
         yield "".join(
             template.format(
-                mo=1 + n // 40000 % 12, d=1 + n // 1440 % 28, h=n // 60 % 24, m=n % 60, v=n
+                mo=1 + n // 40000 % 12,
+                d=1 + n // 1440 % 28,
+                h=n // 60 % 24,
+                m=n % 60,
+                v=n,
             )
             for n in range(first, min(first + batch, records))
         ).encode()
@@ -505,7 +537,9 @@ def hae_sleep_stages() -> dict:
 
 def hae_blood_pressure(date: str = "2026-11-06 08:00:00 +0100") -> dict:
     return hae_metric(
-        "blood_pressure", "mmHg", {"date": date, "systolic": 120, "diastolic": 80, "source": PHONE}
+        "blood_pressure",
+        "mmHg",
+        {"date": date, "systolic": 120, "diastolic": 80, "source": PHONE},
     )
 
 
@@ -538,3 +572,80 @@ def hae_workout_v1() -> dict:
         "totalEnergy": {"qty": 190, "units": "kcal"},
         "heartRateData": [{"date": "2026-11-06 12:01:00 +0100", "qty": 98, "units": "count/min"}],
     }
+
+
+# Wire corpus shared with the installed receiver's public-path tests. Send body as raw bytes.
+# The first case is the pinned receiver test's BODY. v1/v2 pair a metric with its workout.
+# Hashes and responses were measured by posting each case to a fresh reference archive.
+@dataclass(frozen=True)
+class PhoneCase:
+    body: bytes
+    sha256: str
+    # Ordered tuples of record type, identity, canonical body SHA-256 and workout version.
+    records: tuple[tuple[str, str, str, str | None], ...]
+
+
+def phone_headers(
+    token: str, *, content_type: bool = True, metadata: bool = True
+) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {token}"}
+    if content_type:
+        headers["Content-Type"] = "application/json"
+    if metadata:
+        headers.update({"automation-name": "Synthetic automation", "session-id": "s-1"})
+    return headers
+
+
+_PHONE_STEPS = (
+    "step_count",
+    "98ddbb709f6e2cc1e3535675cc6fdd3fd4abb79987f78e77a753979c622b6ed2",
+    "c38a7217b8668897bcea87af5620a0933bb5c2830fa06e846f83f308e91c7b05",
+    None,
+)
+_PHONE_HEART = (
+    "heart_rate",
+    "4c1814aa112dec3a7140cfa5d5d294d1747cb7f79d4592e9b92f9083e167092c",
+    "4a92ea81a7058699ca84b36bb1da45bceef0c94e9e92aaba04857ab4d5487eef",
+    None,
+)
+PHONE_CASES = {
+    "receiver": PhoneCase(
+        hae_body(metrics=[hae_steps(), hae_heart_rate()]),
+        "0c199252e1ab7f2b504c4166a8fcaf273039bf5722c10b1f27e41231a2cb3a7a",
+        (_PHONE_STEPS, _PHONE_HEART),
+    ),
+    "v1": PhoneCase(
+        hae_body(metrics=[hae_steps()], workouts=[hae_workout_v1()]),
+        "dfb0ace43cb18bd64787368eb7842932ea923c7bce37e015746f2b36b68fa451",
+        (
+            _PHONE_STEPS,
+            (
+                "Walking",
+                "f98f6b5e9ffe6d9cb86030396ed7b014848dfa5f7e8daf082ed172a976ac9362",
+                "d54b39ee87f01c2416ede8ebd0d63ea9b12cbef3a798e158f926b2680b8c535c",
+                "1",
+            ),
+        ),
+    ),
+    "v2": PhoneCase(
+        hae_body(metrics=[hae_heart_rate()], workouts=[hae_workout_v2()]),
+        "c93453995cad02d8f0877379d464fd3ad70b86ab72a92f7a820625a43a0d3c6c",
+        (
+            _PHONE_HEART,
+            (
+                "Outdoor Run",
+                "1c892048f4c913c25247546a0db398164d7e9115d1b2d18dd22b6e70016762c4",
+                "1c28b5b50534c720c97f608832beb686b74e8da85369329aa99a8399aefaf059",
+                "2",
+            ),
+        ),
+    ),
+}
+PHONE_FIRST = {
+    "status": "ok",
+    "records": 2,
+    "new": 2,
+    "rows": 2,
+    "skipped": 0,
+    "invalid": 0,
+}

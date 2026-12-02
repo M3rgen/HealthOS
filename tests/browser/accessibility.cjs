@@ -134,9 +134,9 @@ async function overviewActions(page, state) {
 
 async function system(page, state) {
   await press(page, '[data-page="system"]', 'Space', true);
-  await page.waitForFunction(() => document.querySelectorAll('#sync-rows tr').length === 80);
-  await showSystemGroup(page, 'sync');
-  await scrollEnd(page, '[data-group="sync"]');
+  await page.waitForFunction(() => document.querySelectorAll('#devices-list .device-row').length > 0);
+  await showSystemGroup(page, 'devices');
+  await scrollEnd(page, '[data-group="devices"]');
   await showSystemGroup(page, 'status');
   await press(page, '#coverage-open');
   await dialogOpen(page, 'coverage-dialog');
@@ -193,13 +193,17 @@ async function system(page, state) {
   await dialogOpen(page, 'appearance-dialog');
   assert(await active(page, 'input[name="appearance-logo"]:checked'));
   await trap(page, 'appearance-dialog', 18);
+  // Playwright arms file-chooser interception by an unawaited message when the listener is added,
+  // so listen well before the press that opens the chooser (see apple-import.cjs).
+  const chooser = page.waitForEvent('filechooser');
+  chooser.catch(() => {});
   await tabTo(page, 'input[name="appearance-logo"]:checked');
   const previous = await page.locator('input[name="appearance-logo"]:checked').inputValue();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Space');
   assert.notEqual(await page.locator('input[name="appearance-logo"]:checked').inputValue(), previous);
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), press(page, '[data-upload="logo"]')]);
-  await chooser.setFiles({name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic')});
+  await press(page, '[data-upload="logo"]');
+  await (await chooser).setFiles({name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic')});
   await page.waitForFunction(() => !document.querySelector('[data-appearance-kind="logo"] .appearance-error').hidden);
   assert.match(await page.locator('[data-upload="logo"]').getAttribute('aria-describedby'), /appearance-logo-error/);
   assert(await active(page, '[data-upload="logo"]'));

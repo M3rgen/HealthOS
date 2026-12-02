@@ -347,9 +347,15 @@ async def _login(request: Request) -> Response:
             )
     response = RedirectResponse(target, status_code=303, headers={"Cache-Control": "no-store"})
     lifetime = _session_seconds(request)
+    continuity = getattr(request.app.state, "plugin_restart_sessions", None)
+    session_id = (
+        await continuity.issue(lifetime)
+        if continuity is not None
+        else _sessions(request).issue(ttl_seconds=lifetime)
+    )
     response.set_cookie(
         COOKIE_NAME,
-        _sessions(request).issue(ttl_seconds=lifetime),
+        session_id,
         max_age=lifetime,
         path="/",
         httponly=True,
@@ -365,8 +371,13 @@ async def logout(request: Request) -> Response:
     if not same_origin_form(request.headers, request_scheme(request, request.app.state.settings)):
         return Response("Cross-origin logout refused", status_code=403)
     sessions = _sessions(request)
-    for session_id in session_cookies(request.headers):
-        sessions.revoke(session_id)
+    cookies = session_cookies(request.headers)
+    continuity = getattr(request.app.state, "plugin_restart_sessions", None)
+    if continuity is not None:
+        await continuity.logout(cookies)
+    else:
+        for session_id in cookies:
+            sessions.revoke(session_id)
     response = RedirectResponse(LOGIN_PATH, status_code=303, headers={"Cache-Control": "no-store"})
     response.delete_cookie(
         COOKIE_NAME,

@@ -9,28 +9,14 @@ Part of the [technical reference](../REFERENCE.md).
 
 | Value | What it does in this tree | What it needs | Availability |
 |---|---|---|---|
-| `none` | No source. The archive, the dashboard and manual entries work; the Google and Garmin routes and jobs are not registered, and the CLI's Google commands stop with `Bu kurulumda Google kaynağı kapalı.` (exit 1), its Garmin commands with `Garmin entegrasyonu bu çalışma zamanında yok.` (exit 2) | `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `APP_UI_TOKEN` | Everyone |
+| `none` | The archive, dashboard and manual entries work. Source-specific routes and jobs stay disabled. Google CLI commands exit 1, and Garmin CLI and Apple archive commands exit 2. | `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `APP_UI_TOKEN` | Everyone |
 | `garmin` | Pulls the owner's Garmin Connect account every two hours into its own raw tables, normalizes into the shared tables; the dashboard shows it | A Personal API key in a file, readable by the app ([quickstart](../../README.md#3-connect-garmin), [reference](garmin.md#garmin-connect-personal-api)) | You create the key yourself on [Garmin's Personal API page](https://developer.garmin.com/gc-developer-program/personal/personal-api) |
 | `google` | OAuth, sync, reconciliation and webhooks against Google Health API v4 | An eligible Google Cloud project, an OAuth client, the Google values in `.env` | Only with an already approved project; Google stated on October 3, 2026 that it is not onboarding new Google Health API projects |
-| `apple` | **Accepted, but adds nothing**, unless your checkout contains `app/apple/` | See below | See below |
+| `apple` | Enables Apple Health file import from My devices, the private API or the CLI. Phone delivery can be enabled separately. | A Health app ZIP or XML export for file import. See the [phone receiver](apple.md#phone-receiver) for phone delivery. | Anyone with an Apple Health export or a configured sender. [Apple Health](apple.md#apple-health) |
 
 Sources combine, for example `HEALTHOS_SOURCES=garmin,google`. In production the app refuses to
 start when a selected source is missing what it needs, and logs
 `unsafe or missing production configuration: <names>`.
-
-### What is not in this tree
-
-This repository's development tree has no Apple Health importer: no `app/apple/` package, no upload
-page, no `/api/apple/*` or `/webhooks/apple-health` route, no Apple tables. `HEALTHOS_SOURCES=apple`
-passes validation and stays in `active_sources`, but it imports nothing. The app says so: a warning
-at startup (`SOURCE_IMPORTER_NOT_INSTALLED`), the reason `apple_importer_not_installed` in `/health`
-(the overall status is unchanged) and "Kurulu değil" in the Sistem panel. It is reserved for the
-extension.
-
-The importer is included in the published release; it is absent from this development tree
-and is not covered by this tree's tests. To tell which one you have, look for `app/apple/` in your
-checkout. Likewise, the guided installers (`install.sh`, `install.ps1`) and their guides are in the
-published release, not in this tree.
 
 ## Sample data (Örnek veri)
 
@@ -49,8 +35,9 @@ rate, HRV, SpO₂, weight and workouts). Nothing is read from an account or the 
 It is labelled everywhere it appears: its own source code `DEMO` ("Örnek veri" / "Sample data"),
 record keys starting `demo:`, and the device name "HealthOS sample data (synthetic)". It is written
 to the shared normalized tables only, never to the raw archive, because no source returned it.
-Loading is refused (exit 1, HTTP 409) once the archive holds a Google or Garmin record, so it never
-mixes with real data; your manual entries are left alone. Removing deletes exactly the rows marked
+Loading is refused (exit 1, HTTP 409) when a Google or Garmin raw record exists or any sample
+data table already holds a non-sample measurement, including an Apple projection. Manual entries
+are left alone. Removing deletes exactly the rows marked
 as sample data in both ways and refuses, deleting nothing, if any row carries only one of the two
 marks. The same seed and day always give the same values, so loading again only adds the days that
 are missing.

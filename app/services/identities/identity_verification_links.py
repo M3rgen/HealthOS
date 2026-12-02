@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.identity_tables import RawHealthDataSupersession
+from app.models.raw_seen import last_seen
 from app.models.state import RawHealthData
 from app.parsers.common import google_name
 from app.parsers.identity import reading, record_identity
@@ -36,8 +37,8 @@ def _supersession_query():
             new_row.raw_json,
             old_row.source_deleted_at,
             new_row.source_deleted_at,
-            old_row.last_seen_at,
-            new_row.last_seen_at,
+            last_seen(old_row),
+            last_seen(new_row),
             new_row.is_quarantined,
         )
         .join(old_row, old_row.id == link.old_raw_id)

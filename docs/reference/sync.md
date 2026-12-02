@@ -118,6 +118,43 @@ never marked.
   before its end; the rest is covered by the daily 7-day reconciliation.
 - A round that set a record apart as unstorable ([records jsonb cannot hold](data-safety.md#records-jsonb-cannot-hold))
   marks nothing; the next round of the window without one does.
+- A round whose last page holds Google's response maximum (5,000 records) without a continuation
+  marks nothing either: Google cut the list there and left out records it still holds (such a
+  page may lack a continuation, and marking it flagged the older records as deleted). Its records are stored, its receipt ends `failed` with
+  `ResponseCutShort` (never coverage or catch-up evidence), and its window is fetched again as two
+  halves (`SYNC_WINDOW_SPLIT`), each a round of its own, recursively down to one hour and at most
+  32 extra requests per round. A half that comes back whole is a complete fetch: it marks and
+  unmarks in its own range. A part that cannot be split further keeps the cut round's outcome
+  (`SOURCE_DELETIONS_UNVERIFIABLE`).
+- A source stream (its stable fields: platform, recording method, form factor, manufacturer,
+  package; a renamed device stays one stream) that a complete fetch did not return at all is not marked
+  (`SOURCE_DELETIONS_SOURCE_SILENT`): Google left a watch's distance out of a twelve-hour answer
+  for hours and returned it again. Its rows stay unmarked while the source
+  was returned anywhere within the last 3 days; a source that answers has its missing rows marked
+  as before, and a source silent for longer is marked by the next complete fetch. Every record of a
+  live source deleted across a whole window is therefore marked only by a later complete fetch of a
+  window where that source still returns records (the nightly seven-day window while the device
+  uploads), or once the source has been silent for 3 days.
+- A record without its own Google id (minute and sample records: activity level, steps, distance,
+  heart rate and the like) is marked only on its **second** complete miss: two complete fetches
+  that began at least 24 hours apart both left it out, and nothing returned it in between. Google
+  leaves records it still holds out of complete, paginated answers too (a complete, paginated
+  answer sometimes omits minute records, spread through the answer, that a later fetch returns). The first miss is noted in
+  `raw_health_data_pending_misses` (the row, its data type and the start of that fetch;
+  `SOURCE_DELETIONS_FIRST_MISS` counts noted and still-waiting rows); a fetch begun less than 24
+  hours later leaves the note as it is, one begun later marks the row (`source_deleted_at` is that
+  pass's time, like every mark) and removes the note. Any later sighting of the record (a page of
+  any fetch that returned it, or the identity rules keeping it as returned under another row) voids
+  the note, and the next miss starts over; a note older than 15 days is dropped. Nothing on the
+  writing path touches the notes: a page stores exactly what it stored before. Rounds that mark
+  nothing (cut, rejected, resumed) note nothing, and rows held back above (silent stream, deferred,
+  skipped) are not noted. Notes are written under the same per-data-type lock as deferrals: a
+  complete fetch that finds another one of its data type deciding notes and marks nothing
+  (`SOURCE_DELETIONS_MISSES_BUSY`). Records with their own Google id (sleep, exercise) are still
+  marked on the first complete miss: their deletion is the owner's act, announced by a `DELETE`
+  notification whose re-fetch must mark it at once. A deleted minute record therefore stays
+  counted until the first complete fetch of its window a day after its first miss (for records
+  older than the catch-up window, the second nightly reconciliation).
 - A record whose time was moved upstream out of the window that is re-fetched looks deleted from
   that window and is marked until a fetch covering its new time returns it again (and unmarks it).
   For a move of more than 7 days that is the weekly 90-day reconciliation.

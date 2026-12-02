@@ -61,6 +61,7 @@ services:
       - no-new-privileges:true
     mem_limit: ${APP_MEM_LIMIT:-2g}
     pids_limit: ${APP_PIDS_LIMIT:-256}
+    command: ["python", "-m", "scripts.start_plugin_app", "--compose"]
     environment: &app-environment
       # The app gets only the values it reads (app/core/config.py), never the whole .env: that
       # file also holds deployment-only values (CLOUDFLARED_CREDENTIALS_FILE,
@@ -69,8 +70,10 @@ services:
       HEALTHOS_SOURCES:
       HEALTHOS_ALLOW_LEGACY_SECRETS:
       HEALTHOS_ALLOW_SUPERUSER_UNTIL:
+      HEALTHOS_PROFILE_SEX:
       LOG_LEVEL:
       API_READ_STATEMENT_TIMEOUT_SECONDS:
+      OVERVIEW_WARM_INTERVAL_MINUTES:
       APP_PUBLIC_URL:
       APP_TRUST_PROXY_HEADERS:
       CODEX_BRIDGE_URL:
@@ -118,11 +121,6 @@ services:
       GARMIN_ACTIVITY_FILES_PER_RUN:
       GARMIN_ACTIVITY_FILE_INTERVAL_SECONDS:
       GARMIN_DEVICE_NAME:
-      APPLE_RECEIVER_ENABLED:
-      APPLE_RECEIVER_TOKEN_FILE:
-      APPLE_RECEIVER_ENDPOINT_URI:
-      APPLE_RECEIVER_MAX_BODY_BYTES:
-      APPLE_RECEIVER_REQUESTS_PER_MINUTE:
       APPLE_IMPORT_MAX_UPLOAD_BYTES:
       APPLE_IMPORT_MAX_UNCOMPRESSED:
       MAP_TILES_FILE:
@@ -159,26 +157,38 @@ services:
       APP_ENV: production
       APP_HOST: 0.0.0.0
       APP_UI_TOKEN: ${APP_UI_TOKEN:?APP_UI_TOKEN must be set}
-      # The runtime connects as the non-superuser role of POSTGRES_APP_USER/POSTGRES_APP_PASSWORD
-      # when both are set (.env.example sets them for new installs). Without them an existing
-      # install keeps connecting as the owner, unchanged, until the operator opts in.
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-health}:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set to a strong value}}@postgres:5432/health
+      # Provisioning checks both values before serving. Never substitute the schema owner.
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-healthos_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/health
+      # Match the migration helper identity and keep local development code out of production.
+      HEALTHOS_PLUGIN_HELPER_UID: "10002"
+      HEALTHOS_PLUGIN_DEV_DIR: ""
+      HEALTHOS_PLUGIN_CODE_DIR: /var/lib/healthos/plugins/code
+      HEALTHOS_PLUGIN_STATE_DIR: /var/lib/healthos/plugins/state
+      HEALTHOS_PLUGIN_SECRETS_DIR: /var/lib/healthos/plugins/secrets
+      HEALTHOS_PLUGIN_MIGRATION_SOCKET: /run/healthos-plugins/migrate.sock
+      HEALTHOS_PLUGIN_REGISTRY: ${HEALTHOS_PLUGIN_REGISTRY:-https://raw.githubusercontent.com/M3rgen/healthos-plugins/main/index.json}
+      HEALTHOS_PLUGINS_ENABLED:
+      HEALTHOS_PLUGINS_SAFE_MODE:
+      HEALTHOS_PLUGIN_MANAGED_RESTART:
       RECONCILIATION_ENABLED: ${RECONCILIATION_ENABLED:-true}
       WATCHDOG_ENABLED: ${WATCHDOG_ENABLED:-true}
       IDENTITY_RECONCILE_ENABLED: ${IDENTITY_RECONCILE_ENABLED:-true}
       BACKUP_STATUS_FILE: /run/healthos-backup/status.json
       # The optional Garmin source adds its key mount through docker-compose.garmin.yml.
-      # The optional Apple Health receiver (Health Auto Export, off by default) adds its token
-      # mount through docker-compose.apple.yml (install.sh / install.ps1 set it up; by hand,
-      # create the token with `healthos apple-token`).
+      # The opt-in core Apple receiver uses docker-compose.apple.yml for its token and settings.
       # The optional workout-map basemap adds its mount through docker-compose.map.yml.
-    volumes: &app-volumes
+    volumes:
+      - plugin_code:/var/lib/healthos/plugins/code:ro
+      - plugin_state:/var/lib/healthos/plugins/state
+      - plugin_secrets:/var/lib/healthos/plugins/secrets
+      - plugin_socket:/run/healthos-plugins:ro
       # Mount the directory, not an inode replaced atomically by backup.sh.
       # Never mount BACKUP_HOST_DIR or encryption keys into the app.
       # A missing source is created (root-owned) instead of failing `up` on an updated server
       # without the directory; the root backup timer can still write it (docs/RUNBOOK.md).
       # Stated explicitly: Compose's default for a missing bind source has changed over time.
-      - type: bind
+      - &backup-status-mount
+        type: bind
         source: ${BACKUP_STATUS_HOST_DIR:-./backup-status}
         target: /run/healthos-backup
         read_only: true
@@ -197,6 +207,8 @@ services:
         condition: service_completed_successfully
       provision-app-role:
         condition: service_completed_successfully
+      plugin-migrations:
+        condition: service_started
     networks:
       - database
       - application
@@ -217,7 +229,10 @@ services:
   migrate:
     # Same code/configuration as app, but no HTTP server or external network.
     image: ${COMPOSE_PROJECT_NAME:-healthos}-app:latest
-    command: ["alembic", "upgrade", "head"]
+    command:
+      - /bin/sh
+      - -ec
+      - python -m scripts.provision_app_role --check-only && exec alembic upgrade head
     restart: "no"
     read_only: true
     tmpfs:
@@ -232,9 +247,11 @@ services:
       <<: *app-environment
       # Migrations run as the owner of the schema, never as the application role.
       DATABASE_URL: &owner-database-url postgresql+asyncpg://health:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set to a strong value}@postgres:5432/health
-    # Same read-only mounts as the app; the Garmin override adds the key that production
-    # validation requires.
-    volumes: *app-volumes
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-}
+    # Only backup status is shared. Optional source overrides carry their own mounts.
+    volumes:
+      - *backup-status-mount
     depends_on:
       postgres:
         condition: service_healthy
@@ -247,11 +264,13 @@ services:
   provision-app-role:
     # After migrations, creates or updates the non-superuser application role and its grants:
     # additive role changes and grants only; no record contents are read or changed.
-    # Without POSTGRES_APP_USER and POSTGRES_APP_PASSWORD it connects only to check whether
-    # archive records or a prior startup exist. New installs are refused; existing installs
-    # keep the owner login. POSTGRES_ALLOW_OWNER_RUNTIME=1 skips this check explicitly.
+    # Managed serving requires a dedicated runtime login, including on existing archives.
+    # This one-shot bootstrap alone can write the helper credential volume.
     image: ${COMPOSE_PROJECT_NAME:-healthos}-app:latest
-    command: ["python", "scripts/provision_app_role.py"]
+    command: ["python", "-m", "scripts.provision_app_role", "--plugin-credential", "/var/lib/healthos/plugin-helper/connection"]
+    user: "10002:10002"
+    volumes:
+      - plugin_credential:/var/lib/healthos/plugin-helper
     restart: "no"
     read_only: true
     tmpfs:
@@ -266,8 +285,6 @@ services:
       DATABASE_URL: *owner-database-url
       POSTGRES_APP_USER: ${POSTGRES_APP_USER:-}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-}
-      # Only for the rare operator who wants the app to run as the owner on a brand new database.
-      POSTGRES_ALLOW_OWNER_RUNTIME: ${POSTGRES_ALLOW_OWNER_RUNTIME:-}
       HEALTHOS_ALLOW_LEGACY_SECRETS: ${HEALTHOS_ALLOW_LEGACY_SECRETS:-}
     depends_on:
       postgres:
@@ -278,6 +295,46 @@ services:
       disable: true
     networks:
       - database
+    logging: *default-logging
+
+  plugin-migrations:
+    image: ${COMPOSE_PROJECT_NAME:-healthos}-app:latest
+    command: ["python", "-m", "scripts.plugin_migration_worker", "--runtime-role", "${POSTGRES_APP_USER:-healthos_app}", "--peer-uid", "10001"]
+    user: "10002:10001"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      HEALTHOS_PLUGIN_REGISTRY: ${HEALTHOS_PLUGIN_REGISTRY:-https://raw.githubusercontent.com/M3rgen/healthos-plugins/main/index.json}
+      HEALTHOS_PLUGIN_CODE_DIR: /var/lib/healthos/plugins/code
+      HEALTHOS_PLUGIN_MIGRATION_SOCKET: /run/healthos-plugins/migrate.sock
+      HEALTHOS_PLUGIN_MIGRATION_DSN_FILE: /var/lib/healthos/plugin-helper/connection
+    volumes:
+      - plugin_code:/var/lib/healthos/plugins/code
+      - plugin_socket:/run/healthos-plugins
+      - plugin_credential:/var/lib/healthos/plugin-helper:ro
+    depends_on:
+      provision-app-role:
+        condition: service_completed_successfully
+    # Healthy once the listener socket is bound; `up --wait` needs a healthcheck on every
+    # long-running service it starts.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, stat, sys;
+          sys.exit(not stat.S_ISSOCK(os.stat(os.environ['HEALTHOS_PLUGIN_MIGRATION_SOCKET']).st_mode))
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks: [database, application]
     logging: *default-logging
 
   backup:
@@ -335,7 +392,12 @@ services:
       - "443:443"
       - "443:443/udp"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${HEALTHOS_CADDYFILE:-./Caddyfile}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -351,6 +413,11 @@ networks:
   application:
 
 volumes:
+  plugin_code:
+  plugin_state:
+  plugin_secrets:
+  plugin_socket:
+  plugin_credential:
   postgres_data:
   caddy_data:
   caddy_config:

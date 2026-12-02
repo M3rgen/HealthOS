@@ -21,7 +21,7 @@ def sleep_wake_window(
     return end_column >= start, end_column < stop
 
 
-def current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
+def read_current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
     """Validate the current source interval using the ingestion parser.
 
     Storage preserves an old SleepSession when a correction cannot normalize. That row

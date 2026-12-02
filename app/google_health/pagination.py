@@ -11,6 +11,19 @@ from app.google_health.data_types import DataTypeSpec
 
 # A turn must release ownership even if Google always returns a new continuation.
 MAX_PAGES_PER_CALL = 1000
+# Google answers a list request with at most this many records, whatever page size was asked
+# for. A last page holding exactly that many records may carry no continuation although Google
+# holds older records in the window: they are left out of the answer.
+RESPONSE_RECORD_LIMIT = 5000
+
+
+def may_be_cut_short(page: Page) -> bool:
+    """A last page holding Google's maximum: the list may have been cut there.
+
+    Its records are real and are stored, but the fetch cannot show what is missing from the
+    window: records past the cut were not returned although Google still holds them.
+    """
+    return not page.next_page_token and len(page.data_points) >= RESPONSE_RECORD_LIMIT
 
 
 class RepeatedPageTokenError(RuntimeError):

@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 
-from app.services.shared.query_ranges import DEFAULT_SERIES_FILTER, SeriesFilter
+from app.services.shared import DEFAULT_SERIES_FILTER, SeriesFilter
 
 from .interpretation_data import DailySeries, SeriesKey, SeriesRow
 from .interpretation_inputs import BudgetError

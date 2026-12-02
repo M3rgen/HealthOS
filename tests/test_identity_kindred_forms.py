@@ -258,7 +258,7 @@ async def links_dump(sessions):
     from app.models.identity_tables import RawHealthDataSupersession as L
 
     async with sessions() as session:
-        rows = (await session.execute(select(L.old_fingerprint, L.new_fingerprint))).tuples().all()
+        rows = (await session.execute(select(L.old_fingerprint, L.new_fingerprint))).all()
     return sorted((a[:6], b[:6]) for a, b in rows)
 
 
@@ -461,14 +461,12 @@ async def test_a_phone_and_a_watch_of_one_device_never_supersede_each_other(
     await identity_backfill(sessions)
     pairs = {fp(phone), fp(watch)}
     async with sessions() as session:
-        links = (
-            await session.execute(
-                select(
-                    RawHealthDataSupersession.old_fingerprint,
-                    RawHealthDataSupersession.new_fingerprint,
-                )
+        links = await session.execute(
+            select(
+                RawHealthDataSupersession.old_fingerprint,
+                RawHealthDataSupersession.new_fingerprint,
             )
-        ).tuples()
+        )
         assert all({old[:12], new[:12]} != pairs for old, new in links)
         _, errors, notes = await verify_identities(session)
     assert errors == []

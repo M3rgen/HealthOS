@@ -6,7 +6,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import NotNullable, and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -49,7 +49,7 @@ async def fence(session: AsyncSession) -> bool:
 async def _pack(session: AsyncSession, bucket: datetime) -> list:
     raw = aliased(RawHealthData)
     rows = await session.stream(
-        select(raw.id, raw.source_start_time, raw.raw_json)
+        select(raw.id, NotNullable(raw.source_start_time), raw.raw_json)
         .select_from(HeartRate)
         .join(
             raw,

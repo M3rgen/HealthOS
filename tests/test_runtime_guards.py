@@ -121,7 +121,8 @@ async def test_sync_reports_missing_state_after_fetch(sessions, monkeypatch, fai
         GoogleSource(None),
         {"steps": REGISTRY["steps"]},
     )
-    fetch = AsyncMock(side_effect=failure)
+    # A round Google did not cut short (``_fetch_round`` returns whether it was cut).
+    fetch = AsyncMock(side_effect=failure, return_value=False)
     monkeypatch.setattr(sync, "_fetch_round", fetch)
     monkeypatch.setattr(AsyncSession, "get", AsyncMock(return_value=None))
     with pytest.raises(RuntimeError, match="Incremental sync state is missing"):

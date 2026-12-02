@@ -4,7 +4,9 @@ Google Health has no tombstones in list responses: a deleted sleep or exercise r
 simply stops appearing. After a window has been fetched from its first page to its last,
 any archived record that the same filter must have matched, but which was not seen during
 that fetch, is marked with ``source_deleted_at``. Nothing is deleted or overwritten; if
-the record comes back, ``store_records`` clears the mark again.
+the record comes back, ``store_records`` clears the mark again. "Seen" is the record's last
+sighting: the raw row's own ``last_seen_at`` or, for a record returned unchanged, its row in
+``raw_health_data_seen``, whichever is later (app/models/raw_seen.py).
 
 "Not seen" is decided per record identity, not per row (app.services.identities.identity.
 present_records). A row is not marked while, in the same fetch, a row with its v2 key *and the
@@ -20,6 +22,15 @@ same reading* was seen
 A deferred row is kept in ``identity_deferred_deletions`` until a later complete fetch of a
 window that holds it decides it, whatever other windows are fetched meanwhile (or, once its two
 sources are one device, the next complete fetch of the data type).
+
+A row of a source the fetch did not return at all (no record of its fingerprint) is not marked
+while that source was returned elsewhere within a few days: Google leaves whole sources out of
+an answer for hours (app/services/identities/source_silence.py).
+
+On the sync path (``SyncRules``) a row whose record has no Google id of its own is marked
+only on its second complete miss, by a fetch begun at least a day after the first one, with
+nothing returning it in between; the first miss is noted (app/services/archive/pending_misses.py).
+Google leaves records it still holds out of complete answers too.
 
 A row of a fingerprint established distinct never keeps a candidate: of two devices that
 recorded at one instant, one can be deleted alone. Nor does a row of the device with another
@@ -62,14 +73,17 @@ from app.google_health.data_types import (
 )
 from app.models.identity import IdentityDeferredDeletion as Deferral
 from app.models.identity import RawHealthDataSupersession, in_force
+from app.models.raw_seen import seen_since, unseen_since
 from app.models.state import RawHealthData
-from app.services.identities.deferred_deletions import deferred_deletions as deferred_deletions
-from app.services.identities.identity import among, present_records
-from app.services.identities.identity_schema import identity_tables_missing
-from app.services.identities.source_chains import (
+from app.services.archive.pending_misses import PendingMisses, carries_google_id, open_misses
+from app.services.identities import (
     Chains,
+    SilentSources,
+    among,
+    identity_tables_missing,
     load_chains,
     lock_data_type,
+    present_records,
     try_lock_deferrals,
 )
 
@@ -77,6 +91,21 @@ logger = logging.getLogger(__name__)
 
 # Candidates read and decided at a time.
 CHUNK = 2000
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRules:
+    """What the sync path adds to one complete miss: rows of the streams the fetch did not
+    return at all are held back (``silent``: ``silent_sources``), and a row whose record has no
+    Google id is marked only on its second complete miss a day later (``confirm_misses``,
+    pending_misses.py). Without them (identity tools and tests) one complete miss marks."""
+
+    silent: SilentSources | None = None
+    confirm_misses: bool = True
+
+
+# Direct calls: one complete miss marks.
+ONE_MISS = SyncRules(confirm_misses=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +214,7 @@ async def _resolve_window_deferrals(
         )
         decided = [
             raw_id
-            for raw_id, name, value in rows.tuples()
+            for raw_id, name, value in rows
             if name == data_type and value is not None and lower <= as_utc(value) < upper
         ]
         if decided:
@@ -242,30 +271,41 @@ async def mark_source_deletions(
     start: datetime,
     end: datetime,
     fetched_since: datetime,
+    *,
+    rules: SyncRules = ONE_MISS,
 ) -> int:
     """Mark records in the window that were not seen since ``fetched_since``.
 
-    ``store_records`` bumps ``last_seen_at`` for every returned record (changed or not),
-    so a record in scope that is older than the start of the complete fetch was not
-    returned by Google.
+    ``rules`` (the sync path, ``SyncRules``): a silent stream's rows are held back, neither
+    marked nor decided; a row without a Google id takes two misses a day apart.
+
+    ``store_records`` sights every returned record (changed or not: on the rewritten row, or
+    in ``raw_health_data_seen`` for a row it left as it was), so a record in scope whose last
+    sighting is older than the start of the complete fetch was not returned by Google
+    (app/models/raw_seen.py, ``unseen_since``).
     """
     scope = deletion_scope(spec, start, end)
     if scope is None:
         return 0
     column, lower, upper = scope
     await lock_data_type(session, spec.name, exclusive=False)
+    silent, confirm = rules.silent, rules.confirm_misses
+    misses = await open_misses(session, spec.name, fetched_since) if confirm else None
+    if confirm and misses is None:
+        return 0  # another complete fetch of the data type is deciding it right now
     unseen = (
         RawHealthData.data_type == spec.name,
         RawHealthData.source_deleted_at.is_(None),
-        RawHealthData.last_seen_at < fetched_since,
+        unseen_since(RawHealthData, fetched_since),
         column >= lower,
         column < upper,
     )
     marked = kept = deferred = 0
-    # Raw id -> (its fingerprint, the source that returned its reading).
-    deferrals: dict = {}
-    # Rows a writer held: neither marked nor decided.
+    deferrals: dict = {}  # raw id -> (its fingerprint, the source that returned its reading)
+    # Rows a writer held, or of a stream this fetch did not return at all (``silent``):
+    # neither marked nor decided.
     skipped: set = set()
+    held_back: set = set()
     now = datetime.now(UTC)
     cursor: tuple | None = None
     chains = await load_chains(session, spec.name)
@@ -273,11 +313,7 @@ async def mark_source_deletions(
         query = select(RawHealthData.id, column).where(*unseen)
         if cursor is not None:
             query = query.where(tuple_(column, RawHealthData.id) > cursor)
-        page = (
-            (await session.execute(query.order_by(column, RawHealthData.id).limit(CHUNK)))
-            .tuples()
-            .all()
-        )
+        page = (await session.execute(query.order_by(column, RawHealthData.id).limit(CHUNK))).all()
         if not page:
             break
         cursor = (page[-1][1], page[-1][0])
@@ -286,28 +322,63 @@ async def mark_source_deletions(
         kept += len(presence.present)
         deferred += len(presence.deferred)
         deferrals.update(presence.deferred_by)
-        spared = presence.present | presence.deferred
-        ids = [raw_id for raw_id, _, _ in chunk if raw_id not in spared]
-        marked += await _mark_unseen(session, unseen, ids, now, skipped)
+        ids = _missing(spec, chunk, presence.present | presence.deferred, silent, held_back)
+        if misses is not None:
+            await _forget_returned(session, misses, page, ids, presence.deferred | held_back)
+        named = {raw_id for raw_id, raw_json, _ in chunk if carries_google_id(raw_json)}
+        marked += await _mark_unseen(session, unseen, ids, now, skipped, (misses, named))
         if len(page) < CHUNK:
             break
-    if kept:
-        event(logger, "SOURCE_DELETIONS_KEPT_BY_IDENTITY", data_type=spec.name, count=kept)
-    if deferred:
-        # Possibly renamed: the reconciler or the owner decides (identity-backfill, nightly;
-        # identity-decide).
-        event(logger, "SOURCE_DELETIONS_DEFERRED", data_type=spec.name, count=deferred)
+    _report_spared(spec.name, kept, deferred, len(held_back))
     await _note_deferred(
         session,
         spec.name,
         deferrals,
-        skipped,
+        skipped | held_back,
         chains,
         scope=DeletionWindow(column=column, window=(lower, upper), now=now),
     )
+    if misses is not None:
+        misses.report()
     if marked:
         event(logger, "SOURCE_DELETIONS_MARKED", data_type=spec.name, count=marked)
     return marked
+
+
+def _report_spared(data_type: str, kept: int, deferred: int, held_back: int) -> None:
+    if kept:
+        event(logger, "SOURCE_DELETIONS_KEPT_BY_IDENTITY", data_type=data_type, count=kept)
+    if deferred:
+        # Possibly renamed: the reconciler or the owner decides (identity-backfill, nightly;
+        # identity-decide).
+        event(logger, "SOURCE_DELETIONS_DEFERRED", data_type=data_type, count=deferred)
+    if held_back:
+        # A whole stream was left out of this answer (app/services/identities/source_silence.py).
+        event(logger, "SOURCE_DELETIONS_SOURCE_SILENT", data_type=data_type, count=held_back)
+
+
+async def _forget_returned(
+    session: AsyncSession, misses: PendingMisses, page: Sequence, ids: list, undecided: set
+) -> None:
+    """Notes of the page's rows that were returned after all: kept under another row, or held
+    by a holder this fetch saw (not to mark, not ``undecided``: deferred or held back)."""
+    await misses.forget(session, {raw_id for raw_id, _ in page} - set(ids) - undecided)
+
+
+def _missing(
+    spec: DataTypeSpec, chunk: list, spared: set, silent: SilentSources | None, held_back: set
+) -> list:
+    """The chunk's candidates to mark: not spared by identity, not of a silent stream (those
+    are added to ``held_back``)."""
+    ids = []
+    for raw_id, raw_json, _ in chunk:
+        if raw_id in spared:
+            continue
+        if silent is not None and silent.holds(spec, raw_json):
+            held_back.add(raw_id)
+        else:
+            ids.append(raw_id)
+    return ids
 
 
 async def _unheld_chunk(
@@ -327,7 +398,7 @@ async def _unheld_chunk(
     held = held.where(
         link.same_reading.is_(True),
         holder.payload_hash == link.new_payload_hash,
-        holder.last_seen_at >= fetched_since,
+        seen_since(holder, fetched_since),
         holder.source_deleted_at.is_(None),
         in_force(link),
     )
@@ -352,15 +423,27 @@ async def _unheld_chunk(
                         RawHealthData.source_start_time,
                     ).where(*unseen, among(session, RawHealthData.id, rest))
                 )
-            ).tuples()
+            )
         }
     return [(raw_id, *read[raw_id]) for raw_id in rest if raw_id in read]
 
 
 async def _mark_unseen(
-    session: AsyncSession, unseen: tuple, ids: list, now: datetime, skipped: set
+    session: AsyncSession,
+    unseen: tuple,
+    ids: list,
+    now: datetime,
+    skipped: set,
+    misses: tuple[PendingMisses | None, set] = (None, set()),
 ) -> int:
-    """Recheck unseen state under nonblocking row locks; never wait for a writer."""
+    """Recheck unseen state under nonblocking row locks; never wait for a writer.
+
+    A writer sights a record only while it holds the raw row's lock, often without changing
+    the row. The UPDATE below starts after these locks are held, so it sees the sighting of
+    every writer that held one of them before: its own recheck of ``unseen`` decides. With
+    ``misses`` (and the chunk's rows whose record carries a Google id), any other locked row is
+    marked only on its confirmed second miss (read after the lock, so no sighting can come
+    between) and its first miss is noted otherwise."""
     if ids:
         # Rows a writer holds are being seen right now: skipped, never waited for.
         locked = list(
@@ -374,6 +457,9 @@ async def _mark_unseen(
         )
         skipped.update(set(ids) - set(locked))
         ids = locked
+    pending, named = misses
+    if pending is not None:
+        ids = await pending.confirmed(session, ids, named)
     if ids:
         result = await session.execute(
             update(RawHealthData)
@@ -381,6 +467,8 @@ async def _mark_unseen(
             .values(source_deleted_at=now)
             .execution_options(synchronize_session=False)
         )
+        if pending is not None:
+            await pending.forget(session, ids)
         # An UPDATE always yields a CursorResult; AsyncSession.execute is typed as Result.
         return cast(CursorResult[Any], result).rowcount or 0
     return 0
@@ -389,13 +477,11 @@ async def _mark_unseen(
 async def _resolve_joined_deferrals(
     session: AsyncSession, data_type: str, chains: Chains, now: datetime
 ) -> None:
-    pairs = (
-        await session.execute(
-            select(Deferral.fingerprint, Deferral.returned_by)
-            .where(Deferral.data_type == data_type, Deferral.resolved_at.is_(None))
-            .distinct()
-        )
-    ).tuples()
+    pairs = await session.execute(
+        select(Deferral.fingerprint, Deferral.returned_by)
+        .where(Deferral.data_type == data_type, Deferral.resolved_at.is_(None))
+        .distinct()
+    )
     joined = sorted(pair for pair in pairs if chains.same_device(*pair))
     if joined:
         await session.execute(

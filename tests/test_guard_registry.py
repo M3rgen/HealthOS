@@ -11,8 +11,16 @@ from support import sqlite_guards
 import app.models
 from app.db import guards
 from app.db.base import Base
+from app.models import (
+    apple,
+    coverage_invalidation,
+    heart_invalidation,
+    plugin_archive,
+    plugin_metric_history,
+    plugins,
+    step_invalidation,
+)
 from app.models import guards as archive
-from app.models import heart_invalidation
 
 
 def test_archive_guard_counts_and_registered_functions_are_unchanged():
@@ -21,14 +29,78 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
     new_pg, new_functions, new_triggers = guards.definitions(heart_invalidation.GUARDS)
     assert len(new_pg) == len(new_triggers) == 26
     assert len(new_functions) == 17
-    # Include plan and original-file guards; verify the projection declaration separately.
-    # GitHub-only Apple extension: two append-only tables, two triggers each per backend.
-    original = {name: value for name, value in pg.items() if name not in new_pg}
-    assert len(original) == len(set(triggers) - set(new_triggers)) == 111
-    assert len(sqlite) == 106
-    assert len(functions.keys() - new_functions.keys()) == 27
-    assert len({table for table, _ in original.values()}) == 47
-    assert len({table for table, _ in sqlite.values()}) == 46
+    # Preserve the frozen 0042 inventory separately from the plugin guards added in 0043.
+    plugin_pg, plugin_functions, plugin_triggers = {}, {}, set()
+    plugin_sqlite = {}
+    for declaration in (plugins.GUARDS, plugin_archive.GUARDS):
+        declared_pg, declared_functions, declared_triggers = guards.definitions(declaration)
+        plugin_pg.update(declared_pg)
+        plugin_functions.update(declared_functions)
+        plugin_triggers.update(declared_triggers)
+        plugin_sqlite.update(sqlite_guards.definitions(declaration))
+    assert len(plugin_pg) == len(plugin_triggers) == 18
+    assert len(plugin_sqlite) == 21
+    assert set(plugin_functions) == {"healthos_plugin_stream_owner"}
+    apple_pg, apple_functions, apple_triggers = guards.definitions(apple.GUARDS)
+    apple_sqlite = sqlite_guards.definitions(apple.GUARDS)
+    assert len(apple_pg) == len(apple_triggers) == len(apple_sqlite) == 4
+    assert not apple_functions
+    assert apple_pg.items() <= pg.items() and set(apple_triggers) <= set(triggers)
+    assert apple_sqlite.items() <= sqlite.items()
+    metric_pg, metric_functions, metric_triggers = guards.definitions(plugin_metric_history.GUARDS)
+    metric_sqlite = sqlite_guards.definitions(plugin_metric_history.GUARDS)
+    assert len(metric_pg) == len(metric_triggers) == 2 and len(metric_sqlite) == 3
+    assert not metric_functions
+    assert metric_pg.items() <= pg.items() and set(metric_triggers) <= set(triggers)
+    assert metric_sqlite.items() <= sqlite.items()
+    step_pg, step_functions, step_triggers = guards.definitions(step_invalidation.GUARDS)
+    # As heart's: 12 bumps and their 12 before-row fences, TRUNCATE, the drain, plus the reset
+    # of a removed fill; the fence shares one function except the two value-change fences.
+    assert len(step_pg) == len(step_triggers) == 27
+    assert len(step_functions) == 18
+    assert not sqlite_guards.definitions(step_invalidation.GUARDS)
+    assert step_pg.items() <= pg.items() and set(step_triggers) <= set(triggers)
+    cell_pg, cell_functions, cell_triggers = guards.definitions(coverage_invalidation.GUARDS)
+    # Insert, update, delete and truncate on the raw table, links, devices and ten normalized
+    # tables, plus the resets of removed cells or sources; one function per row trigger.
+    assert len(cell_pg) == len(cell_triggers) == 4 * 13 + 2
+    assert len(cell_functions) == 3 * 13 + 1
+    assert not sqlite_guards.definitions(coverage_invalidation.GUARDS)
+    assert cell_pg.items() <= pg.items() and set(cell_triggers) <= set(triggers)
+    original = {
+        name: value
+        for name, value in pg.items()
+        if name not in new_pg | plugin_pg | apple_pg | metric_pg | step_pg | cell_pg
+    }
+    old_triggers = (
+        set(triggers)
+        - set(new_triggers)
+        - plugin_triggers
+        - set(apple_triggers)
+        - set(metric_triggers)
+        - set(step_triggers)
+        - set(cell_triggers)
+    )
+    assert len(original) == len(old_triggers) == 107
+    original_sqlite = (
+        sqlite.keys() - plugin_sqlite.keys() - apple_sqlite.keys() - metric_sqlite.keys()
+    )
+    assert len(original_sqlite) == 102
+    assert (
+        len(
+            functions.keys()
+            - new_functions.keys()
+            - plugin_functions.keys()
+            - step_functions.keys()
+            - cell_functions.keys()
+        )
+        == 27
+    )
+    assert len({table for table, _ in original.values()}) == 45
+    assert len({sqlite[name][0] for name in original_sqlite}) == 44
+    assert plugin_pg.items() <= pg.items()
+    assert plugin_triggers <= set(triggers)
+    assert plugin_sqlite.items() <= sqlite.items()
     assert (pg, functions, triggers) == archive.definitions()
     assert sqlite == sqlite_guards.SQLITE_TRIGGER_SQL
     assert {function for _, _, function in triggers} == functions.keys()

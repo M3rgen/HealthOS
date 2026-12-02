@@ -1,159 +1,133 @@
-"""The Health Auto Export receiver on PostgreSQL: the same body sent twice at the same time.
-
-The phone app retries and sometimes delivers one request twice in parallel. Both deliveries
-race for the unique ``apple_payloads.body_sha256``: the first stores the body, the second must
-answer ``200 duplicate`` (not 500) and must not write, overwrite or re-archive anything.
-"""
-
-from __future__ import annotations
+"""Phone receipts and ownership across independent PostgreSQL connections."""
 
 import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
-import httpx
 import pytest
-from apple_fixtures import hae_body, hae_heart_rate, hae_steps
-from sqlalchemy import func, select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from support.apple_import import HEAD, TAIL, count, record, run
+from support.apple_receiver import AUTH, PHONE, build, client, payload
 
-from app import main
-from app.core.apple_paths import APPLE_RECEIVER_PATH
-from app.core.config import Settings
+from app.core.receiver_endpoints import APPLE_RECEIVER_PATH as PATH
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord
-from app.services.providers import apple_archive
+from app.models.health import Steps
+from app.services.providers import apple_archive, apple_normalize
 
 pytestmark = pytest.mark.integration
 
-TOKEN = "synthetic-receiver-token-" + "x" * 24
+
+async def wait_for_blocker(sessions, first, second):
+    async with sessions() as observer:
+        while True:
+            if await observer.scalar(
+                text("SELECT :first = ANY(pg_blocking_pids(:second)) FROM pg_sleep(0.02)"),
+                {"first": first, "second": second},
+            ):
+                return
 
 
-def _application(monkeypatch, sessions, tmp_path):
-    token_file = tmp_path / "apple-token"
-    token_file.write_text(TOKEN + "\n")
-    settings = Settings(
-        _env_file=None,
-        app_env="test",
-        app_ui_token="",
-        codex_bridge_token=None,
-        apple_receiver_enabled=True,
-        apple_receiver_token_file=token_file,
-        apple_receiver_requests_per_minute=1_000,
-    )
-    monkeypatch.setattr(main, "get_settings", lambda: settings)
-    monkeypatch.setattr(
-        main,
-        "build_runtime",
-        lambda *_: SimpleNamespace(webhook_status=SimpleNamespace(record=AsyncMock())),
-    )
-    application = main.create_app()
-    application.state.apple_sessions = sessions
-    return application
-
-
-async def _count(sessions, model) -> int:
-    async with sessions() as session:
-        return await session.scalar(select(func.count()).select_from(model)) or 0
-
-
-async def _snapshot(sessions) -> list[tuple]:
-    async with sessions() as session:
-        rows = await session.execute(
-            select(
-                ApplePayload.id,
-                ApplePayload.received_at,
-                ApplePayload.body,
-                ApplePayload.body_sha256,
-            ).order_by(ApplePayload.id)
-        )
-        return [tuple(row) for row in rows]
-
-
-async def test_simultaneous_identical_bodies_answer_ok_and_duplicate(
-    monkeypatch, pg_sessions, tmp_path
+async def test_concurrent_phone_deliveries_race_at_unique_receipt(
+    pg_sessions, database_url, monkeypatch, tmp_path
 ):
-    application = _application(monkeypatch, pg_sessions, tmp_path)
-    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
-    for round_ in range(5):
-        body = hae_body(
-            metrics=[
-                hae_steps(1000 + round_),
-                hae_heart_rate(f"2026-11-0{round_ + 1} 10:00:00 +0100"),
-            ]
-        )
-        transport = httpx.ASGITransport(app=application)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-            answers = await asyncio.gather(
-                *(http.post(APPLE_RECEIVER_PATH, content=body, headers=headers) for _ in range(2))
-            )
-        assert [answer.status_code for answer in answers] == [200, 200], [
-            answer.text for answer in answers
-        ]
-        statuses = sorted(answer.json()["status"] for answer in answers)
-        assert statuses == ["duplicate", "ok"], statuses
-    assert await _count(pg_sessions, ApplePayload) == 5
-    # One receiver import per stored body; the duplicate leaves no row behind.
-    assert await _count(pg_sessions, AppleImport) == 5
-    raw = await _count(pg_sessions, AppleRawRecord)
-    assert raw == 10
+    engine = create_async_engine(database_url, hide_parameters=True)
+    other = async_sessionmaker(engine, expire_on_commit=False)
+    first, _ = build(monkeypatch, pg_sessions, tmp_path)
+    second, _ = build(monkeypatch, other, tmp_path)
+    body = payload()
+    inserting, waiter, commit, allow_normalize = (asyncio.Event() for _ in range(4))
+    normalize_started = asyncio.Event()
+    pids = []
+    original_store = apple_archive.store_payload
+    original_normalize = apple_normalize.normalize_records
 
-
-async def test_racing_store_payload_never_reports_two_stores(pg_sessions):
-    """Two transactions storing one body: exactly one reports it stored; the row the first
-    wrote is unchanged after the second commits (append-only, nothing overwritten)."""
-    body = hae_body(metrics=[hae_steps(4321)])
-    first_in = asyncio.Event()
-
-    async def store(wait: bool) -> tuple[int, bool]:
-        async with pg_sessions() as session:
-            if wait:
-                await first_in.wait()
-            result = await apple_archive.store_payload(session, body, {})
-            if not wait:
-                first_in.set()
-                # Keep the first transaction open while the second one tries the same body.
-                await asyncio.sleep(0.3)
-            await session.commit()
+    async def hold_transaction(session, *args, **kwargs):
+        pids.append(await session.scalar(text("SELECT pg_backend_pid()")))
+        if len(pids) == 1:
+            result = await original_store(session, *args, **kwargs)
+            inserting.set()
+            await commit.wait()
             return result
+        waiter.set()
+        return await original_store(session, *args, **kwargs)
 
-    (first_id, first_stored), (second_id, second_stored) = await asyncio.gather(
-        store(False), store(True)
-    )
-    assert first_id == second_id
-    assert (first_stored, second_stored) == (True, False)
-    before = await _snapshot(pg_sessions)
-    async with pg_sessions() as session:
-        again = await apple_archive.store_payload(session, body, {})
-        await session.commit()
-    assert again == (first_id, False)
-    assert await _snapshot(pg_sessions) == before
+    async def hold_normalization(session, records):
+        normalize_started.set()
+        await allow_normalize.wait()
+        return await original_normalize(session, records)
+
+    monkeypatch.setattr(apple_archive, "store_payload", hold_transaction)
+    monkeypatch.setattr(apple_normalize, "normalize_records", hold_normalization)
+    try:
+        async with client(first, PHONE) as phone, client(second, PHONE) as twin:
+            async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+                one = group.create_task(phone.post(PATH, content=body, headers=AUTH))
+                await inserting.wait()
+                two = group.create_task(twin.post(PATH, content=body, headers=AUTH))
+                await waiter.wait()
+                await wait_for_blocker(pg_sessions, *pids)
+                commit.set()
+                await normalize_started.wait()
+                # One owner may be normalizing and the other sends a bounded retry response.
+                done, _ = await asyncio.wait([one, two], return_when=asyncio.FIRST_COMPLETED)
+                (busy,) = done
+                assert busy.result().status_code == 503
+                assert busy.result().headers["retry-after"] == "30"
+                allow_normalize.set()
+            answers = [one.result(), two.result()]
+            assert sorted(x.status_code for x in answers) == [200, 503]
+            assert (await twin.post(PATH, content=body, headers=AUTH)).json() == {
+                "status": "duplicate"
+            }
+        async with pg_sessions() as session:
+            (received,) = await session.scalars(select(ApplePayload.body))
+            assert received == body
+        assert await count(pg_sessions, AppleImport) == 1
+        assert await count(pg_sessions, AppleRawRecord) == await count(pg_sessions, Steps) == 1
+    finally:
+        await engine.dispose()
 
 
-async def test_two_new_bodies_from_a_new_source_at_once_both_store(
-    monkeypatch, pg_sessions, tmp_path
+async def test_external_process_import_lock_preserves_phone_body_and_retry(
+    pg_sessions, database_url, monkeypatch, tmp_path
 ):
-    """Different bodies naming a Health source never seen before race for its
-    ``apple_sources`` row: the loser is rolled back and run again, not answered 503."""
-    application = _application(monkeypatch, pg_sessions, tmp_path)
-    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
-    bodies = [hae_body(metrics=[hae_steps(100 + n)]) for n in range(2)]
-    transport = httpx.ASGITransport(app=application)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-        answers = await asyncio.gather(
-            *(http.post(APPLE_RECEIVER_PATH, content=body, headers=headers) for body in bodies)
-        )
-    assert [answer.status_code for answer in answers] == [200, 200], [a.text for a in answers]
-    assert [answer.json()["status"] for answer in answers] == ["ok", "ok"]
-    assert await _count(pg_sessions, ApplePayload) == 2
-    assert await _count(pg_sessions, AppleRawRecord) == 2
-    failed = await _failed_imports(pg_sessions)
-    assert failed == 0
+    engine = create_async_engine(database_url, hide_parameters=True)
+    other = async_sessionmaker(engine, expire_on_commit=False)
+    app, _ = build(monkeypatch, other, tmp_path)
+    body = payload()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def export():
+        yield HEAD + record()
+        started.set()
+        await release.wait()
+        yield TAIL
+
+    try:
+        async with client(app) as phone:
+            async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+                imported = group.create_task(run(pg_sessions, export()))
+                await started.wait()
+                busy = await phone.post(PATH, content=body, headers=AUTH)
+                assert busy.status_code == 503
+                async with other() as session:
+                    (received,) = await session.scalars(select(ApplePayload.body))
+                    assert received == body
+                release.set()
+            assert imported.result()["status"] == "done"
+            assert (await phone.post(PATH, content=body, headers=AUTH)).json() == {"status": "ok"}
+        assert await count(other, AppleImport) == await count(other, Steps) == 2
+    finally:
+        await engine.dispose()
 
 
-async def _failed_imports(sessions) -> int:
-    async with sessions() as session:
-        return (
-            await session.scalar(
-                select(func.count()).select_from(AppleImport).where(AppleImport.error.is_not(None))
-            )
-            or 0
-        )
+async def test_postgres_keeps_decoded_nul_in_wire_bytes_only(pg_sessions, monkeypatch, tmp_path):
+    app, _ = build(monkeypatch, pg_sessions, tmp_path)
+    body = payload("Synthetic-NUL-Canary\x00")
+    async with client(app) as phone:
+        invalid = await phone.post(PATH, content=body, headers=AUTH)
+        assert invalid.status_code == 400 and "Synthetic-NUL-Canary" not in invalid.text
+    async with pg_sessions() as session:
+        (received,) = await session.scalars(select(ApplePayload.body))
+        assert received == body
+    assert await count(pg_sessions, AppleImport) == 1
+    assert await count(pg_sessions, AppleRawRecord) == await count(pg_sessions, Steps) == 0

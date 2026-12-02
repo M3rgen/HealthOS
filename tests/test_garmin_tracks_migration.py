@@ -6,12 +6,11 @@ Covers the packages (0039) and their workout links (0040).
 import re
 from importlib import import_module
 
-import pytest
 from alembic import command
 from alembic.config import Config
 from fit_factory import track_activity
 from sqlalchemy import inspect, text
-from support.apple_main_line import main_line_migrations  # noqa: F401
+from support.migration_chain import upgrade_through_plugin_tables, without_raw_seen_views
 from test_garmin_files_migration import insert_evidence
 from test_garmin_migration import SCHEMA
 from test_garmin_migration import database as database
@@ -27,10 +26,6 @@ PREVIOUS = "20261115_0038"
 REVISION = "20261115_0039"
 LINKS = "20261115_0040"
 MIGRATION = import_module("migrations.versions.20261115_0039_garmin_tracks")
-
-# GitHub-only Apple extension: these tests pin the main line's chain; in this tree "head" also
-# joins the Apple line, whose tables a main-line downgrade keeps (support/apple_main_line.py).
-pytestmark = pytest.mark.usefixtures("main_line_migrations")
 
 
 def insert_track(connection):
@@ -50,18 +45,16 @@ def test_track_upgrade_adds_only_its_table_and_preserves_existing_files(database
     with engine.begin() as connection:
         insert_evidence(connection)
         before = connection.execute(text("SELECT * FROM garmin_activity_files")).all()
-        schema = set(connection.execute(SCHEMA).tuples())
+        schema = set(connection.execute(SCHEMA))
     tables = set(inspect(engine).get_table_names())
-    command.upgrade(config, "head")
-    command.check(config)
-    assert set(inspect(engine).get_table_names()) - tables == set(TABLES)
+    upgrade_through_plugin_tables(config, engine, tables, set(TABLES) | {"user_profile"})
     with engine.connect() as connection:
-        assert schema <= set(connection.execute(SCHEMA).tuples())
+        assert without_raw_seen_views(schema) <= set(connection.execute(SCHEMA))
         assert connection.execute(text("SELECT * FROM garmin_activity_files")).all() == before
     command.downgrade(config, PREVIOUS)
     assert set(inspect(engine).get_table_names()) == tables
     with engine.connect() as connection:
-        assert set(connection.execute(SCHEMA).tuples()) == schema
+        assert set(connection.execute(SCHEMA)) == schema
 
 
 def test_populated_packages_are_rewritable_and_downgrade_keeps_every_source(database):

@@ -23,6 +23,7 @@ from app.services.providers.ingestion import GoogleSource
 from app.services.synchronization import retrieval
 from app.services.synchronization.scheduler import build_scheduler
 from app.sync import incremental as incremental_module
+from app.sync import reconciliation as reconciliation_module
 from app.sync import webhook_processing
 from app.sync.incremental import IncrementalSync
 from app.sync.ownership import run_ownership
@@ -105,7 +106,8 @@ def frozen(clock, monkeypatch):
         def now(cls, tz=None):  # noqa: ARG003 - signature of datetime.now
             return clock.now
 
-    for module in (incremental_module, retrieval, webhook_processing):
+    # Reconciliation too: its window ends at its own clock, and the expected windows assume NOW.
+    for module in (incremental_module, reconciliation_module, retrieval, webhook_processing):
         monkeypatch.setattr(module, "datetime", Frozen)
     clock.now = NOW
     return clock

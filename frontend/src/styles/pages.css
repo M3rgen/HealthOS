@@ -51,10 +51,6 @@
   font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
-.sync-history {
-  padding: 22px 24px;
-}
-.sync-history p,
 #input-timezone {
   margin-top: 8px;
 }
@@ -74,7 +70,7 @@
 .page .section-title {
   margin: 4px 0 18px;
 }
-/* Sistem: four groups under the title. Each group scrolls inside itself and nothing scrolls
+/* Sistem: three groups under the title. Each group scrolls inside itself and nothing scrolls
    inside a group, so there is one scroller per column and the page itself never moves. Short or
    narrow screens show one group at a time behind tabs (system-page.js). */
 #system > .system-panels {
@@ -82,7 +78,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 2fr) minmax(0, 1fr);
   gap: 14px;
 }
 .system-group {
@@ -106,9 +102,9 @@
 .system-group[data-group="status"] {
   grid-row: 1 / 3;
 }
-.system-group[data-group="devices"],
-.system-group[data-group="sync"] {
+.system-group[data-group="devices"] {
   grid-column: 2;
+  grid-row: 1 / 3;
 }
 .system-group[data-group="settings"] {
   grid-column: 3;
@@ -133,16 +129,6 @@
 .system-group::after {
   content: "";
   flex: 0 0 56px;
-}
-.sync-history .table-scroll {
-  overflow: auto hidden;
-}
-/* The column is narrow on laptops: names, dates and headings wrap so Durum and Kayıt stay in view. */
-.sync-history table {
-  white-space: normal;
-}
-.sync-history :is(th, td) {
-  padding: 8px 6px;
 }
 /* Content taller than its panel scrolls inside that panel, never past its edge. */
 #measurements > .panel {
@@ -169,7 +155,6 @@
   margin-top: 0;
 }
 .settings-panel h2,
-.sync-history h2,
 .about-panel h2 {
   letter-spacing: -0.02em;
   font-size: 1.125rem;
@@ -210,9 +195,6 @@
 }
 .system-details > div:last-child {
   border-bottom: 0;
-}
-.sync-history > .fine-print {
-  margin: 4px 0 10px;
 }
 .page td[colspan] {
   color: var(--muted);
@@ -476,5 +458,28 @@ main:has(> #notice:not([hidden]) .notice-action:not([hidden]))
   #overview-state,
   #history-panel .history-heading p {
     display: none;
+  }
+}
+
+/* A notice can leave less than one tab row under System's two header actions.
+   Scroll the tabs with the selected group so its controls can still reach the viewport. */
+@media (max-height: 14em) and (max-width: bp(w540)) {
+  #refresh-system > [data-i18n] {
+    display: none;
+  }
+  #refresh-system {
+    min-width: 44px;
+    padding: 0;
+  }
+  #system > .system-panels[data-tabbed] {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .system-panels[data-tabbed] > :is(.panel-tabs, .system-group) {
+    flex: none;
+  }
+  .system-panels[data-tabbed] > .system-group {
+    overflow: visible;
   }
 }

@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
-from support.migration_chain import HEAD
+from support.migration_chain import HEAD, assert_known_heads_merge
 
 pytestmark = pytest.mark.integration
 
@@ -17,6 +17,14 @@ AD_HOC_INDEX = "ix_raw_health_data_type_effective_time"
 
 def _sync_url(database_url: str) -> str:
     return database_url.replace("+asyncpg", "+psycopg")
+
+
+def test_pg_upgrade_merges_both_known_heads(database_url, alembic_config):
+    engine = create_engine(_sync_url(database_url))
+    try:
+        assert_known_heads_merge(alembic_config, engine)
+    finally:
+        engine.dispose()
 
 
 def _state(engine) -> tuple[str, set[str], str | None]:

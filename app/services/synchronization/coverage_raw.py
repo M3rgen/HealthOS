@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import NotNullable, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.normalization import first_number
@@ -20,7 +20,7 @@ from app.models.eligibility import raw_counted_of_type
 from app.models.state import RawHealthData
 from app.parsers.common import number, parse_date, payload_for
 from app.parsers.google_daily import daily_spo2
-from app.services.shared.finite_math import finite_number, finite_scale
+from app.services.shared import finite_number, finite_scale
 
 _RAW_BATCH = 1000
 
@@ -49,7 +49,7 @@ async def raw_value_days(
         start = datetime.combine(window.first, time.min, UTC)
         stop = datetime.combine(window.end + timedelta(days=1), time.min, UTC)
     rows = await session.stream(
-        select(RawHealthData.raw_json, RawHealthData.source_start_time).where(
+        select(RawHealthData.raw_json, NotNullable(RawHealthData.source_start_time)).where(
             RawHealthData.data_type == metric.data_type,
             RawHealthData.source_start_time >= start,
             RawHealthData.source_start_time < stop,

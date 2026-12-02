@@ -32,15 +32,14 @@ from app.sync.incremental import IncrementalSync
 # Filled from the unchanged implementation, then held fixed through the refactor.
 # PostgreSQL returns source times with their offset and SQLite drops it, so the rendered times and
 # the fingerprint over them differ; nothing else does. Each backend's output is pinned on its own.
-# GitHub-only Apple extension: the digests include the devices field "apple": "off".
 EXPECTED = {
     "sqlite": {
-        "UTC": "7043c1c74ac20539f6174fbbbfb932065799d60b86b4deb9229edffe1b801f33",
-        "Europe/Paris": "468f3aa07cd2061f64189171e88c35900ee7bc68843b6789b5cd7efa36057e0e",
+        "UTC": "086df8df22018f4eb517c4aa546e975f1e1adf0df22f302ec4575c1005e218de",
+        "Europe/Paris": "23d1dd50544af5ea7abfd642e2f33c71328483eb0e5220645feefa9f8c59e275",
     },
     "postgresql": {
-        "UTC": "c285f6cd1b49fca55662ab583885941334ab0d2f3f6446db78ca0eeda9b82ee3",
-        "Europe/Paris": "8e96b9a64f28320b17a77558dfdfb3d1179bc4c0ac1473934402ca070345a947",
+        "UTC": "95e6efe3b033e8427ad531055097c5b99d8c99ae07a233f3ed99876d19219b7a",
+        "Europe/Paris": "c171b2f1005358b3ec395e6bd387c237629ab3d1efdc745b38b8cd7cf5b93ffb",
     },
 }
 
@@ -184,6 +183,10 @@ async def test_archive_inputs_and_tool_json_stay_identical(sessions, monkeypatch
     async with sessions() as session:
         assert await snapshot(session) == before
     assert result["daily"]["derived"]["method_version"] == METHOD
+    # These inputs have no HRV. Pin the added field and retain the legacy bytes
+    # for the rest of the tool response on both SQLite and PostgreSQL.
+    for day in result["daily"]["days"]:
+        assert day.pop("hrv_definition") is None
     # Check the intentional coverage contract change before comparing the legacy
     # fingerprint: all other tool/archive bytes stay pinned on both backends.
     for metric in result["coverage"]["metrics"]:

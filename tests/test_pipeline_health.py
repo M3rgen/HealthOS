@@ -201,3 +201,31 @@ async def test_sync_state_staleness_is_not_cached(sessions):
     snapshot = await service.inspect(now=now + timedelta(hours=3))
 
     assert snapshot.status == PipelineStatus.stale
+
+
+async def test_latest_health_write_counts_pages_returned_unchanged(sessions):
+    """A named record (sleep: no identity group, no source sighting) returned unchanged leaves
+    its raw row as it was (app/models/raw_seen.py); its page still counts as the latest write."""
+    from retrieval_records import Client, Runner, point
+    from sqlalchemy import func, select
+
+    from app.core.timeutil import as_utc
+    from app.google_health.client import Page
+    from app.models.retrieval import RetrievalEvent
+
+    record = point(kind="sleep")
+    runner = Runner(sessions, "sync", "sleep")
+    await runner.run(Client(Page([record], None)))
+    await runner.run(Client(Page([record], None)))  # the same record, unchanged
+    async with sessions() as session:
+        written = as_utc(await session.scalar(select(func.max(RawHealthData.updated_at))))
+        pages = (
+            await session.scalars(
+                select(RetrievalEvent.occurred_at)
+                .where(RetrievalEvent.kind == "page")
+                .order_by(RetrievalEvent.id)
+            )
+        ).all()
+    assert len(pages) == 2 and written is not None and as_utc(pages[-1]) > written
+    summary = await _service(sessions).refresh_freshness(now=as_utc(pages[-1]))
+    assert summary.latest_health_write == as_utc(pages[-1])

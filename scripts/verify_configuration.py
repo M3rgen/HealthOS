@@ -4,17 +4,44 @@ from __future__ import annotations
 
 import argparse
 import re
-import shlex
 import subprocess
 from pathlib import Path
 
 import yaml
+from pydantic import TypeAdapter, ValidationError
 
-from app.core.sources import readable_garmin_key, safe_database_url, selected_sources
+from app.core.receiver_endpoints import APPLE_RECEIVER_PATH, canonical_receiver_endpoint
+from app.core.sources import (
+    APPLE_IMPORT_MAX_BYTES,
+    APPLE_IMPORT_MIN_BYTES,
+    readable_garmin_key,
+    safe_database_url,
+    selected_sources,
+)
+from scripts.compose_probes import MANAGED_MIGRATION_COMMAND
+from scripts.render_receiver_ingress import (
+    CF_TEMPLATE,
+    CREDENTIALS,
+    PORT,
+    TUNNEL,
+    check_caddy_routes,
+    check_tunnel_routes,
+    tunnel_config,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDERS = {"change_me", "changeme", "todo", "replace_me", "example-secret"}
 REQUIRED_PRODUCTION = {"APP_UI_TOKEN", "POSTGRES_PASSWORD", "DATABASE_URL"}
+APPLE_IMPORT_LIMITS = {"APPLE_IMPORT_MAX_UPLOAD_BYTES", "APPLE_IMPORT_MAX_UNCOMPRESSED"}
+APPLE_RECEIVER_LIMITS = {
+    "APPLE_RECEIVER_MAX_BODY_BYTES": (1024**2, 256 * 1024**2),
+    "APPLE_RECEIVER_REQUESTS_PER_MINUTE": (1, 1000),
+}
+APPLE_RECEIVER_SETTINGS = APPLE_RECEIVER_LIMITS.keys() | {
+    "APPLE_RECEIVER_ENABLED",
+    "APPLE_RECEIVER_ENDPOINT_URI",
+    "APPLE_RECEIVER_TOKEN_FILE",
+}
 GOOGLE_REQUIRED = {
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
@@ -33,6 +60,55 @@ def parse_env(path: Path) -> dict[str, str]:
         name, value = line.split("=", 1)
         values[name.strip()] = value.strip().strip("\"'")
     return values
+
+
+def check_apple_import_limits(values: dict[str, str]) -> list[str]:
+    errors = []
+    for name in sorted(APPLE_IMPORT_LIMITS & values.keys()):
+        try:
+            limit = int(values[name])
+        except ValueError:
+            limit = 0
+        if not APPLE_IMPORT_MIN_BYTES <= limit <= APPLE_IMPORT_MAX_BYTES:
+            errors.append(f"{name}: must be a byte count from 1 MiB through 64 GiB")
+    return errors
+
+
+def check_apple_receiver(values: dict[str, str], sources: list[str]) -> list[str]:
+    errors = []
+    for name, (low, high) in APPLE_RECEIVER_LIMITS.items():
+        if name in values:
+            try:
+                limit = TypeAdapter(int).validate_python(values[name])
+            except ValidationError:
+                limit = 0
+            if not low <= limit <= high:
+                errors.append(f"{name}: must be an integer from {low} through {high}")
+    endpoint = values.get("APPLE_RECEIVER_ENDPOINT_URI", "")
+    if endpoint:
+        try:
+            canonical_receiver_endpoint(endpoint, path=APPLE_RECEIVER_PATH)
+        except ValueError:
+            errors.append("APPLE_RECEIVER_ENDPOINT_URI: must be the exact public HTTPS endpoint")
+    try:
+        enabled = TypeAdapter(bool).validate_python(values.get("APPLE_RECEIVER_ENABLED", "false"))
+    except ValidationError:
+        return [*errors, "APPLE_RECEIVER_ENABLED: expected a boolean"]
+    if enabled:
+        if "apple" not in sources:
+            errors.append("APPLE_RECEIVER_ENABLED: select apple in HEALTHOS_SOURCES")
+        if not endpoint:
+            errors.append("APPLE_RECEIVER_ENDPOINT_URI: missing or empty")
+        separator = values.get("COMPOSE_PATH_SEPARATOR", ":") or ":"
+        overlays = values.get("COMPOSE_FILE", "").split(separator)
+        file_setting = (
+            "APPLE_RECEIVER_TOKEN_HOST_FILE"
+            if any(Path(overlay).name == "docker-compose.apple.yml" for overlay in overlays)
+            else "APPLE_RECEIVER_TOKEN_FILE"
+        )
+        if not values.get(file_setting):
+            errors.append(f"{file_setting}: missing or empty")
+    return errors
 
 
 def check_environment(path: Path) -> list[str]:
@@ -73,6 +149,8 @@ def check_environment(path: Path) -> list[str]:
         Path(values.get("GARMIN_API_KEY_FILE", "~/.config/garmin/connect-personal-api-key"))
     ):
         errors.append("GARMIN_API_KEY_FILE: missing, empty or unreadable")
+    errors.extend(check_apple_import_limits(values))
+    errors.extend(check_apple_receiver(values, sources))
     return errors
 
 
@@ -161,6 +239,89 @@ def compose_mounts(service: dict) -> list[dict]:
     return mounts
 
 
+def check_plugin_mounts(name: str, mounts: list[dict], allowed: set[str]) -> list[str]:
+    errors: list[str] = []
+    plugin_mounts = {
+        "app": {
+            "plugin_code": True,
+            "plugin_state": False,
+            "plugin_secrets": False,
+            "plugin_socket": True,
+        },
+        "plugin-migrations": {
+            "plugin_code": False,
+            "plugin_socket": False,
+            "plugin_credential": True,
+        },
+        "provision-app-role": {"plugin_credential": False},
+    }.get(name, {})
+    plugin_paths = {
+        "plugin_code": "/var/lib/healthos/plugins/code",
+        "plugin_state": "/var/lib/healthos/plugins/state",
+        "plugin_secrets": "/var/lib/healthos/plugins/secrets",
+        "plugin_socket": "/run/healthos-plugins",
+        "plugin_credential": "/var/lib/healthos/plugin-helper",
+    }
+    for source, read_only in plugin_mounts.items():
+        target = plugin_paths[source]
+        matching = [mount for mount in mounts if mount.get("target") == target]
+        if len(matching) == 1 and (
+            matching[0].get("source") == source
+            and matching[0].get("type") == "volume"
+            and compose_boolean(matching[0].get("read_only", False), read_only)
+            and not matching[0].get("volume")
+        ):
+            allowed.add(target)
+        else:
+            errors.append(f"{name} requires its private {source} volume at {target}")
+    for mount in mounts:
+        if (
+            mount.get("source") in plugin_paths and mount.get("source") not in plugin_mounts
+        ) or str(mount.get("source", "")).endswith("/docker.sock"):
+            errors.append(f"{name} cannot mount {mount.get('source')}")
+    return errors
+
+
+def check_plugin_deployment(document: object) -> list[str]:
+    errors = []
+    app = compose_service(document, "app")
+    worker = compose_service(document, "plugin-migrations")
+    if app.get("command") != ["python", "-m", "scripts.start_plugin_app", "--compose"]:
+        errors.append("app must use the managed PID 1 supervisor")
+    if "${POSTGRES_PASSWORD" in service_environment(app).get("DATABASE_URL", ""):
+        errors.append("managed app cannot receive the schema owner password")
+    if (app.get("depends_on") or {}).get("plugin-migrations") != {"condition": "service_started"}:
+        errors.append("app must start alongside its migration helper")
+    if (
+        worker.get("user") != "10002:10001"
+        or worker.get("ports")
+        or worker.get("env_file")
+        or set(service_environment(worker))
+        != {
+            "HEALTHOS_PLUGIN_REGISTRY",
+            "HEALTHOS_PLUGIN_CODE_DIR",
+            "HEALTHOS_PLUGIN_MIGRATION_SOCKET",
+            "HEALTHOS_PLUGIN_MIGRATION_DSN_FILE",
+        }
+        or worker.get("depends_on")
+        != {"provision-app-role": {"condition": "service_completed_successfully"}}
+    ):
+        errors.append("migration helper needs its isolated identity, settings and owner bootstrap")
+    caddyfile = [
+        m
+        for m in compose_mounts(compose_service(document, "caddy"))
+        if m.get("target") == "/etc/caddy/Caddyfile"
+    ]
+    if len(caddyfile) != 1 or not (
+        caddyfile[0].get("type") == "bind"
+        and caddyfile[0].get("source") == "${HEALTHOS_CADDYFILE:-./Caddyfile}"
+        and compose_boolean(caddyfile[0].get("read_only"), True)
+        and caddyfile[0].get("bind") == {"create_host_path": False}
+    ):
+        errors.append("webhook profile must mount the selected read-only Caddyfile")
+    return errors
+
+
 def check_service_hardening(name: str, service: dict) -> list[str]:
     errors: list[str] = []
     if not compose_boolean(service.get("read_only"), True):
@@ -204,6 +365,7 @@ def check_service_hardening(name: str, service: dict) -> list[str]:
         *([data_target] if name == "postgres" else []),
         *(["/data", "/config"] if name == "caddy" else []),
     }
+    errors.extend(check_plugin_mounts(name, mounts, allowed))
     for mount in mounts:
         target = str(mount.get("target", ""))
         if target not in allowed and (
@@ -214,11 +376,27 @@ def check_service_hardening(name: str, service: dict) -> list[str]:
     return errors
 
 
+def check_migration_role_inputs(migrate: dict, provision: dict) -> list[str]:
+    migration_variables = service_environment(migrate)
+    provision_variables = service_environment(provision)
+    return [
+        f"migrate and provision-app-role must get {name} the same way"
+        for name in ("POSTGRES_APP_USER", "POSTGRES_APP_PASSWORD")
+        if migration_variables.get(name) != f"${{{name}:-}}"
+        or migration_variables.get(name) != provision_variables.get(name)
+    ]
+
+
 def check_compose_runtime(compose_doc: object, dev_doc: object) -> list[str]:
     errors: list[str] = []
     app = compose_service(compose_doc, "app")
-    if service_environment(app).get("APP_ENV") != "production":
+    app_variables = service_environment(app)
+    if app_variables.get("APP_ENV") != "production":
         errors.append("docker-compose.yml app service must set APP_ENV: production")
+    errors.extend(
+        f"docker-compose.yml app service must pass through {name}"
+        for name in sorted(APPLE_IMPORT_LIMITS - app_variables.keys())
+    )
     errors.extend(check_compose_services(compose_doc))
     dev_app = compose_service(dev_doc, "app")
     if service_environment(dev_app).get("APP_ENV") != "development":
@@ -240,14 +418,15 @@ def check_compose_runtime(compose_doc: object, dev_doc: object) -> list[str]:
         errors.append("app must depend on successful migrate completion")
     if (migrate.get("depends_on") or {}).get("postgres") != {"condition": "service_healthy"}:
         errors.append("migrate must wait for healthy postgres")
-    if migrate.get("command") != ["alembic", "upgrade", "head"]:
-        errors.append("migrate must run alembic upgrade head")
+    if migrate.get("command") != MANAGED_MIGRATION_COMMAND:
+        errors.append("migrate must check the application role before alembic upgrade head")
     # The container always listens on 8000; .env's APP_PORT only picks the published host port.
     if service_environment(app).get("APP_PORT") != "8000":
         errors.append('app must pin APP_PORT: "8000" inside the container')
     if not re.search(r"://health:", str(service_environment(migrate).get("DATABASE_URL", ""))):
         errors.append("migrate must connect as the schema owner")
     provision = compose_service(compose_doc, "provision-app-role")
+    errors.extend(check_migration_role_inputs(migrate, provision))
     if (provision.get("depends_on") or {}).get("migrate") != {
         "condition": "service_completed_successfully"
     } or (app.get("depends_on") or {}).get("provision-app-role") != {
@@ -257,6 +436,7 @@ def check_compose_runtime(compose_doc: object, dev_doc: object) -> list[str]:
     if migrate.get("restart") != "no" or migrate.get("healthcheck") != {"disable": True}:
         errors.append("migrate must be one-shot with its HTTP healthcheck disabled")
     errors.extend(check_compose_build(compose_doc))
+    errors.extend(check_plugin_deployment(compose_doc))
     if migrate.get("env_file") != app.get("env_file"):
         errors.append("migrate must share the app env_file")
     for name, service in (("app", app), ("migrate", migrate)):
@@ -272,7 +452,7 @@ def check_compose_build(compose_doc: object) -> list[str]:
         errors.append("only app must build the shared application image")
     if compose_service(compose_doc, "app").get("build") != ".":
         errors.append("app must build from the repository Dockerfile")
-    for name in ("app", "migrate", "provision-app-role"):
+    for name in ("app", "migrate", "provision-app-role", "plugin-migrations"):
         if compose_service(compose_doc, name).get("image") != (
             "${COMPOSE_PROJECT_NAME:-healthos}-app:latest"
         ):
@@ -282,7 +462,7 @@ def check_compose_build(compose_doc: object) -> list[str]:
 
 def check_compose_services(compose_doc: object) -> list[str]:
     errors: list[str] = []
-    for name in ("postgres", "app", "migrate", "provision-app-role", "caddy"):
+    for name in ("postgres", "app", "migrate", "provision-app-role", "plugin-migrations", "caddy"):
         service = compose_service(compose_doc, name)
         errors.extend(check_service_hardening(name, service))
     for name in ("postgres", "app", "migrate"):
@@ -346,7 +526,16 @@ def check_backup_automation(compose_doc: object, verifier: str) -> list[str]:
         "bind": {"create_host_path": True},
     }
     mounts = compose_mounts(app)
-    data_mounts = [mount for mount in mounts if mount.get("type") != "tmpfs"]
+    data_mounts = [
+        mount
+        for mount in mounts
+        if mount.get("type") != "tmpfs"
+        and not (
+            mount.get("type") == "volume"
+            and mount.get("source")
+            in {"plugin_code", "plugin_state", "plugin_secrets", "plugin_socket"}
+        )
+    ]
     if [{key: mount.get(key) for key in expected_mount} for mount in data_mounts] != [
         expected_mount
     ]:
@@ -467,61 +656,37 @@ def check_documentation_links(root: Path = ROOT) -> list[str]:
     return errors
 
 
-def check_caddy_routes(text: str) -> list[str]:
-    """Fail closed unless every proxy uses an exact webhook-only path matcher.
-
-    Parse the deployment's supported Caddy directive subset, including scope and
-    matcher references. Unknown routing constructs need an explicit review here.
-    """
-    error = ["Caddy must proxy only /webhooks/google-health and deny unmatched routes"]
-    scope: list[str] = []
-    matchers: dict[str, list[str]] = {}
-    proxies: list[str] = []
-    sites, deny = 0, False
-    try:
-        for line in text.splitlines():
-            words = shlex.split(line, comments=True)
-            if not words:
-                continue
-            if words[-1] == "{":
-                if not scope and len(words) == 2:
-                    sites += 1
-                    scope.append("site")
-                elif scope == ["site"] and words[0] == "handle" and len(words) in {2, 3}:
-                    scope.append(words[1] if len(words) == 3 else "")
-                else:
-                    return error
-            elif words == ["}"] and scope:
-                scope.pop()
-            elif (
-                scope == ["site"]
-                and len(words) >= 3
-                and words[0].startswith("@")
-                and words[1] == "path"
-                and words[0] not in matchers
-            ):
-                matchers[words[0]] = words[2:]
-            elif len(scope) == 2 and words[0] == "reverse_proxy" and len(words) == 2:
-                proxies.append(scope[-1])
-            elif scope == ["site", ""] and words == ["respond", "404"]:
-                deny = True
-            else:
-                return error
-    except ValueError:
-        return error
-    if scope or sites != 1 or not deny or not proxies:
-        return error
-    if any(set(matchers.get(guard, [])) != {"/webhooks/google-health"} for guard in proxies):
-        return error
-    return []
-
-
 def check_compose_placeholders() -> list[str]:
     return [
         f"{path.name} is a Compose file containing only services: {{}}"
         for path in sorted(ROOT.glob("docker-compose*.yml"))
         if yaml.safe_load(path.read_text(encoding="utf-8")) == {"services": {}}
     ]
+
+
+def check_apple_overlay() -> list[str]:
+    document = yaml.safe_load((ROOT / "docker-compose.apple.yml").read_text(encoding="utf-8"))
+    app = compose_service(document, "app")
+    mount = {
+        "type": "bind",
+        "source": (
+            "${APPLE_RECEIVER_TOKEN_HOST_FILE:?Set the host path of the private receiver file}"
+        ),
+        "target": "/run/secrets/apple-receiver-token",
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
+    environment = service_environment(app)
+    if (
+        document != {"services": {"app": app}}
+        or app.keys() != {"environment", "group_add", "volumes"}
+        or app.get("volumes") != [mount]
+        or environment.keys() != APPLE_RECEIVER_SETTINGS
+        or environment.get("APPLE_RECEIVER_ENABLED") != "${APPLE_RECEIVER_ENABLED:-false}"
+        or environment.get("APPLE_RECEIVER_TOKEN_FILE") != mount["target"]
+    ):
+        return ["docker-compose.apple.yml: expected only the opt-in app receiver and private bind"]
+    return []
 
 
 def check_repository() -> list[str]:
@@ -540,7 +705,8 @@ def check_repository() -> list[str]:
     image_lines = [
         service["image"]
         for name, service in compose_doc["services"].items()
-        if name not in {"app", "migrate", "provision-app-role"} and "image" in service
+        if name not in {"app", "migrate", "provision-app-role", "plugin-migrations"}
+        and "image" in service
     ]
     if not image_lines or any("@sha256:" not in image for image in image_lines):
         errors.append("every external Compose image must have a digest")
@@ -563,8 +729,9 @@ def check_repository() -> list[str]:
     errors.extend(check_codex_bridge_binding())
     errors.extend(check_small_hardening())
     cloudflare = (ROOT / "deploy" / "cloudflare" / "config.example.yml").read_text(encoding="utf-8")
-    if "http_status:404" not in cloudflare:
-        errors.append("Cloudflare example lacks a deny-by-default final rule")
+    errors.extend(
+        check_tunnel_routes(cloudflare, tunnel_config(CF_TEMPLATE, TUNNEL, CREDENTIALS, PORT))
+    )
     caddy = (ROOT / "Caddyfile").read_text(encoding="utf-8")
     errors.extend(check_caddy_routes(caddy))
     image_docs = (ROOT / "docs" / "IMAGE_UPDATES.md").read_text(encoding="utf-8")
@@ -575,10 +742,19 @@ def check_repository() -> list[str]:
     for name in (
         REQUIRED_PRODUCTION
         | GOOGLE_REQUIRED
+        | APPLE_IMPORT_LIMITS
+        | APPLE_RECEIVER_SETTINGS
         | {"HEALTHOS_SOURCES", "GOOGLE_TOKEN_ENCRYPTION_KEYS_OLD"}
     ):
         if name not in template:
             errors.append(f".env.example omits {name}")
+    errors.extend(check_apple_import_limits(template))
+    errors.extend(check_apple_receiver(template, []))
+    if template.get("APPLE_RECEIVER_ENABLED") != "false" or any(
+        template.get(name) for name in ("APPLE_RECEIVER_ENDPOINT_URI", "APPLE_RECEIVER_TOKEN_FILE")
+    ):
+        errors.append(".env.example must leave the Apple receiver off and unconfigured")
+    errors.extend(check_apple_overlay())
     if any(value.casefold() in PLACEHOLDERS for value in template.values()):
         errors.append(".env.example contains an accepted placeholder secret")
     errors.extend(check_documentation_links())

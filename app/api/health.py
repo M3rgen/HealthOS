@@ -9,10 +9,12 @@ from fastapi.responses import JSONResponse
 from app.api.read_limits import request_session
 from app.core.config import Settings
 from app.core.logging import event
-from app.core.sources import garmin_key_mode, not_installed_sources, permissive_key_mode
+from app.core.sources import garmin_key_mode, permissive_key_mode
 from app.runtime import Runtime
 from app.schemas.status import Health, Live
-from app.services.operations.backup_status import BackupStatus, backup_reasons, read_backup_status
+from app.services.operations.backup_status import backup_reasons
+from app.services.providers import apple_import_status
+from scripts.write_backup_status import BackupStatus, read_backup_status
 
 router = APIRouter(tags=["health"])
 logger = logging.getLogger(__name__)
@@ -45,6 +47,7 @@ async def health(request: Request) -> Health | JSONResponse:
 async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSONResponse:
     runtime: Runtime = request.app.state.runtime
     settings: Settings = request.app.state.settings
+    sources = settings.healthos_sources
     scheduler_expected = runtime.scheduler_needed(settings)
     scheduler_status = (
         "running"
@@ -68,6 +71,9 @@ async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSO
                 scheduler_running=not scheduler_expected or runtime.scheduler_running,
                 session=session,
             )
+            apple = (
+                await apple_import_status.connection_status(session) if "apple" in sources else None
+            )
     except Exception as exc:
         # request_session has already rolled back, logged API_READ_TIMEOUT and raised its 504.
         timed_out = isinstance(exc, HTTPException) and exc.status_code == 504
@@ -78,7 +84,7 @@ async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSO
         return JSONResponse(
             status_code=503,
             content={
-                "active_sources": settings.healthos_sources,
+                "active_sources": sources,
                 "status": "failed",
                 "database": "unavailable",
                 "scheduler": scheduler_status,
@@ -95,8 +101,6 @@ async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSO
     if configuration_status != "healthy" and payload["status"] == "healthy":
         payload["status"] = "degraded"
         payload["reasons"].append("configuration_incomplete")
-    for source in not_installed_sources(settings.healthos_sources):
-        payload["reasons"].append(f"{source}_importer_not_installed")
     if settings.garmin_enabled and permissive_key_mode(
         garmin_key_mode(settings.garmin_api_key_file)
     ):
@@ -112,13 +116,23 @@ async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSO
     # Reasons only, like the role risk above: a new install has no backup yet, and monitors and
     # the interface read `status`, which must keep meaning that the service itself is working.
     payload["reasons"].extend(backup_reasons(backup_state))
-    return {
+    result: Health = {
         **payload,
         "last_backup_success": backup_state["last_success_at"],
-        "active_sources": settings.healthos_sources,
+        "active_sources": sources,
         "service": "healthos",
         "ui_login_disabled": not bool(settings.app_ui_token),
         "watchdog": "enabled"
         if (settings.google_enabled or settings.garmin_enabled) and settings.watchdog_enabled
         else "disabled",
     }
+    if apple is not None:
+        result["apple"] = apple
+    host = getattr(runtime, "plugins", None)
+    if (
+        settings.app_ui_token
+        and host
+        and any(release.frontend for release in host.registry.snapshot().values())
+    ):
+        result["plugin_frontends"] = True
+    return result

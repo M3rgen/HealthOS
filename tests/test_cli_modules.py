@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tomllib
 from datetime import UTC, datetime
+from inspect import formatannotation
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_type_hints
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -24,10 +26,11 @@ from app.core.config import Settings
 from app.models.state import BackfillJob, JobStatus, SyncState, WebhookEvent, WebhookNotification
 
 RUNNER = CliRunner()
-# Captured from the unsplit CLI: includes rendered help and every parameter's
-# names, defaults, bounds, date formats, repeatability and help text.
+# Preserves the unsplit CLI's parameter contract and snapshots the rendered help,
+# including numeric bounds and accepted date formats.
 CONTRACT = json.loads((Path(__file__).parent / "fixtures/cli_contract.json").read_text())
 EXPORTS = {
+    "apple_commands": "apple_import apple_normalize apple_replay_pending apple_status apple_token",
     "archive_commands": (
         "verify history import_versions responses export_response SINCE_OPTION FROM_DB_OPTION "
         "FETCHED_SINCE_OPTION OUTPUT_OPTION"
@@ -40,7 +43,6 @@ EXPORTS = {
     "rejection_commands": "rejections",
     "garmin_commands": "garmin_status garmin_pull garmin_backfill KINDS_OPTION",
     "google_commands": "google_rebind",
-    "apple_commands": "apple_token apple_import apple_status apple_normalize",
     "demo_commands": "demo",
     "import_commands": "import_fit",
 }
@@ -52,9 +54,10 @@ def test_entry_point_and_flat_registration_are_unchanged():
     project = tomllib.loads(Path("pyproject.toml").read_text())
     assert project["project"]["scripts"] == {"healthos": "app.cli.main:app"}
     assert not hasattr(cli, "legacy")
-    assert not cli.app.registered_groups
+    assert [group.name for group in cli.app.registered_groups] == ["plugin"]
+    assert list(get_command(cli.app).commands["plugin"].commands) == CONTRACT["plugin_commands"]
     callbacks = [item.callback for item in cli.app.registered_commands]
-    assert len(callbacks) == len(set(callbacks)) == 27
+    assert len(callbacks) == len(set(callbacks)) == 28
     assert [callback.__name__.replace("_", "-") for callback in callbacks] == list(
         CONTRACT["commands"]
     ) + LATER
@@ -65,7 +68,7 @@ def test_entry_point_and_flat_registration_are_unchanged():
 
 
 @pytest.mark.parametrize("name", [None, *CONTRACT["commands"]])
-def test_help_and_parameters_match_the_original_cli(name, monkeypatch):
+def test_help_and_parameters_match_the_cli_contract(name, monkeypatch):
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.delenv("FORCE_COLOR", raising=False)
     # Typer reads GITHUB_ACTIONS/FORCE_COLOR/PY_COLORS once at import and then forces a colour
@@ -75,23 +78,12 @@ def test_help_and_parameters_match_the_original_cli(name, monkeypatch):
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
     if name is None:
-        assert all(name in result.stdout for name in LATER)
-        legacy_lines = []
-        later_command = False
-        for line in result.stdout.split("\n"):
-            if any(line.startswith(f"│ {name} ") for name in LATER) or (
-                later_command and line.startswith("│  ")
-            ):
-                later_command = True
-                continue
-            later_command = False
-            legacy_lines.append(line)
-        legacy_help = "\n".join(legacy_lines)
-        assert legacy_help == CONTRACT["root_help"]
+        assert result.stdout == CONTRACT["root_help"]
         return
     expected = CONTRACT["commands"][name]
     assert result.stdout == expected["help"]
     command = get_command(cli.app).commands[name]
+    annotations = get_type_hints(getattr(cli, name.replace("-", "_")))
     assert [
         {
             "name": p.name,
@@ -101,7 +93,10 @@ def test_help_and_parameters_match_the_original_cli(name, monkeypatch):
             "required": p.required,
             "nargs": p.nargs,
             "multiple": p.multiple,
-            "type": "path" if p.type.name == "path" else str(p.type),
+            # Python 3.13 moved Path to pathlib._local; the contract names the public module.
+            "annotation": formatannotation(annotations[p.name]).replace(
+                "pathlib._local.", "pathlib."
+            ),
             "help": getattr(p, "help", None),
             "is_flag": getattr(p, "is_flag", None),
         }
@@ -117,7 +112,7 @@ def test_command_modules_import_before_the_entry_point(module):
             "-c",
             f"import app.cli.{module}; import sys; "
             "assert 'app.cli.main' not in sys.modules; import app.cli.main; "
-            "assert len(app.cli.main.app.registered_commands) == 27",
+            "assert len(app.cli.main.app.registered_commands) == 28",
         ],
         capture_output=True,
         text=True,
@@ -389,6 +384,18 @@ def test_cli_adapter_preserves_typer_control_exceptions(monkeypatch, error):
         7 if isinstance(error, typer.Exit) else 1 if isinstance(error, typer.Abort) else 2
     )
     assert "Komut tamamlanamadı" not in result.output
+
+
+def test_cli_adapter_leaves_parse_errors_and_non_standalone_calls_alone(monkeypatch):
+    result = RUNNER.invoke(cli.app, ["sync", "--synthetic-unknown-option"])
+    assert result.exit_code == 2 and "Komut tamamlanamadı" not in result.output
+
+    def fail():
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(cli, "get_settings", fail)
+    with pytest.raises(RuntimeError, match="^synthetic$"):
+        typer.main.get_command(cli.app).main(["sync"], standalone_mode=False)
 
 
 def test_actual_cli_entry_never_renders_unexpected_traceback():

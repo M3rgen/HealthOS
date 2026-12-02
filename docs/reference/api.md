@@ -4,7 +4,7 @@ Part of the [technical reference](../REFERENCE.md).
 
 ## Local API
 
-With Google and Garmin selected, the app registers 36 OpenAPI paths. The paths and their methods,
+With Google, Garmin and Apple selected, the app registers 69 OpenAPI paths. The paths and their methods,
 plus the WebSocket, are listed below, from the routers in `app/api/` as `app/main.py` includes them.
 Paths take query parameters as shown; JSON bodies are described where they matter.
 
@@ -47,14 +47,18 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   wins, body at most 4 KiB)
 - `GET /api/settings/display`, `PUT /api/settings/display` (shared display preferences; same
   limit, `409` when the stored row was written by a newer version)
+- `GET /api/profile`, `PUT /api/profile` (the person's own profile answers, shared by every
+  device: `{"sex": "male" | "female" | null, "updated_at": …}`; `null` is "not set" and stays so
+  until it is answered, nothing guesses it. `PUT` replaces the whole profile (last write wins),
+  needs `X-HealthOS-Request: 1` and a body of at most 1 KiB with `sex` present; `null` clears it.
+  `HEALTHOS_PROFILE_SEX` can answer it once at deployment ([configuration](config.md)))
 - `GET /api/plan`, `PUT /api/plan/state` (the private plan document and its replaceable state:
   start date and checked shopping item ids; `GET` returns `{"plan": null}` while no plan has been
   imported, `PUT` body at most 128 KiB and refuses unknown item ids with `422`; both `no-store`,
   require a login session or bearer token, and `PUT` also `X-HealthOS-Request: 1`;
   [plan document](plan.md))
-- `GET /api/devices` (**Cihazlarım**: the archive's devices with their freshness status, see
-  [Devices](identity-and-versions.md#devices))
-- `POST /webhooks/apple-health` (Health Auto Export receiver, its own token, off by default), `POST /api/apple/import` (export.zip/export.xml upload) and `GET /api/apple/status` ([Apple Health](apple.md#apple-health-github-version))
+- `GET /api/devices` (**Cihazlarım**: the archive's devices with their freshness status, and
+  `groups`, one card per physical device; see [Devices](identity-and-versions.md#devices))
 - `GET /api/demo`, `POST /api/demo?timezone=<zone>`, `DELETE /api/demo` (no request body;
   `GET` returns `loaded`, `rows`, `first_day`, `last_day`; `POST` loads synthetic data into an
   archive without device data and adds an `added` count map; `DELETE` removes only synthetic
@@ -65,6 +69,11 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   `inserted`, `updated`, `unchanged`, `no-store`; `413` oversized, `415` unsupported media type,
   `422` invalid FIT. Requires a login session or bearer token and `X-HealthOS-Request: 1`;
   works without Garmin selected or an API key.)
+- `POST /api/umay/plugin-confirmations` confirms a pending plugin action from the Umay chat.
+  Send the proposal’s `operation_id` as JSON with the same live browser session cookie,
+  same-origin `Origin` and `X-HealthOS-Request: 1`. A valid approval returns `200` and
+  `{"confirmed": true}`. A missing browser authorization or origin check can return `403`.
+  An expired, consumed or unavailable proposal returns `409`.
 - `WS /api/codex/chat` (Umay's chat; same-origin WebSocket with the login cookie or bearer token,
   [bridge](../ARCHITECTURE.md#local-codex-chat-umay-bridge))
 
@@ -96,6 +105,26 @@ Paths take query parameters as shown; JSON bodies are described where they matte
 
 - `GET /api/garmin/status` and `GET /api/garmin/daily?from=YYYY-MM-DD&to=YYYY-MM-DD` ([Garmin Connect Personal API](garmin.md#garmin-connect-personal-api)); `daily` says per metric whether Garmin is the primary or a secondary source ([Source precedence](source-precedence.md#source-precedence))
 
+**Only when Apple Health is selected**
+
+- `POST /api/apple/import` streams a raw ZIP or XML body and returns the import receipt. It
+  requires `X-HealthOS-Request: 1` and returns `409` while another Apple import or replay
+  holds the lock. [Apple Health local API](apple.md#local-api)
+- `GET /api/apple/status` returns committed progress and up to ten recent file imports.
+  [Apple Health local API](apple.md#local-api)
+
+`GET /health` and `GET /api/status` include an `apple` summary when Apple Health is selected
+and the archive can be read. It contains `enabled`, `last_import_at` and `raw_records`.
+
+**Only when the Apple phone receiver is configured and enabled**
+
+- `POST /webhooks/apple-health` uses the configured HTTPS authority, exact path and a
+  dedicated bearer. Returns `200` with `status: ok` or `status: duplicate`, `400` for malformed
+  input, `401` for missing or invalid authorization, `413` for an oversized body, `429` with
+  `Retry-After` for the attempt limit, or `503` for an unavailable token file or archive, or
+  when busy. Archive and busy responses include `Retry-After: 30`. The route is excluded
+  from OpenAPI. [Apple phone receiver](apple.md#phone-receiver)
+
 Which sources are selected is described in [Sources](sources.md#sources). The built interface is
 served at `/` with its files under `/assets` (and `/models` for the 3D body), outside the API.
 
@@ -118,5 +147,36 @@ production (`APP_ENV` other than `production`, e.g. with `docker-compose.dev.yml
 its page needs inline scripts and the jsDelivr CDN, an exception the login-cookie origin should not
 carry in production. Every route except
 `/health/live`, the login page and `POST /login`, `POST /logout`, the OAuth callback and handoff,
-the Google webhook and the Apple receiver (which has its own token) requires a login session or
-bearer UI token when `APP_UI_TOKEN` is configured.
+and the webhook requires a login session or bearer UI token when `APP_UI_TOKEN` is configured.
+
+## Plugin API
+
+Open **System → Plugins** to browse the catalog, review a candidate or manage an installation.
+The local management routes require a configured UI token and an authenticated request.
+For writes, send `X-HealthOS-Request: 1`. Cookie-authenticated writes also require a
+matching Origin. The loopback setup probe `GET /api/plugins/setup` reports whether
+authentication has been configured.
+
+| Operation | Routes |
+| --- | --- |
+| List installed plugins, optional source availability and event intake | `GET /api/plugins` |
+| Browse the catalog, refresh it or inspect a release | `GET /api/plugins/catalog`, `POST /api/plugins/catalog/refresh`, `GET /api/plugins/{plugin_id}/releases/{version}` |
+| Inspect or discard a candidate for the current session | `POST /api/plugins/{plugin_id}/preflight`, `DELETE /api/plugins/{plugin_id}/preflight` |
+| Apply a selected candidate | `POST /api/plugins/{plugin_id}/install`, `POST /api/plugins/{plugin_id}/update`, `POST /api/plugins/{plugin_id}/enable` |
+| Disable or remove installed code and follow the operation | `POST /api/plugins/{plugin_id}/disable`, `POST /api/plugins/{plugin_id}/remove`, `GET /api/plugins/operations/{operation_id}` |
+| Read and update settings | `GET /api/plugins/{plugin_id}/settings`, `PUT /api/plugins/{plugin_id}/settings` |
+| Set, generate or clear a named secret | `PUT /api/plugins/{plugin_id}/secrets/{name}`, `POST /api/plugins/{plugin_id}/secrets/{name}/generate`, `DELETE /api/plugins/{plugin_id}/secrets/{name}` |
+| Inspect receiver and source status, or inspect and change a handler's public grant | `GET /api/plugins/{plugin_id}/receiver-status`, `GET /api/plugins/{plugin_id}/receivers/{handler}`, `POST /api/plugins/{plugin_id}/receivers/{handler}/grant`, `POST /api/plugins/{plugin_id}/receivers/{handler}/revoke` |
+| Invoke a private webhook or stream an import and read its progress | `POST /api/plugins/{plugin_id}/webhooks/{handler}`, `POST /api/plugins/{plugin_id}/imports/{handler}`, `GET /api/plugins/{plugin_id}/operations/{operation_id}` |
+| Read the active release and its verified dashboard slot files and translations | `GET /api/plugins/{plugin_id}/assets` |
+| Request an export | `POST /api/plugins/{plugin_id}/exports/{exporter}` |
+| Authorize, revoke or invoke a sender | `POST /api/plugins/{plugin_id}/senders/{sender}/enable`, `POST /api/plugins/{plugin_id}/senders/{sender}/revoke`, `POST /api/plugins/{plugin_id}/send/{sender}` |
+| Preview and confirm a purge of retained settings, secrets and cache | `POST /api/plugins/{plugin_id}/purge/preview`, `DELETE /api/plugins/{plugin_id}/purge` |
+
+When a local development checkout is active, the inventory includes its ID, version,
+generation and content digest under `development`. The Installed view requests
+`GET /api/plugins?include_share=true` to check the working tree and release tag locally.
+For a verified checkout, `development.share` contains the public repository, tag and version.
+
+A private webhook also requires its dedicated handler token. A public receiver uses
+its separately granted host, port and path and its own bearer token.

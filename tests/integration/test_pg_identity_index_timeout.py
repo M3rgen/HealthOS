@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import Engine
 
 from app.models.identity_tables import IdentityDeferredDeletion
-from app.services.archive.source_deletions import deferred_deletions
+from app.services.identities import read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 
 pytestmark = pytest.mark.integration
@@ -69,7 +69,7 @@ async def test_a_deferral_whose_row_a_writer_held_stays_open(pg_sessions, clock)
     await store(pg_sessions, HEART, *(heart(60, at=at, name=WATCH) for at in keys))
     await mark(pg_sessions, HEART, T0, T0 + HOUR, since)
     async with pg_sessions() as session:
-        assert [entry["deferred"] for entry in await deferred_deletions(session)] == [3]
+        assert [entry["deferred"] for entry in await read_deferred_deletions(session)] == [3]
     held = next(
         row.id
         for row in await raw_rows(pg_sessions, HEART)

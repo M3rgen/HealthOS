@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.sync import ownership, watchdog
+from app.db import ownership
+from app.sync import watchdog
 
 
 @pytest.fixture

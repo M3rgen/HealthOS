@@ -6,13 +6,22 @@ the local bridge, **not confirmation of receipt by OpenAI**. Earlier turns' heal
 data may remain in the same model conversation's context. New chats/reconnections
 start separate model conversations; older visible receipts are never carried forward.
 
+The top-level `daily` fields use the dashboard's provider readers. Supported direct Apple
+readings are eligible when Apple is enabled, alongside Google and archived Garmin data.
+`inventory`, `records` and the provider streams in `daily.derived` deliberately remain
+scoped to the Google raw archive. Apple readings relayed by Google are part of that archive.
+A direct Apple or Garmin value can appear in a day's top-level summary with no corresponding
+inventory, record or derived evidence. [Daily foundation](ARCHITECTURE.md#source-separated-daily-foundation)
+
 Receipt counts are representations, with no combined "unique source records" total:
 - `records`: only the transmitted page's raw rows; repeated pages count again.
 - `daily`: days with at least one non-null legacy metric, profile entries, non-null
   hourly chart points, derived stream/profile summaries, and their observation entries
   are counted separately. Zero is a value; empty day placeholders are not summaries.
   Null-valued observations still transmit source evidence; sleep timelines belong to
-  their derived summary. Repeated HRV definitions/profile observations are not unique rows.
+  their derived summary. Daily HRV values and alternatives carry their measurement definition
+  (`RMSSD`, `SDNN` or `null` when unknown). Definitions count as fields on the existing
+  summaries, and repeated HRV definitions/profile observations are not unique rows.
 - `inventory`/`coverage`: stream/metric metadata rows only. Archive/sample counts inside
   those results are never counted as transmitted raw records. Refusals send error metadata.
 

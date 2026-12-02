@@ -12,7 +12,7 @@ from app.core.timeutil import as_utc
 from app.models.health import SleepSession
 from app.parsers.common import parse_datetime
 from app.parsers.sleep import sleep_minutes_seconds, sleep_stages
-from app.services.shared.finite_math import finite_difference, finite_number, finite_sum
+from app.services.shared import finite_difference, finite_number, finite_sum
 
 STAGES = {"awake", "wake", "restless", "asleep", "light", "deep", "rem"}
 

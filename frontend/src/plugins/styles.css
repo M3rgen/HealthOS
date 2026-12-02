@@ -1,0 +1,120 @@
+.plugin-manager {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  color: var(--text);
+  background: var(--surface);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.plugin-toolbar, .plugin-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.plugin-toolbar {
+  flex: none;
+  padding: .5rem .75rem;
+  border-bottom: 1px solid var(--line);
+}
+.plugin-manager h2, .plugin-manager h3, .plugin-manager p { margin: 0; }
+.plugin-toolbar h2 { margin-inline-end: auto; font-size: 1.1rem; }
+.plugin-manager h3 { font-size: 1rem; }
+.plugin-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .75rem;
+  padding: .75rem;
+  overscroll-behavior: contain;
+}
+.plugin-manager *, .plugin-manager *::after { box-sizing: border-box; min-inline-size: 0; }
+.plugin-group {
+  display: grid;
+  gap: .5rem;
+  padding-block: .65rem;
+  border-bottom: 1px solid var(--line);
+}
+.plugin-group > .plugin-group { border: 0; }
+.plugin-changes { margin: 0; padding-inline-start: 1.3rem; }
+.plugin-changes > li + li { margin-block-start: .55rem; }
+.plugin-group button, .plugin-scroll > button { justify-self: start; align-self: flex-start; }
+.plugin-manager :is(button, input, select) { font: inherit; max-inline-size: 100%; }
+.plugin-manager button, .plugin-manager a {
+  padding: .35rem .65rem;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.plugin-toolbar [aria-current="page"], .plugin-manager button:focus-visible, .plugin-manager a:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+.plugin-manager button:disabled { cursor: default; color: var(--disabled-ink); }
+.plugin-manager fieldset, .plugin-manager label { display: grid; gap: .3rem; }
+.plugin-manager fieldset { border: 1px solid var(--line); padding: .65rem; }
+.plugin-manager :is(input, select) { padding: .35rem; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); }
+.plugin-fact { display: flex; flex-wrap: wrap; gap: .25rem .7rem; }
+.plugin-fact strong { font-weight: 550; }
+.plugin-manager .plugin-notice:not(:empty) { padding: .45rem .75rem; }
+.plugin-warning { color: var(--amber); }
+
+.shell-plugin-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: .35rem;
+  overflow: auto;
+}
+.shell-plugin-card select {
+  max-width: 100%;
+  font: inherit;
+  align-self: start;
+}
+.shell-plugin-content {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+.system-group > .shell-plugin-card {
+  flex: 0 0 clamp(8rem, 25vh, 16rem);
+  background: var(--surface);
+  padding: .6rem;
+  border-radius: var(--radius-panel);
+}
+.connection[data-plugin-card="active"] {
+  position: relative;
+}
+.connection[data-plugin-card="active"] > :not(.shell-plugin-card) {
+  visibility: hidden;
+  pointer-events: none;
+}
+.connection[data-plugin-card="active"] > .shell-plugin-card {
+  position: absolute;
+  inset: .5rem;
+}
+
+#plugin-workspace:not([hidden]) {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  margin-inline-end: clamp(0px, 4vw, 68px);
+  padding-bottom: 3rem;
+}

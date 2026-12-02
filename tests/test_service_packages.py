@@ -32,7 +32,7 @@ MODULES = sorted(
     for path in (SERVICES / package).glob("*.py")
     if path.stem != "__init__"
 )
-MAX_DEEP_IMPORTS = 155 + 3  # + apple_readers: dashboard_rows, dashboard_window, reading (Apple)
+MAX_DEEP_IMPORTS = 0
 
 
 def service_import_targets(node, package, modules):

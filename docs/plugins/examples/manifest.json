@@ -1,0 +1,78 @@
+{
+  "manifest_version": 1,
+  "id": "example.daily",
+  "name": {
+    "tr": "Günlük özet",
+    "en": "Daily summary"
+  },
+  "description": {
+    "tr": "Yerel arşivden günlük özet.",
+    "en": "A daily summary from the local archive."
+  },
+  "version": "0.1.0",
+  "repository": "https://github.com/example/healthos-daily",
+  "license": "MIT",
+  "authors": [
+    "Example project"
+  ],
+  "entrypoint": "daily_plugin:setup",
+  "compatibility": {
+    "healthos_min": "0.3.0",
+    "healthos_max_exclusive": "0.4.0",
+    "plugin_api": 1
+  },
+  "extensions": [
+    "routes",
+    "frontend"
+  ],
+  "permissions": {
+    "health_data": "read",
+    "secrets": false,
+    "outbound_hosts": [],
+    "purposes": {
+      "tr": "Günlük özeti gösterir.",
+      "en": "Displays a daily summary."
+    }
+  },
+  "requires_packages": [],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "days": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 31,
+        "default": 7,
+        "x-labels": {
+          "tr": "Gün sayısı",
+          "en": "Number of days"
+        }
+      }
+    },
+    "required": [
+      "days"
+    ],
+    "additionalProperties": false
+  },
+  "frontend": {
+    "module": "frontend/main.js",
+    "styles": [
+      "frontend/style.css"
+    ],
+    "slots": [
+      "overview.card",
+      "plugin.page"
+    ],
+    "strings": {
+      "tr": "locales/tr.json",
+      "en": "locales/en.json"
+    },
+    "assets": [
+      "frontend/summary.js"
+    ]
+  },
+  "migrations": {
+    "directory": "migrations/versions",
+    "head": "p001"
+  }
+}

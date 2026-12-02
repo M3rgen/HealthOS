@@ -40,7 +40,7 @@ Every source is optional, and several can run side by side (`HEALTHOS_SOURCES`; 
 | --- | --- |
 | **Garmin Connect** (Personal API) | **Start here.** You create the key yourself on [Garmin's Personal API page](https://developer.garmin.com/gc-developer-program/personal/personal-api); steps, sleep, resting heart rate, HRV, SpO₂ and workouts are pulled every two hours. |
 | **Google Health API v4** (Fitbit, Pixel Watch) | Only with an already approved project: Google says it has not been onboarding new Google Health API projects since October 3, 2026. The Fitbit Web API shutdown does not affect it ([details](docs/reference/overview.md)). |
-| **Apple Health** (Apple Watch, iPhone) | **Included in the published release** as an extension (this checkout has `app/apple/`): upload the Health app's `export.zip`, or let the Health Auto Export app post your data ([Apple Health](#optional-apple-watch--apple-health)). A tree without it starts cleanly with `HEALTHOS_SOURCES=apple` and imports nothing ([details](docs/reference/sources.md#what-is-not-in-this-tree)). |
+| **Apple Health** (Apple Watch, iPhone) | Built-in file import for Health app exports. No Apple account connection is required. [Apple Health reference](docs/reference/apple.md#apple-health) |
 | **None** (the default) | An empty dashboard, manual entries, or 90 days of synthetic sample data (**Try with sample data**, or `healthos demo`). |
 
 ## Get started
@@ -50,16 +50,24 @@ The guided installer checks Docker, writes `.env` with fresh secrets, configures
 **Linux, Raspberry Pi, VPS, macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
 ```
 
 **Windows 10/11** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
 ```
 
-These install the release v0.2.5. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/docs/AI_INSTALL.md).
+These commands use the installer for v0.3.0 once that tag is published. Use the scripts in your checkout while developing the next release. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md).
+
+For a verified installation, download the bootstrap to a file and compare its SHA-256
+digest with the value in the chosen release notes. If it matches, run it with
+`--expect-commit` or `-ExpectCommit` and the full commit ID from the same release.
+Starting with the first signed release, also use `--verify-tag` or `-VerifyTag`.
+Compare the signing key fingerprint `SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ`
+with the release notes outside the checkout.
+[Verified installation steps](docs/INSTALL.md#quick-start)
 
 ### Manual setup
 
@@ -68,7 +76,7 @@ The installer automates the steps below; you can also do them by hand. Requireme
 ### 1. Clone and configure
 
 ```sh
-git clone --branch v0.2.5 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 make env
 install -d -m 755 backup-status
@@ -118,14 +126,20 @@ From then on `garmin-pull` runs every two hours. Errors, key renewal and every s
 
 Only with a project that already has Google Health API access. You need a **Web application** OAuth client whose redirect URI matches `GOOGLE_REDIRECT_URI` exactly (default `http://healthos.localhost:8000/auth/google/callback`), the client values and a `GOOGLE_TOKEN_ENCRYPTION_KEY` in `.env`, and `google` in `HEALTHOS_SOURCES`; production mode also requires the webhook values. The steps, a first run before webhooks are set up and importing history are in [Google Health with Docker](docs/reference/setup.md#google-health-with-docker).
 
-## Optional: Apple Watch / Apple Health
+### 5. Import Apple Health
 
-Apple Health data can come in directly, without Google, through two optional gates; nothing is fetched from Apple.
+Set `HEALTHOS_SOURCES=apple` or add `apple` to your existing source list in `.env`, then recreate
+the app container. Export your data from the Health app. Import the ZIP or its main XML in
+**System › My devices** (**Sistem › Cihazlarım**) or run `healthos apple-import PATH`.
+The import covers records such as steps, heart rate and sleep, plus workouts and activity
+summaries. Sleep stages from the same source and channel form one session across gaps
+shorter than one hour. Each session counts on the local day it ends.
+[Apple Health reference](docs/reference/apple.md#apple-health)
 
-- **Upload the Health app's export.** On the iPhone: Health › your profile picture › *Export All Health Data*. On the System page, "Apple Sağlık içe aktar" › choose `export.zip` › *Yükle* (native installs: `healthos apple-import export.zip`). Exports of several gigabytes work, and uploading a newer export later adds only the new records.
-- **Keep it current with Health Auto Export.** The [Health Auto Export](https://help.healthyapps.dev/en/health-auto-export/export-format) iOS app (its REST API automation is a paid feature) can post your data on a schedule. This gate is **off by default**: it needs a token from `healthos apple-token`, `APPLE_RECEIVER_ENABLED=true` and your own HTTPS route that exposes only `POST /webhooks/apple-health`; the installer does the server side with `--apple-receiver yes` ([Apple in the installation guide](docs/INSTALL.md#apple-watch--apple-health)).
-
-Apple data follows the same source precedence as the other sources; overlapping Watch and iPhone samples are never counted twice. The receiver was built from the app's published format with synthetic test data, not from a real phone. Settings, the app's automation fields and the security model: [Apple Health reference](docs/reference/apple.md).
+Optional phone delivery is off by default. The installer can prepare it with
+`--apple-receiver yes` or `-AppleReceiver yes`. Apple must be selected, the receiver must be
+enabled, and the app needs the exact HTTPS URL and its dedicated token file. Configure the
+public ingress separately. [Apple phone receiver](docs/reference/apple.md#phone-receiver)
 
 ## Optional: Umay
 
@@ -139,9 +153,9 @@ Umay is a calm, mythology-inspired companion for exploring your health history. 
 > **Not a medical device.** HealthOS is not intended for diagnosis or treatment. HRV and SpO₂ values are estimates made by your devices, not clinical measurements; Umay's readings are informational.
 
 - **Personal and single-user.** One access token, no accounts, no hosted database and no application telemetry.
-- **Read-only towards every source.** Only read access is requested from Google and Garmin; nothing is written back. Nothing is fetched from Apple: Apple data arrives only as a file or request you send.
+- **Read-only towards Google and Garmin.** Only read access is requested; nothing is written back.
 - **Raw data is preserved.** Corrections, test-entry flags and identity decisions are recorded alongside the data instead of overwriting it.
-- **Nothing listens publicly.** The application binds to `127.0.0.1` behind `APP_UI_TOKEN`; a public deployment exposes only the webhook route (and, if you enable it, the Apple receiver route with its own token), with request-size and rate limits.
+- **Nothing listens publicly.** The application binds to `127.0.0.1` behind `APP_UI_TOKEN`; a public deployment exposes only the webhook route, with request-size and rate limits.
 - **Secrets stay local.** OAuth refresh tokens are encrypted in PostgreSQL; the Garmin key stays in a file.
 - **Backups are encrypted and kept forever**, and they run daily once scheduled: the guided installer does it on every platform (`--backups yes`, the default in full mode; [backups per platform](docs/INSTALL.md#backups)), by hand it is the systemd timer ([deployment step 8](docs/DEPLOYMENT.md#8-encrypted-backups)); `docker compose up` alone takes none. **Keep a copy of the backup key off the host: if it is lost, every backup is unreadable.**
 
@@ -169,6 +183,6 @@ Contributions are welcome. Keep changes focused, use synthetic examples only and
 
 ## Project status and license
 
-**Latest published release: [v0.2.5](https://github.com/M3rgen/HealthOS/releases/tag/v0.2.5).** This source tree declares 0.2.5 ([Changelog](CHANGELOG.md)). Upgrading a v0.2.2 install is covered in the [runbook](docs/RUNBOOK.md#upgrade-from-v022).
+**Latest published release: [v0.3.0](https://github.com/M3rgen/HealthOS/releases/tag/v0.3.0).** See the [changelog](CHANGELOG.md) for what changed and the [runbook](docs/RUNBOOK.md#upgrade-from-v022) for upgrades from v0.2.2.
 
-Project code is available under the [MIT License](LICENSE). The generic anatomical model retains its [MakeHuman provenance and CC0 license](frontend/public/models/PROVENANCE.md). HealthOS is an independent project and is not affiliated with Google, Fitbit, Garmin, Apple or OpenAI.
+Project code and assets are available under the [MIT License](LICENSE). The two generic body figures were generated with AI services for HealthOS and are covered by the same licence ([note](frontend/public/models/LICENSE.md), [provenance](frontend/public/models/PROVENANCE.md)). HealthOS is an independent project and is not affiliated with Apple, Google, Fitbit, Garmin or OpenAI.

@@ -19,6 +19,7 @@ from app.core.webhook_types import INTERRUPTED_ERROR as INTERRUPTED_ERROR
 from app.core.webhook_types import NotificationStatus
 from app.db.contracts import TransactionSessions
 from app.db.dialect import dialect_insert
+from app.db.local_lock import LocalLock
 from app.models.state import (
     JobStatus,
     SyncState,
@@ -40,7 +41,6 @@ from app.services.synchronization.webhook_status import WebhookStatusService
 from app.sync.catch_up import catch_up_after_notification
 from app.sync.errors import error_code, error_summary
 from app.sync.incremental import IncrementalSync, stale_running_cutoff
-from app.sync.local_lock import LocalLock
 from app.sync.ownership import NOTIFICATION_NAMESPACE, OwnershipLost, run_ownership
 from app.sync.webhook_reads import batch_hashes, read_pages, unfinished_hashes
 
@@ -296,6 +296,8 @@ class WebhookBatchProcessor:
         try:
             # Archived pending/failed notifications predate ingestion validation.
             # Recheck under ownership and before counting or starting any fetch.
+            if data_type is None:
+                raise KeyError(data_type)
             windows = notification_windows(self.incremental.specs[data_type], intervals)
             await self._run_incremental(element_hash, data_type, windows, sessions)
             async with sessions.begin() as session:
@@ -323,7 +325,7 @@ class WebhookBatchProcessor:
             await self._record_element_failure(element_hash, data_type, exc, sessions)
             result = NotificationStatus.failed
         await self._finalize_related_batches(element_hash, sessions)
-        if result == NotificationStatus.completed:
+        if result == NotificationStatus.completed and data_type is not None:
             # Google may name a narrowed or stale range; a late upload outside it must
             # not wait for reconciliation (app/sync/catch_up.py). Never fails the element.
             await catch_up_after_notification(
@@ -332,7 +334,11 @@ class WebhookBatchProcessor:
         return result
 
     async def _record_element_failure(
-        self, element_hash: str, data_type: str, exc: Exception, sessions: TransactionSessions
+        self,
+        element_hash: str,
+        data_type: str | None,
+        exc: Exception,
+        sessions: TransactionSessions,
     ) -> None:
         """Keep only safe diagnostics at the processing boundary.
 

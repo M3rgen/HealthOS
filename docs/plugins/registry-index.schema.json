@@ -1,0 +1,267 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z(?![\\s\\S])",
+      "format": "date-time"
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      },
+      "maxItems": 10000
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at",
+    "plugins",
+    "generation"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:healthos:plugins:registry-index:1",
+  "title": "HealthOS plugin registry index v1",
+  "$defs": {
+    "localized": {
+      "type": "object",
+      "properties": {
+        "tr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "tr",
+        "en"
+      ],
+      "additionalProperties": false
+    },
+    "compatibility": {
+      "type": "object",
+      "properties": {
+        "healthos_min": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:\\.(0|[1-9][0-9]*))?(?![\\s\\S])"
+        },
+        "healthos_max_exclusive": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:\\.(0|[1-9][0-9]*))?(?![\\s\\S])"
+        },
+        "plugin_api": {
+          "const": 1
+        }
+      },
+      "required": [
+        "healthos_min",
+        "healthos_max_exclusive",
+        "plugin_api"
+      ],
+      "additionalProperties": false
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "maxLength": 127,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^v[0-9][0-9A-Za-z.+-]*(?![\\s\\S])",
+          "maxLength": 128
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}(?![\\s\\S])"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+        },
+        "compatibility": {
+          "$ref": "#/$defs/compatibility"
+        },
+        "publisher": {
+          "$ref": "#/$defs/publisher"
+        },
+        "migrations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/migrationFile"
+          },
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "description": "Exact path and byte digest of each revision file. Paths are unique within the release."
+        }
+      },
+      "required": [
+        "version",
+        "tag",
+        "commit",
+        "sha256",
+        "compatibility",
+        "publisher",
+        "migrations"
+      ],
+      "additionalProperties": false
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(?!.*--)[a-z][a-z0-9-]{0,14}[a-z0-9]\\.[a-z][a-z0-9-]{0,14}[a-z0-9](?![\\s\\S])",
+          "maxLength": 33
+        },
+        "name": {
+          "$ref": "#/$defs/localized"
+        },
+        "description": {
+          "$ref": "#/$defs/localized"
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^(?!.*\\.[gG][iI][tT]$)(?!.*[/]\\.{1,2}$)https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+(?![\\s\\S])",
+          "maxLength": 512
+        },
+        "releases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/release"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "publisher": {
+          "$ref": "#/$defs/publisher"
+        },
+        "listed": {
+          "type": "boolean"
+        },
+        "security_status": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notice"
+          },
+          "maxItems": 100,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "repository",
+        "releases",
+        "publisher",
+        "listed",
+        "security_status"
+      ],
+      "additionalProperties": false
+    },
+    "publisher": {
+      "type": "object",
+      "properties": {
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "repository_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^(?!.*\\.[gG][iI][tT]$)(?!.*[/]\\.{1,2}$)https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+(?![\\s\\S])",
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "owner_id",
+        "repository_id",
+        "repository"
+      ],
+      "additionalProperties": false
+    },
+    "notice": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "maxLength": 127,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+        },
+        "state": {
+          "enum": [
+            "withdrawn",
+            "revoked"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/localized"
+        },
+        "changed_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z(?![\\s\\S])",
+          "format": "date-time"
+        },
+        "replacement_version": {
+          "type": "string",
+          "maxLength": 127,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "version",
+        "sha256",
+        "state",
+        "reason",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "migrationFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.py(?![\\s\\S])"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

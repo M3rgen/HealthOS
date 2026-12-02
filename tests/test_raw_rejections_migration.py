@@ -59,13 +59,13 @@ def test_upgrade_adds_only_new_tables_and_keeps_every_existing_row(database):
             )
         )
     with engine.connect() as connection:
-        schema = set(connection.execute(SCHEMA).tuples())
+        schema = set(connection.execute(SCHEMA))
         rows = connection.execute(text("SELECT * FROM webhook_events")).all()
     tables = set(inspect(engine).get_table_names())
     command.upgrade(config, "20261102_0023")
     assert set(inspect(engine).get_table_names()) - tables == set(raw_rejections.TABLES)
     with engine.connect() as connection:
-        after = set(connection.execute(SCHEMA).tuples())
+        after = set(connection.execute(SCHEMA))
         assert connection.execute(text("SELECT * FROM webhook_events")).all() == rows
     # Every existing table, index and trigger is defined exactly as before.
     assert schema <= after
@@ -104,7 +104,7 @@ def test_empty_tables_downgrade_and_upgrade_again(database):
     command.downgrade(config, "20261102_0022")
     assert not set(raw_rejections.TABLES) & set(inspect(engine).get_table_names())
     with engine.connect() as connection:
-        names = {name for _, name, _ in connection.execute(SCHEMA).tuples()}
+        names = {name for _, name, _ in connection.execute(SCHEMA)}
     assert not any(table in name for name in names for table in raw_rejections.TABLES)
     command.upgrade(config, "head")
     command.check(config)

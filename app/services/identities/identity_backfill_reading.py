@@ -17,6 +17,7 @@ from sqlalchemy.orm import aliased
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.identity_tables import RawHealthDataSupersession
+from app.models.raw_seen import last_seen
 from app.models.raw_versions import RawHealthDataEvent
 from app.models.state import RawHealthData
 from app.parsers.common import google_name
@@ -53,7 +54,7 @@ COLUMNS = (
     RawHealthData.raw_json,
     RawHealthData.source_start_time,
     RawHealthData.first_seen_at,
-    RawHealthData.last_seen_at,
+    last_seen(RawHealthData).label("last_seen_at"),
     RawHealthData.source_deleted_at,
     RawHealthData.payload_received_at,
     RawHealthData.payload_hash,
@@ -76,7 +77,7 @@ async def read_batch(
     elif after is not None:
         query = query.where(RawHealthData.source_start_time >= after)
     order = (RawHealthData.source_start_time, RawHealthData.id)
-    rows = list((await session.execute(query.order_by(*order).limit(batch_size))).tuples())
+    rows = list(await session.execute(query.order_by(*order).limit(batch_size)))
     if len(rows) < batch_size:
         return rows
     # Finish the last start time: an identity's rows all share it.
@@ -90,7 +91,7 @@ async def read_batch(
         )
         .order_by(RawHealthData.id)
     )
-    rows.extend(rest.tuples())
+    rows.extend(rest)
     return rows
 
 
@@ -107,9 +108,7 @@ async def rows_at(session: AsyncSession, spec: RecordType, starts: Sequence[date
                         among(session, RawHealthData.source_start_time, chunk),
                     )
                 )
-            )
-            .tuples()
-            .all()
+            ).all()
         )
     return found
 

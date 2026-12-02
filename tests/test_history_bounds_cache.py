@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from derived_records import BAND, manual, store
-from history_cache_archive import TODAY, counted_reads
+from history_cache_archive import TODAY, counted_reads, step_packet_gate
 from sqlalchemy import update
 from support.postgres_reads import read_statements
 from test_metric_history import records
@@ -17,7 +17,11 @@ from app.models.health import RestingHeartRate, SleepSession, Steps
 from app.models.state import RawHealthData
 from app.services.archive.manual_flags import record_flag
 from app.services.dashboard_views import history_bounds
-from app.services.dashboard_views.dashboard_history import HistoryPageNotFound, history_data
+from app.services.dashboard_views.dashboard_history import (
+    HistoryPageNotFound,
+    HistoryReading,
+    history_data,
+)
 from app.services.providers.ingestion_readers import ARCHIVES
 
 KINDS = {"steps": "steps", "sleep": "sleep", "heart": "daily-resting-heart-rate"}
@@ -41,7 +45,9 @@ def payload(metric, name, day, invalid=False):
 
 async def read(sessions, metric="steps", **options):
     async with sessions() as session:
-        return await history_data(session, metric, 1, "UTC", TODAY, **options)
+        return await history_data(
+            session, metric, 1, "UTC", TODAY, reading=HistoryReading(**options)
+        )
 
 
 async def checked(sessions, monkeypatch, metric, first, last, *, cold=True):
@@ -53,12 +59,14 @@ async def checked(sessions, monkeypatch, metric, first, last, *, cold=True):
         # Google step bounds read the first and newest start (one statement in place of the
         # former full read), then windows at the archive's ends that double from four days:
         # none for an empty archive, at most seven per end across these <= 130-day archives.
-        anchors = [s for s in statements if s.startswith("SELECT min(raw_health_data.")]
+        anchors = [s for s in statements if s.startswith("SELECT (SELECT min(raw_health_data.")]
         windows = [s for s in statements if s.startswith(STEP_WINDOW)]
         assert len(anchors) == 1 and len(windows) <= 2 * 7, sql
         extra = len(windows)
-    # GitHub-only Apple extension: + its bounds aggregate (cold only) and its page read.
-    assert len(statements) == (7 + 2 if cold else 4 + 1) + extra, sql
+    if metric == "steps":
+        # The page's step read asks the (unfilled) hour packets first on PostgreSQL.
+        extra += step_packet_gate(sessions)
+    assert len(statements) == (7 if cold else 4) + extra, sql
     assert (result["earliest_date"], result["latest_date"]) == (first, last)
     assert result == await read(sessions, metric, use_bounds_cache=False)
     assert result == await read(sessions, metric)
@@ -146,7 +154,12 @@ async def test_seeded_responses_equal_with_and_without_cache(sessions, seed, zon
             async with sessions() as session:
                 try:
                     expected = await history_data(
-                        session, metric, page, zone, TODAY, use_bounds_cache=False
+                        session,
+                        metric,
+                        page,
+                        zone,
+                        TODAY,
+                        reading=HistoryReading(use_bounds_cache=False),
                     )
                 except HistoryPageNotFound:
                     with pytest.raises(HistoryPageNotFound):
@@ -171,7 +184,9 @@ async def test_key_method_day_zone_custom_readers_and_lru(sessions, monkeypatch)
                 assert len(history_bounds._CACHE.entries) <= 3
         custom = replace(ARCHIVES[0], archive_bounds=AsyncMock(wraps=ARCHIVES[0].archive_bounds))
         for _ in range(2):
-            await history_data(session, "steps", 1, "UTC", TODAY, archives=(custom,))
+            await history_data(
+                session, "steps", 1, "UTC", TODAY, reading=HistoryReading(archives=(custom,))
+            )
         assert custom.archive_bounds.await_count == 2
 
 

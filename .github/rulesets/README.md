@@ -10,10 +10,9 @@ gh api repos/M3rgen/HealthOS/rulesets   # list; update one with --method PUT ...
 ```
 
 `main.json` requires the `summary` job of `ci.yml` and the two `CodeQL (…)` jobs (from GitHub
-Actions, integration 15368). `summary` passes only when all nine gates of `ci.yml` pass: `verify`,
-`bridge_boundary` (scripted CLI subprocess and JSON-RPC boundary), `installer`, `browser`, `e2e` (the built frontend against the real app and PostgreSQL), `security`,
-`secrets`, `codeql` and `smoke`, so `e2e` is required through `summary` and needs no entry of its
-own. It also requires a code-owner-reviewed pull request, and a branch that is up to date with
+Actions, integration 15368). The `summary` job requires every CI gate to pass, including all
+five installer jobs and `e2e`. See the [CI gate list](../../docs/DEVELOPMENT.md#continuous-integration-and-releases).
+The ruleset also requires a code-owner-reviewed pull request and a branch that is up to date with
 `main` (`strict`). Both rulesets have an empty `bypass_actors` list. Admins follow the same
 review and required-check path. Release tags may be created by accounts with repository write
 access, but no role may update or delete them; publication still requires the tag gate and

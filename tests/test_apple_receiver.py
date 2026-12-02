@@ -1,251 +1,306 @@
-"""POST /webhooks/apple-health: the Health Auto Export receiver (synthetic bodies only)."""
+"""Public Apple authorization and limits before the first receive or database write."""
 
-from __future__ import annotations
+import asyncio
+import os
+import tracemalloc
+from unittest.mock import AsyncMock, Mock
 
-import logging
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
-import httpx
 import pytest
-from apple_fixtures import hae_body, hae_heart_rate, hae_steps
-from sqlalchemy import func, select
+from support.apple_import import count
+from support.apple_receiver import AUTH, GOOGLE_AUTH, PHONE, TOKEN, UI_TOKEN, build, client, payload
 
-from app import main
-from app.core.apple_paths import APPLE_RECEIVER_PATH
-from app.core.config import Settings
+from app.api import apple_receiver
+from app.core.auth import COOKIE_NAME
+from app.core.receiver_endpoints import APPLE_RECEIVER_PATH as PATH
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord
+from app.services.providers import apple_receiver as receiver_service
 
-TOKEN = "synthetic-receiver-token-" + "x" * 24
-UI_TOKEN = "u" * 20 + "-test-ui-token-0123456789"
-
-
-def build(monkeypatch, sessions, tmp_path, *, token: str | None = TOKEN, **overrides):
-    token_file = tmp_path / "apple-token"
-    if token is not None:
-        token_file.write_text(token + "\n")
-    values = {
-        "app_env": "test",
-        "app_ui_token": "",
-        "codex_bridge_token": None,
-        "apple_receiver_enabled": True,
-        "apple_receiver_token_file": token_file,
-        "apple_receiver_endpoint_uri": "https://apple.example/webhooks/apple-health",
-        **overrides,
-    }
-    settings = Settings(_env_file=None, **values)
-    monkeypatch.setattr(main, "get_settings", lambda: settings)
-    monkeypatch.setattr(
-        main,
-        "build_runtime",
-        lambda *_: SimpleNamespace(webhook_status=SimpleNamespace(record=AsyncMock())),
-    )
-    application = main.create_app()
-    application.state.apple_sessions = sessions
-    return application
+MIB = 1024**2
+OTHER_TOKEN = "fixture-apple-receiver-rotated-never-live-534"
+OTHER_AUTH = {"Authorization": f"Bearer {OTHER_TOKEN}"}
 
 
-def client(application, base="http://localhost"):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url=base)
+async def unread():
+    pytest.fail("the receiver read the body before rejecting the request")
+    yield b""
 
 
-def bearer(token: str = TOKEN) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
-async def count(sessions, model) -> int:
-    async with sessions() as session:
-        return await session.scalar(select(func.count()).select_from(model)) or 0
-
-
-BODY = hae_body(metrics=[hae_steps(), hae_heart_rate()])
-
-
-async def test_disabled_receiver_is_404_before_anything_else(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, apple_receiver_enabled=False)
-    async with client(application) as http:
-        response = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-    assert response.status_code == 404
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"apple_receiver_enabled": False},
+        {"healthos_sources": "none"},
+        {"apple_receiver_token_file": None},
+        {"apple_receiver_endpoint_uri": None},
+    ],
+)
+async def test_route_absent_unless_all_activation_conditions_hold(
+    monkeypatch, sessions, tmp_path, change
+):
+    app, _ = build(monkeypatch, sessions, tmp_path, **change)
+    assert all(getattr(route, "path", None) != PATH for route in app.routes)
+    async with client(app, "http://localhost") as local, client(app, PHONE) as public:
+        assert (await local.post(PATH, headers=AUTH, content=unread())).status_code == 404
+        assert (await public.post(PATH, headers=AUTH, content=unread())).status_code == 400
     assert await count(sessions, ApplePayload) == 0
 
 
-async def test_missing_or_short_token_file_is_503(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, token=None)
-    async with client(application) as http:
-        missing = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-    assert missing.status_code == 503
-    assert missing.json()["detail"] == "receiver token not configured"
-    short = build(monkeypatch, sessions, tmp_path, token="too-short")
-    async with client(short) as http:
-        response = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer("too-short"))
-    assert response.status_code == 503
+@pytest.mark.parametrize(
+    "contents", [None, b"short", b"x" * 2000, b"\xff", b" space is invalid ", "fifo", "link"]
+)
+async def test_configured_unusable_token_fails_closed(monkeypatch, sessions, tmp_path, contents):
+    app, file = build(monkeypatch, sessions, tmp_path)
+    file.unlink()
+    if contents == "fifo":
+        os.mkfifo(file)
+    elif contents == "link":
+        target = file.with_suffix(".target")
+        target.write_text(TOKEN)
+        file.symlink_to(target)
+    elif isinstance(contents, bytes):
+        file.write_bytes(contents)
+    async with client(app) as phone:
+        reply = await phone.post(PATH, headers=AUTH, content=unread())
+    assert reply.status_code == 503 and TOKEN not in reply.text
     assert await count(sessions, ApplePayload) == 0
 
 
 @pytest.mark.parametrize(
     "headers",
     [
-        {},
-        {"Authorization": "Bearer wrong-token-" + "y" * 30},
-        {"Authorization": TOKEN},
-        {"Authorization": f"Basic {TOKEN}"},
+        [],
+        [("Authorization", f"Bearer {UI_TOKEN}")],
+        [("Authorization", GOOGLE_AUTH)],
+        [("Authorization", f"Basic {TOKEN}")],
+        [("Authorization", f"Bearer  {TOKEN}")],
+        [("Authorization", f"Bearer {TOKEN} ")],
+        [("Authorization", f"Bearer {TOKEN}, Bearer {TOKEN}")],
+        [("Authorization", f"Bearer {TOKEN}"), ("Authorization", f"Bearer {TOKEN}")],
     ],
 )
-async def test_missing_or_wrong_token_is_401(monkeypatch, sessions, tmp_path, headers):
-    application = build(monkeypatch, sessions, tmp_path)
-    async with client(application) as http:
-        response = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=headers)
-    assert response.status_code == 401
-    assert await count(sessions, ApplePayload) == 0
-
-
-async def test_duplicate_authorization_headers_are_refused(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path)
-    async with client(application) as http:
-        response = await http.post(
-            APPLE_RECEIVER_PATH,
-            content=BODY,
-            headers=[("Authorization", f"Bearer {TOKEN}"), ("Authorization", f"Bearer {TOKEN}")],
-        )
-    assert response.status_code == 401
-
-
-async def test_authorized_body_is_archived_normalized_and_kept_once(
-    monkeypatch, sessions, tmp_path, caplog
+async def test_ui_session_and_malformed_credentials_do_not_authorize(
+    monkeypatch, sessions, tmp_path, headers
 ):
-    caplog.set_level(logging.INFO)
-    application = build(monkeypatch, sessions, tmp_path)
-    headers = {**bearer(), "automation-name": "Synthetic automation", "session-id": "s-1"}
-    async with client(application) as http:
-        first = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=headers)
-        again = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=headers)
-    assert first.status_code == 200, first.text
-    result = first.json()
-    assert result["status"] == "ok"
-    assert result["records"] == 2 and result["new"] == 2
-    assert result["rows"] >= 1
-    assert set(result) == {"status", "records", "new", "rows", "skipped", "invalid"}
-    assert first.headers["cache-control"] == "no-store"
-    assert again.status_code == 200
-    assert again.json() == {
-        "status": "duplicate",
-        "records": 0,
-        "new": 0,
-        "rows": 0,
-        "skipped": 0,
-        "invalid": 0,
-    }
-    assert await count(sessions, ApplePayload) == 1
-    assert await count(sessions, AppleRawRecord) == 2
-    async with sessions() as session:
-        payload = (await session.scalars(select(ApplePayload))).one()
-        imports = (await session.scalars(select(AppleImport))).all()
-    assert payload.body == BODY
-    assert payload.headers["automation-name"] == "Synthetic automation"
-    assert not any(name.lower() == "authorization" for name in payload.headers)
-    assert [(item.channel, item.origin, item.status) for item in imports] == [
-        ("hae", "receiver", "done")
-    ]
-    assert imports[0].records_new == 2
-    # Neither the token nor the body reaches the log.
-    assert TOKEN not in caplog.text
-    assert "step_count" not in caplog.text
-
-
-async def test_changed_day_total_adds_a_version(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path)
-    async with client(application) as http:
-        first = await http.post(
-            APPLE_RECEIVER_PATH, content=hae_body(metrics=[hae_steps(1000)]), headers=bearer()
-        )
-        later = await http.post(
-            APPLE_RECEIVER_PATH, content=hae_body(metrics=[hae_steps(2500)]), headers=bearer()
-        )
-    assert first.json()["new"] == later.json()["new"] == 1
-    assert await count(sessions, ApplePayload) == 2
-    assert await count(sessions, AppleRawRecord) == 2
-
-
-async def test_body_over_the_limit_is_413(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, apple_receiver_max_body_bytes=1024 * 1024)
-    big = hae_body(metrics=[hae_steps()], padding=["x" * 1024] * 1100)
-    async with client(application) as http:
-        declared = await http.post(APPLE_RECEIVER_PATH, content=big, headers=bearer())
-
-        async def chunks():
-            for offset in range(0, len(big), 64 * 1024):
-                yield big[offset : offset + 64 * 1024]
-
-        streamed = await http.post(APPLE_RECEIVER_PATH, content=chunks(), headers=bearer())
-    assert declared.status_code == streamed.status_code == 413
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    cookie = f"{COOKIE_NAME}={app.state.ui_sessions.issue()}"
+    async with client(app) as phone:
+        reply = await phone.post(PATH, headers=[*headers, ("Cookie", cookie)], content=unread())
+    assert reply.status_code == 401
     assert await count(sessions, ApplePayload) == 0
 
 
-@pytest.mark.parametrize("body", [b"{not json", b'{"data": []}', b"[1, 2]", b"\xff\xfe"])
-async def test_invalid_body_is_400_and_kept_as_evidence(monkeypatch, sessions, tmp_path, body):
-    application = build(monkeypatch, sessions, tmp_path)
-    async with client(application) as http:
-        response = await http.post(APPLE_RECEIVER_PATH, content=body, headers=bearer())
-        again = await http.post(APPLE_RECEIVER_PATH, content=body, headers=bearer())
-    assert response.status_code == 400
-    assert again.json()["status"] == "duplicate"
-    async with sessions() as session:
-        payload = (await session.scalars(select(ApplePayload))).one()
-        imports = (await session.scalars(select(AppleImport))).all()
-    assert payload.body == body
-    assert [(item.status, item.origin) for item in imports] == [("failed", "receiver")]
-    assert imports[0].error
+@pytest.mark.parametrize("collision", [UI_TOKEN, GOOGLE_AUTH.split()[1], GOOGLE_AUTH])
+async def test_configured_token_must_be_dedicated(monkeypatch, sessions, tmp_path, collision):
+    app, file = build(monkeypatch, sessions, tmp_path)
+    file.write_text(collision)
+    async with client(app) as phone:
+        assert (await phone.post(PATH, content=unread())).status_code == 503
 
 
-async def test_unauthorized_flood_cannot_starve_the_phone(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, apple_receiver_requests_per_minute=2)
-    async with client(application) as http:
-        refused = [
-            (await http.post(APPLE_RECEIVER_PATH, content=BODY)).status_code for _ in range(3)
-        ]
-        allowed = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-    assert refused == [401, 401, 429]
-    assert allowed.status_code == 200
-    assert application.state.apple_limits.unauthorized.rejected == 1
+async def test_apple_bearer_cannot_open_private_api_or_google(monkeypatch, sessions, tmp_path):
+    google = "https://google-fixture.example"
+    app, _ = build(
+        monkeypatch,
+        sessions,
+        tmp_path,
+        healthos_sources="google,apple",
+        google_health_webhook_endpoint_uri=google + "/webhooks/google-health",
+    )
+    monkeypatch.setattr(app.state.runtime.webhook_status, "record", AsyncMock())
+    async with client(app, "http://localhost") as local, client(app, google) as external:
+        assert (await local.get("/api/apple/status", headers=AUTH)).status_code == 401
+        reply = await external.post("/webhooks/google-health", headers=AUTH, content=unread())
+        assert reply.status_code == 401
 
 
-async def test_authorized_budget_is_enforced_too(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, apple_receiver_requests_per_minute=1)
-    async with client(application) as http:
-        first = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-        second = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-    assert first.status_code == 200
-    assert second.status_code == 429
-    assert "retry-after" in second.headers
+@pytest.mark.parametrize("length", [None, "1", str(MIB)])
+async def test_stream_enforces_apple_ceiling_even_underreported(
+    monkeypatch, sessions, tmp_path, length
+):
+    app, _ = build(monkeypatch, sessions, tmp_path, apple_receiver_max_body_bytes=MIB)
+    headers = AUTH | ({"Content-Length": length} if length else {})
+
+    async def stream():
+        yield b"x" * (MIB // 2)
+        yield b"x" * (MIB // 2 + 1)
+        pytest.fail("receiver kept consuming after crossing the body limit")
+
+    async with client(app) as phone:
+        assert (await phone.post(PATH, headers=headers, content=stream())).status_code == 413
+    assert await count(sessions, ApplePayload) == 0
 
 
-async def test_public_host_reaches_only_the_receiver(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path)
-    async with client(application, "https://apple.example") as http:
-        hook = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-        status = await http.get("/api/apple/status")
-        upload = await http.post(
-            "/api/apple/import", content=b"x", headers={"X-HealthOS-Request": "1"}
-        )
-        wrong_method = await http.get(APPLE_RECEIVER_PATH)
-        google = await http.post("/webhooks/google-health", json={"type": "verification"})
-    assert hook.status_code == 200
-    assert status.status_code == upload.status_code == wrong_method.status_code == 400
-    assert google.status_code == 400
+@pytest.mark.parametrize(("length", "status"), [(str(MIB + 1), 413), ("-1", 400), ("1, 1", 400)])
+async def test_declared_length_is_screened_without_reading(
+    monkeypatch, sessions, tmp_path, length, status
+):
+    app, _ = build(monkeypatch, sessions, tmp_path, apple_receiver_max_body_bytes=MIB)
+    async with client(app) as phone:
+        reply = await phone.post(PATH, headers=AUTH | {"Content-Length": length}, content=unread())
+    assert reply.status_code == status
 
 
-async def test_receiver_skips_the_ui_login_but_keeps_its_own_token(monkeypatch, sessions, tmp_path):
-    application = build(monkeypatch, sessions, tmp_path, app_ui_token=UI_TOKEN)
-    async with client(application) as http:
-        hook = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer())
-        ui_token_only = await http.post(APPLE_RECEIVER_PATH, content=BODY, headers=bearer(UI_TOKEN))
-        anonymous = await http.post(APPLE_RECEIVER_PATH, content=BODY)
-        status = await http.get("/api/apple/status")
-        status_with_receiver_token = await http.get("/api/apple/status", headers=bearer())
-    assert hook.status_code == 200
-    # The UI token is not the receiver's token, and the receiver answers for itself.
-    assert ui_token_only.status_code == anonymous.status_code == 401
-    assert anonymous.json()["detail"] == "Invalid receiver authorization"
-    # Every other private route still needs the UI token; the receiver token opens nothing.
-    assert status.status_code == status_with_receiver_token.status_code == 401
-    assert status.json()["detail"] == "auth_required"
+async def test_oversized_length_allocates_no_body_buffer_before_authentication(
+    monkeypatch, sessions, tmp_path
+):
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    at_limit = {"Content-Length": str(32 * MIB)}
+    over_limit = {"Content-Length": str(32 * MIB + 1)}
+    async with client(app) as phone:
+        tracemalloc.start()
+        try:
+            denied = await phone.post(PATH, headers=at_limit, content=unread())
+            denied_oversized = await phone.post(PATH, headers=over_limit, content=unread())
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert denied.status_code == denied_oversized.status_code == 401
+        assert peak < 2 * MIB
+        accepted_auth = await phone.post(PATH, headers=over_limit | AUTH, content=unread())
+        assert accepted_auth.status_code == 413
+    assert await count(sessions, ApplePayload) == 0
+
+
+@pytest.mark.parametrize("headers", [{}, OTHER_AUTH], ids=["no-credential", "wrong-bearer"])
+async def test_unauthorized_burst_leaves_the_default_delivery_quota(
+    monkeypatch, sessions, tmp_path, headers
+):
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    body = payload()
+    async with client(app) as phone:
+        for _ in range(30):
+            assert (await phone.post(PATH, headers=headers, content=unread())).status_code == 401
+        refused = await phone.post(PATH, headers=headers, content=unread())
+        assert refused.status_code == 429
+        accepted = await phone.post(PATH, headers=AUTH, content=body)
+        assert accepted.status_code == 200 and accepted.json() == {"status": "ok"}
+        for _ in range(29):
+            duplicate = await phone.post(PATH, headers=AUTH, content=body)
+            assert duplicate.status_code == 200 and duplicate.json() == {"status": "duplicate"}
+        token_read = Mock(side_effect=AssertionError("both budgets are exhausted"))
+        monkeypatch.setattr(apple_receiver, "read_receiver_token", token_read)
+        refused = await phone.post(PATH, headers=AUTH, content=unread())
+        assert refused.status_code == 429 and 1 <= int(refused.headers["retry-after"]) <= 60
+        token_read.assert_not_called()
+    assert await count(sessions, ApplePayload) == 1
+
+
+async def test_token_rotation_is_immediate_and_does_not_reset_budgets(
+    monkeypatch, sessions, tmp_path
+):
+    app, path = build(monkeypatch, sessions, tmp_path, apple_receiver_requests_per_minute=2)
+    replacement = path.with_suffix(".next")
+    replacement.write_text(OTHER_TOKEN + "\n")
+    replacement.chmod(0o600)
+    async with client(app) as phone:
+        assert (await phone.post(PATH, headers=AUTH, content=payload())).status_code == 200
+        assert (await phone.post(PATH, headers=OTHER_AUTH, content=unread())).status_code == 401
+        assert (await phone.post(PATH, headers=OTHER_AUTH, content=unread())).status_code == 401
+        replacement.replace(path)
+        assert (await phone.post(PATH, headers=AUTH, content=unread())).status_code == 429
+        assert (await phone.post(PATH, headers=OTHER_AUTH, content=payload())).json() == {
+            "status": "duplicate"
+        }
+        assert (await phone.post(PATH, headers=OTHER_AUTH, content=unread())).status_code == 429
+    assert await count(sessions, ApplePayload) == 1
+
+
+@pytest.mark.parametrize("sources", ["apple", "apple,google"])
+async def test_missing_bearer_budget_precedes_token_read_compare_and_body(
+    monkeypatch, sessions, tmp_path, sources
+):
+    app, _ = build(
+        monkeypatch,
+        sessions,
+        tmp_path,
+        healthos_sources=sources,
+        apple_receiver_requests_per_minute=3,
+        webhook_requests_per_minute=1,
+    )
+    async with client(app) as phone:
+        for _ in range(3):
+            assert (await phone.post(PATH, content=unread())).status_code == 401
+        token_read = Mock(side_effect=AssertionError("rate refusal accessed the token file"))
+        compare = Mock(side_effect=AssertionError("rate refusal compared a token"))
+        monkeypatch.setattr(apple_receiver, "read_receiver_token", token_read)
+        monkeypatch.setattr(apple_receiver, "token_matches", compare)
+        refused = await phone.post(PATH, content=unread())
+        assert refused.status_code == 429
+        assert 1 <= int(refused.headers["retry-after"]) <= 60
+        token_read.assert_not_called()
+        compare.assert_not_called()
+    assert await count(sessions, ApplePayload) == 0
+
+
+@pytest.mark.parametrize("hold_at", ["stream", "processing"])
+async def test_single_delivery_rejects_overlap_before_reading_body(
+    monkeypatch, sessions, tmp_path, hold_at
+):
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = receiver_service.receive_hae
+    body = payload()
+
+    async def hold():
+        entered.set()
+        await release.wait()
+
+    async def stream():
+        yield body[:1]
+        if hold_at == "stream":
+            await hold()
+        yield body[1:]
+
+    async def receive(sessions, body, headers):
+        if hold_at == "processing":
+            await hold()
+        return await original(sessions, body, headers)
+
+    monkeypatch.setattr(receiver_service, "receive_hae", receive)
+    async with client(app) as phone:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            first = group.create_task(phone.post(PATH, headers=AUTH, content=stream()))
+            await entered.wait()
+            assert (await phone.post(PATH, content=unread())).status_code == 401
+            busy = await phone.post(PATH, headers=AUTH, content=unread())
+            assert busy.status_code == 503 and busy.headers["retry-after"] == "30"
+            assert await count(sessions, ApplePayload) == 0
+            release.set()
+        assert first.result().json() == {"status": "ok"}
+        retry = await phone.post(PATH, headers=AUTH, content=body)
+        assert retry.status_code == 200 and retry.json() == {"status": "duplicate"}
+
+
+async def test_incomplete_body_times_out_and_releases_the_delivery_slot(
+    monkeypatch, sessions, tmp_path
+):
+    app, _ = build(monkeypatch, sessions, tmp_path)
+    monkeypatch.setattr(apple_receiver, "BODY_READ_TIMEOUT_SECONDS", 0.05)
+    body = payload()
+    received_prefix = False
+    cancelled = asyncio.Event()
+
+    async def stalled_receive():
+        nonlocal received_prefix
+        if not received_prefix:
+            received_prefix = True
+            return {"type": "http.request", "body": body[:5], "more_body": True}
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def slow_app(scope, receive, send):
+        await app(scope, stalled_receive, send)
+
+    async with client(slow_app) as slow, client(app) as phone, asyncio.timeout(5):
+        timed_out = await slow.post(PATH, headers=AUTH, content=body)
+        assert timed_out.status_code == 408 and cancelled.is_set()
+        assert timed_out.json() == {"detail": "İstek gövdesi zamanında tamamlanmadı."}
+        assert timed_out.headers["cache-control"] == "no-store"
+        for table in (ApplePayload, AppleRawRecord, AppleImport):
+            assert await count(sessions, table) == 0
+        accepted = await phone.post(PATH, headers=AUTH, content=body)
+        assert accepted.status_code == 200 and accepted.json() == {"status": "ok"}
+        for table in (ApplePayload, AppleRawRecord, AppleImport):
+            assert await count(sessions, table) == 1

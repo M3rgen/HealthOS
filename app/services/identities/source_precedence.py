@@ -33,6 +33,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import groupby
 from typing import Any
 
 from app.core.config import Settings, get_settings
@@ -84,6 +85,10 @@ LABELS: dict[str, str] = {
     MANUAL: "Manuel",
     DEMO: "Örnek veri",
 }
+
+
+def known_source(source: str) -> bool:
+    return source in LABELS
 
 
 def label(source: str | None) -> str | None:
@@ -236,10 +241,12 @@ class _SessionIndex:
 
     Each node retains the largest ends of two distinct sources. Excluding one source
     still leaves an exact maximum, so even dense same-source inputs prune immediately.
-    Removing visited sessions lets a graph search find components without listing edges.
+    Entries can be removed during discovery or enabled as primaries are selected.
     """
 
-    def __init__(self, items: Mapping[str, Observation], keys: Sequence[str]) -> None:
+    def __init__(
+        self, items: Mapping[str, Observation], keys: Sequence[str], *, active: bool = True
+    ) -> None:
         self.sessions = [
             (item.start, item.end, item.source, key)
             for key in keys
@@ -249,10 +256,11 @@ class _SessionIndex:
         self.positions = {key: i for i, (_, _, _, key) in enumerate(self.sessions)}
         self.size = 1 << (len(self.sessions) - 1).bit_length() if self.sessions else 1
         self.tree: list[tuple[tuple[datetime, str], ...]] = [()] * (2 * self.size)
-        for i, (_, end, source, _) in enumerate(self.sessions):
-            self.tree[self.size + i] = ((end, source),)
-        for node in range(self.size - 1, 0, -1):
-            self._refresh(node)
+        if active:
+            for i, (_, end, source, _) in enumerate(self.sessions):
+                self.tree[self.size + i] = ((end, source),)
+            for node in range(self.size - 1, 0, -1):
+                self._refresh(node)
 
     def _refresh(self, node: int) -> None:
         candidates = sorted((*self.tree[2 * node], *self.tree[2 * node + 1]), reverse=True)
@@ -264,11 +272,13 @@ class _SessionIndex:
                 break
         self.tree[node] = tuple(best)
 
-    def remove(self, key: str) -> None:
+    def set_active(self, key: str, *, active: bool) -> None:
         if key not in self.positions:
             return
-        node = self.size + self.positions[key]
-        self.tree[node] = ()
+        index = self.positions[key]
+        _, end, source, _ = self.sessions[index]
+        node = self.size + index
+        self.tree[node] = ((end, source),) if active else ()
         while node > 1:
             node //= 2
             self._refresh(node)
@@ -307,29 +317,56 @@ def _session_groups(items: Mapping[str, Observation], devices: Sequence[str]) ->
         if seed not in unseen:
             continue
         unseen.remove(seed)
-        index.remove(seed)
+        index.set_active(seed, active=False)
         members = [seed]
         # Appending discoveries visits the component without recursion or queue copies.
         for key in members:
             while (neighbor := index.first(items[key], other_source=True)) is not None:
-                index.remove(neighbor)
+                index.set_active(neighbor, active=False)
                 unseen.remove(neighbor)
                 members.append(neighbor)
         groups.append(members)
     return groups
 
 
+def _place_group(
+    items: Mapping[str, Observation],
+    members: Sequence[str],
+    ranks: Mapping[str, int],
+) -> dict[str, SessionPlacement]:
+    index = _SessionIndex(items, members, active=False)
+    holders: dict[str, str] = {}
+    primary: dict[str, list[Observation]] = {}
+    for _, peers in groupby(sorted(members, key=ranks.__getitem__), key=ranks.__getitem__):
+        added = []
+        for key in peers:
+            holder = index.first(items[key])
+            if holder is None:
+                added.append(key)
+                primary[key] = []
+            else:
+                holders[key] = holder
+        for key in added:
+            index.set_active(key, active=True)
+    placements = {}
+    for key in members:
+        if key in holders:
+            holder = holders[key]
+            primary[holder].append(items[key])
+            placements[key] = SessionPlacement(SECONDARY, holder)
+    for key, alternatives in primary.items():
+        placements[key] = SessionPlacement(PRIMARY, None, tuple(alternatives))
+    return placements
+
+
 def resolve_sessions(
     sessions: Sequence[Observation], policy: Policy | None = None
 ) -> dict[str, SessionPlacement]:
-    """Place each device session (``record_id`` -> placement) under the activity policy.
+    """Place sessions under the activity policy without suppressing through a bridge.
 
-    Sessions of different sources whose times overlap form one conflict group (overlap is
-    transitive: a long Garmin run that touches two Fitbit auto-detected walks groups all
-    three). In a group the sessions of the best-ranked source present are ``primary``; every
-    other session is ``secondary`` and listed as an alternative of the primary it overlaps
-    with (the first one, by start time). Sessions of one source never conflict with each
-    other, and a ``MANUAL`` session is always primary on its own.
+    Within each overlap component, process ranks from highest to lowest. A session
+    attaches to the first directly overlapping higher-ranked primary by start time.
+    Sessions of the same rank are considered together. Manual entries stand alone.
     """
     policy = policy or Policy.from_settings()
     items = {item.record_id: item for item in sessions if item.record_id is not None}
@@ -338,23 +375,12 @@ def resolve_sessions(
         return items[key].start or datetime.min, key
 
     devices = sorted((key for key, item in items.items() if item.source != MANUAL), key=order)
-    placements: dict[str, SessionPlacement] = {
+    ranks = {key: policy.rank(items[key].source, ACTIVITY) for key in devices}
+    placements = {
         key: SessionPlacement(PRIMARY) for key, item in items.items() if item.source == MANUAL
     }
     for members in _session_groups(items, devices):
-        rank = {key: policy.rank(items[key].source, ACTIVITY) for key in members}
-        best = min(rank.values())
-        primaries = sorted((key for key in members if rank[key] == best), key=order)
-        held: dict[str, list[Observation]] = {key: [] for key in primaries}
-        primary_index = _SessionIndex(items, primaries)
-        for key in sorted((key for key in members if rank[key] != best), key=order):
-            holder = primary_index.first(items[key])
-            if holder is None:
-                holder = primaries[0]
-            held[holder].append(items[key])
-            placements[key] = SessionPlacement(SECONDARY, holder)
-        for primary in primaries:
-            placements[primary] = SessionPlacement(PRIMARY, None, tuple(held[primary]))
+        placements.update(_place_group(items, sorted(members, key=order), ranks))
     return placements
 
 

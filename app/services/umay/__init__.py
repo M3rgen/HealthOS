@@ -19,6 +19,10 @@ if TYPE_CHECKING:
         codex_runtime_probe,
         codex_runtime_rpc,
         health_transfer,
+        plugin_bridge_probe,
+        plugin_capabilities,
+        plugin_tools,
+        plugin_transfer,
     )
 
 __all__ = [
@@ -35,6 +39,10 @@ __all__ = [
     "codex_runtime_probe",
     "codex_runtime_rpc",
     "health_transfer",
+    "plugin_bridge_probe",
+    "plugin_capabilities",
+    "plugin_tools",
+    "plugin_transfer",
 ]
 
 

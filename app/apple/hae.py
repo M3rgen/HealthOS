@@ -1,29 +1,26 @@
 """Records of a Health Auto Export (iOS app) REST API request body.
 
-The app posts ``{"data": {"metrics": [...], "workouts": [...], ...}}`` (format documented at
-https://help.healthyapps.dev/en/health-auto-export/export-format; the parser follows the
-documented field names, it was not checked against a real device's payload). Each metric
-data point becomes one record (kind ``hae-metric``, type the metric's snake_case ``name``)
-and each workout one record (kind ``hae-workout``). Every other array (``stateOfMind``,
-``ecg``, ``medications``, ``symptoms``, ``cycleTracking``, ``heartRateNotifications`` and
-anything newer) is counted in ``skipped``: the receiver keeps the whole body in
-``apple_payloads``, so nothing is lost. Malformed items are counted in ``invalid``; only a
-body that is not a JSON object with a ``data`` object is refused.
+A UTF-8 document contains a data object with metric points and workouts. The parser
+returns one raw record per point or workout, counts unsupported sections in skipped,
+and counts malformed items in invalid. The caller retains the original request bytes.
+Duplicate keys, unpaired Unicode surrogates, non-finite numbers and malformed JSON are refused.
 
-Identity: a metric point's key is built from its metric, the automation's aggregation
-header and the point's time fields and source (and a text ``value``, as sleep stages use),
-never from its quantities. The app re-sends a running day total with a larger ``qty``:
-same key, another body digest, so the archive keeps it as a newer version.
+A metric identity includes its type, aggregation header, timestamps, source and text
+stage. A running total can change its quantity and body digest while keeping its key.
 """
 
 from __future__ import annotations
 
+import json
+import math
+import re
+from codecs import BOM_UTF8
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.apple.records import (
+from .records import (
     HAE,
     HAE_METRIC,
     HAE_WORKOUT,
@@ -31,7 +28,6 @@ from app.apple.records import (
     identity_key,
     parse_apple_date,
 )
-from app.google_health.strict_json import StrictJsonError, loads_object
 
 AGGREGATION_HEADER = "automation-aggregation"
 _START_FIELDS = ("start", "startDate", "sleepStart", "inBedStart", "date")
@@ -72,17 +68,65 @@ def _header(headers: Mapping[str, str] | None, name: str) -> str | None:
     return None
 
 
+_UNSTORABLE_TEXT = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _check_text(value: object) -> None:
+    # json.loads combines valid surrogate pairs. A remaining surrogate has no UTF-8
+    # encoding for the canonical record hash. PostgreSQL cannot store a decoded NUL.
+    # Nested objects already ran their hook.
+    if isinstance(value, str) and _UNSTORABLE_TEXT.search(value):
+        raise HaeFormatError("Health Auto Export body is not valid JSON (unicode)")
+    if isinstance(value, list):
+        for item in value:
+            _check_text(item)
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise HaeFormatError("Health Auto Export body is not valid JSON (duplicate_key)")
+        _check_text(key)
+        _check_text(value)
+        result[key] = value
+    return result
+
+
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise HaeFormatError("Health Auto Export body is not valid JSON (constant)")
+    return value
+
+
 def _load(body: bytes) -> dict[str, Any]:
     if b"\x00" in body:
         raise HaeFormatError("Health Auto Export body is not UTF-8 JSON")
+    # Preserve acceptance of a UTF-8 BOM while decoding the body only once.
+    encoded = memoryview(body)[len(BOM_UTF8) :] if body.startswith(BOM_UTF8) else body
     try:
-        body.decode("utf-8")
+        document = str(encoded, "utf-8")
     except UnicodeDecodeError:
         raise HaeFormatError("Health Auto Export body is not UTF-8 JSON") from None
     try:
-        return loads_object(body, allow_error=True)
-    except StrictJsonError as error:
-        raise HaeFormatError(f"Health Auto Export body is not valid JSON ({error.kind})") from None
+        data = json.loads(
+            document,
+            object_pairs_hook=_unique_object,
+            parse_float=_finite_number,
+            parse_constant=_finite_number,
+        )
+    except HaeFormatError:
+        raise
+    except (ValueError, RecursionError):
+        # JSONDecodeError retains the document. Leave the exception handler before
+        # raising the sanitized error, so no parser exception is chained to it.
+        pass
+    else:
+        if not isinstance(data, dict):
+            raise HaeFormatError("Health Auto Export body is not valid JSON (not_object)")
+        return data
+    raise HaeFormatError("Health Auto Export body is not valid JSON (invalid)")
 
 
 def parse_hae(body: bytes, headers: Mapping[str, str] | None = None) -> HaeResult:
@@ -92,6 +136,7 @@ def parse_hae(body: bytes, headers: Mapping[str, str] | None = None) -> HaeResul
     if not isinstance(data, dict):
         raise HaeFormatError("Health Auto Export body has no 'data' object")
     aggregation = _header(headers, AGGREGATION_HEADER)
+    _check_text(aggregation)
     result = HaeResult(records=[])
     for name, value in data.items():
         if name == "metrics":

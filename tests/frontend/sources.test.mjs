@@ -34,12 +34,12 @@ test('source UI uses the active list and blocks absent Google actions', () => {
   assert.equal(sourceEnabled({}, 'garmin'), false);
 });
 
-test('a selected source without its importer reads "Kurulu değil", not "Seçili"', () => {
-  const missing = { active_sources: ['apple'], configuration: 'healthy', reasons: ['apple_importer_not_installed'] };
-  assert.deepEqual(sourceDetails(missing).at(-1), ['Apple Sağlık', 'Kurulu değil']);
-  const installed = { active_sources: ['apple'], configuration: 'healthy', reasons: [] };
-  assert.deepEqual(sourceDetails(installed).at(-1), ['Apple Sağlık', 'Seçili']);
-  assert.deepEqual(sourceDetails({ active_sources: [], reasons: ['apple_importer_not_installed'] }).at(-1), ['Apple Sağlık', 'Bağlı değil']);
+test('Apple connection describes the first import, the last success and the archive count', () => {
+  const health = { active_sources: ['apple'], apple: { enabled: true, last_import_at: null, raw_records: 0 } };
+  assert.deepEqual(sourceDetails(health).at(-1), ['Apple Sağlık', 'Seçili · Henüz içe aktarma yok · 0 kayıt']);
+  const imported = { ...health, apple: { ...health.apple, last_import_at: '2026-10-16T14:21:00Z', raw_records: 17 } };
+  assert.match(sourceDetails(imported).at(-1)[1], /^Seçili · son içe aktarma .*14:21 · 17 kayıt$/);
+  assert.deepEqual(sourceDetails({ ...imported, active_sources: [] }).at(-1), ['Apple Sağlık', 'Bağlı değil']);
 });
 
 test('Garmin details append the key permission warning only when reported', () => {

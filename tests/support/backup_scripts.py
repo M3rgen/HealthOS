@@ -61,8 +61,12 @@ def sandbox(tmp_path: Path):
     df = bin_dir / "df"
     df.write_text(FAKE_DF, encoding="utf-8")
     df.chmod(0o755)
-    # gpg-agent's socket path must be short; pytest's macOS tmp_path is too long.
-    gnupg = Path(tempfile.mkdtemp(prefix="hos-gpg-", dir="/tmp" if os.path.isdir("/tmp") else None))
+    # gpg-agent's socket path must be short; pytest's per-test tmp_path can be too long.
+    # /tmp is the shortest; a sandbox that forbids it falls back to TMPDIR.
+    try:
+        gnupg = Path(tempfile.mkdtemp(prefix="g", dir="/tmp"))
+    except OSError:
+        gnupg = Path(tempfile.mkdtemp(prefix="g"))
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
@@ -141,16 +145,8 @@ def run_with_env_file(
     # .env lives in the repository root; simulate it through a copy of the script tree.
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True)
-    shutil.copy(ROOT / "scripts" / "backup.sh", tree / "scripts" / "backup.sh")
-    shutil.copy(ROOT / "scripts" / "backup_env.sh", tree / "scripts")
-    shutil.copy(ROOT / "scripts" / "write_backup_status.py", tree / "scripts")
-    operations = Path("app/services/operations")
-    (tree / operations).mkdir(parents=True)
-    # Real packages prevent an editable install from supplying app from the worktree.
-    for package in (Path("app"), Path("app/services"), operations):
-        shutil.copy(ROOT / package / "__init__.py", tree / package)
-    for name in ("backup_status.py", "backup_files.py"):
-        shutil.copy(ROOT / operations / name, tree / operations)
+    for name in ("backup.sh", "backup_env.sh", "backup_files.py", "write_backup_status.py"):
+        shutil.copy(ROOT / "scripts" / name, tree / "scripts")
     (tree / ".env").write_text(content, encoding="utf-8")
     return subprocess.run(
         [BASH, str(tree / "scripts" / "backup.sh")],
@@ -236,6 +232,7 @@ printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
   *"df -Pk /var/lib/postgresql/data"*)
     [ -z "${FAIL_SPACE_QUERY:-}" ] || exit 1
+    printf '%s\\n' "Filesystem 1024-blocks Used Available Capacity Mounted on"
     printf '%s\\n' "${RESTORE_DF_OUTPUT-fake 999999999 1 104857600 1% /}" ;;
   *pg_database_size*)
     [ -z "${FAIL_SIZE_QUERY:-}" ] || exit 1

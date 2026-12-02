@@ -11,13 +11,25 @@ from support.postgres_reads import read_statements
 
 from app.models.health import Steps
 from app.models.state import RawHealthData
-from app.services.dashboard_views.dashboard_history import history_data
+from app.services.dashboard_views.dashboard_history import HistoryReading, history_data
 
 TODAY = date(2026, 9, 30)
 REVISION_READS = {
     "SELECT data_version, total_changes() FROM pragma_data_version",
     "SELECT pg_current_snapshot()::text, pg_current_xact_id_if_assigned()::text",
 }
+
+
+def step_packet_gate(sessions) -> int:
+    """Statements (and streamed rows) a Google step read adds by first asking the hour packets.
+
+    On PostgreSQL ``daily_values`` tries the step packets (app/services/readers/step_packets.py)
+    before raw data: one gated statement that streams one row, the gate's refusal while the
+    packets are unfilled, as in these tests. The bounds anchor carries the fill state in its own
+    statement, so only the page's step read pays this. SQLite has no packets and reads raw data
+    without asking.
+    """
+    return int(sessions.kw["bind"].dialect.name == "postgresql")
 
 
 @asynccontextmanager
@@ -116,5 +128,7 @@ async def measured_page(sessions, monkeypatch, **options):
             # Only PostgreSQL's own exported identifier, never an external input.
             await session.execute(text(f"SET TRANSACTION SNAPSHOT '{snapshot}'"))
         with counted_reads(sessions, monkeypatch) as (statements, rows):
-            page = await history_data(session, "steps", 1, "UTC", TODAY, **options)
+            page = await history_data(
+                session, "steps", 1, "UTC", TODAY, reading=HistoryReading(**options)
+            )
     return page, (len(read_statements(statements)), len(rows), sum(rows))

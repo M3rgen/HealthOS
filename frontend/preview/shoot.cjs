@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const fx = require('./fixtures.cjs');
+const { pluginRoutes } = require('./plugin-routes.cjs');
 const { rangeAnswer } = require('./synthetic-tiles.cjs');
 
 const VIEWPORTS = require('../../tests/browser/viewport-floors.json').sizes.map(([w, h]) => `${w}x${h}`);
@@ -81,8 +82,29 @@ const VIEWS = {
   },
   system: async (page) => {
     await page.locator('[data-page="system"]').click();
-    await page.locator('#sync-rows tr').first().waitFor({ state: 'attached' });
+    await page.locator('#devices-list .device-row').first().waitFor({ state: 'attached' });
   },
+  'apple-import': { scenario: 'apple', run: openAppleImport },
+  'apple-device': { scenario: 'apple', run: async page => {
+    await openAppleImport(page);
+    await page.locator('#devices-list .device-row:has(.device-name:text-is("iPhone SE")) .device-details').click();
+    await page.locator('#devices-dialog[open]').waitFor();
+  } },
+  'apple-progress': { scenario: 'apple-busy', run: async page => {
+    await openAppleImport(page);
+    await page.locator('#apple-import-progress').waitFor();
+    await showAppleActivity(page);
+  } },
+  'apple-conflict': { scenario: 'apple-conflict', run: async page => {
+    await openAppleImport(page);
+    await page.locator('#apple-import-file').setInputFiles({
+      name: 'fixture-export.xml', mimeType: 'application/xml', buffer: Buffer.from('<HealthData/>'),
+    });
+    await page.locator('#apple-import-start').click();
+    await page.locator('#apple-import-error:not(:empty)').waitFor();
+    await showAppleActivity(page);
+  } },
+  'apple-off': { scenario: 'apple-off', run: openDevices },
   sports: async (page) => {
     await page.locator('[data-page="sports"]').click();
     await page.locator('#workout-rows .workout-day').first().waitFor();
@@ -159,6 +181,10 @@ const VIEWS = {
     await page.locator('#history-rows .source-toggle').first().click();
     await page.locator('#history-rows .source-alternatives:not([hidden])').first().waitFor();
   } },
+  sdnn: { scenario: 'sdnn', run: async (page) => {
+    const badge = page.locator('#history-rows tr:not(.source-alternatives) .hrv-definition');
+    await badge.scrollIntoViewIfNeeded();
+  } },
   'empty-sports': { scenario: 'empty', run: async (page) => {
     await page.locator('[data-page="sports"]').click();
     await page.locator('.workouts-panel[data-empty]').waitFor();
@@ -227,18 +253,40 @@ async function openTrack(page) {
   await page.locator('.workout-chart svg').first().waitFor();
 }
 
+async function openDevices(page) {
+  await page.locator('[data-page="system"]').click();
+  const tab = page.locator('#system-tab-devices');
+  if (await tab.isVisible()) await tab.click();
+  await page.locator('#devices-list .device-row').first().waitFor();
+}
+
+async function openAppleImport(page) {
+  await openDevices(page);
+  await page.locator('#apple-import-history .device-row').first().waitFor();
+}
+
+async function showAppleActivity(page) {
+  if (await page.locator('#system-tab-devices').isVisible()) {
+    // Keep the first device row in view and give the active import more room.
+    await page.locator('#devices-list .device-row').first().evaluate(row => row.scrollIntoView({ block: 'start' }));
+  }
+}
+
 async function mock(page, base, problems, scenario) {
   const origin = new URL(base).origin;
   const data = { ...fx, ...fx.scenario(scenario) };
+  const plugins = pluginRoutes(data);
   const call = (value, q) => typeof value === 'function' ? value(q) : value;
   const json = (route, body, status = 200) => route.fulfill({ status, json: body });
   let planState = structuredClone(data.plan.state);
   let appearance = data.appearanceSettings; // per page: a PUT is read back by the next GET
+  let profile = data.userProfile; // likewise
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     if (url.origin !== origin) { problems.push(`remote request blocked: ${url.href}`); return route.abort(); }
     const p = url.pathname, q = url.searchParams;
+    if (p === '/api/plugins' || p.startsWith('/api/plugins/')) return plugins.handle(route, p, method);
     if (p === '/api/plan') return json(route, { ...data.plan, state: planState });
     if (p === '/api/plan/state') { planState = route.request().postDataJSON(); return json(route, planState); }
     if (p === '/health') return json(route, data.health);
@@ -257,6 +305,10 @@ async function mock(page, base, problems, scenario) {
     }
     if (p === '/api/dashboard/export.csv') return route.fulfill({ body: 'date,steps\n', contentType: 'text/csv' });
     if (p === '/api/settings/display') return json(route, { schema_version: 1, preferences: { timezone: 'UTC', motion: false }, updated_at: fx.NOW });
+    if (p === '/api/profile') {
+      if (method === 'PUT') profile = { ...route.request().postDataJSON(), updated_at: new Date().toISOString() };
+      return json(route, profile);
+    }
     if (p === '/api/settings/appearance') {
       if (method === 'PUT') appearance = { selection: route.request().postDataJSON(), updated_at: new Date().toISOString() };
       return json(route, appearance);
@@ -264,7 +316,9 @@ async function mock(page, base, problems, scenario) {
     if (p === '/api/sync/coverage') return json(route, call(data.coverage, q));
     if (p === '/api/webhooks/status') return json(route, data.webhookStatus);
     if (p === '/api/devices') return json(route, data.devices);
-    if (p === '/api/apple/status') return json(route, data.appleStatus);
+    if (p === '/api/garmin/status' && data.health.active_sources.includes('garmin')) return json(route, data.garminStatus);
+    if (p === '/api/apple/status' && data.health.active_sources.includes('apple')) return json(route, data.appleStatus);
+    if (p === '/api/apple/import' && method === 'POST' && scenario === 'apple-conflict') return json(route, { detail: 'Fixture conflict' }, 409);
     if (p === '/sync/status') return json(route, data.syncStatus);
     if (p === '/sync/all') return json(route, { status: 'accepted', data_types: ['steps'] }, 202);
     if (/^\/(api|sync|auth|docs|health|google-health)(\/|$)/.test(p)) { problems.push(`unmocked ${method} ${p}`); return json(route, { detail: 'preview: not mocked' }, 404); }
@@ -288,6 +342,7 @@ async function mock(page, base, problems, scenario) {
       setTimeout(() => ws.send(JSON.stringify({ type: 'done', status: 'completed' })), 120 + parts.length * 15);
     });
   });
+  return plugins;
 }
 
 async function measure(page) {
@@ -350,7 +405,7 @@ async function main() {
         const spec = typeof VIEWS[view] === 'function' ? { run: VIEWS[view] } : VIEWS[view];
         await mock(page, opt.base, problems, spec.scenario);
         await page.goto(opt.base, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => document.querySelectorAll('#history-rows tr').length === 7);
+        await page.waitForFunction(() => document.querySelectorAll('#history-rows tr:not(.source-alternatives)').length === 7);
         await page.evaluate(() => document.fonts.ready);
         // Narrow screens open on the Steps card and load the model only once Profile is shown (#473):
         // wait for it only where it is on screen, or every phone capture idles for the full 6 s.
@@ -394,5 +449,5 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-module.exports = { VIEWPORTS, LANGUAGES, README, args };
+module.exports = { VIEWPORTS, LANGUAGES, README, args, mock };
 if (require.main === module) main().catch((error) => { console.error(error); process.exit(2); });

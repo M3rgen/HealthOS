@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { createDashboardData, isDashboardPayload } from '../../frontend/src/dashboard-data.js';
+import { FIRST_LOAD_TIMEOUT_MS, createDashboardData, isDashboardPayload } from '../../frontend/src/dashboard-data.js';
+import { REQUEST_TIMEOUT_MS } from '../../frontend/src/api.js';
 import { createPolling } from '../../frontend/src/polling.js';
 import { state } from '../../frontend/src/state.js';
 
@@ -151,4 +152,22 @@ test('polling survives a failing tick and can be paused and stopped', async () =
   polling.stop();
   assert.equal(polling.running, false);
   assert.equal(timer, null);
+});
+
+test('until the first data the dashboard request waits longer than the API statement limit', async () => {
+  const timeouts = [];
+  let failed = true;
+  const { dashboard } = setup({
+    request: (url, _options, timeout) => {
+      timeouts.push(timeout);
+      return failed ? Promise.reject(new Error('timeout')) : Promise.resolve(good);
+    },
+  });
+  await dashboard.refresh();
+  failed = false;
+  await dashboard.refresh(); // still no data after the failure: a first load again
+  await dashboard.refresh(); // data on screen: the default limit
+  assert.deepEqual(timeouts, [FIRST_LOAD_TIMEOUT_MS, FIRST_LOAD_TIMEOUT_MS, undefined]);
+  assert.ok(FIRST_LOAD_TIMEOUT_MS > 60_000, 'longer than the 60 s statement limit of the reference install');
+  assert.ok(FIRST_LOAD_TIMEOUT_MS > REQUEST_TIMEOUT_MS);
 });

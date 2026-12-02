@@ -18,7 +18,7 @@ from app.db.contracts import SessionFactory
 from app.google_health.data_types import REGISTRY
 from app.services.archive.storage import store_records
 from app.services.dashboard_views.dashboard import dashboard_data
-from app.services.dashboard_views.dashboard_history import history_data
+from app.services.dashboard_views.dashboard_history import HistoryReading, history_data
 from app.services.dashboard_views.dashboard_workouts import list_workouts
 from app.services.identities.source_precedence import Policy
 from app.services.providers.ingestion_readers import ARCHIVES, google_heart
@@ -216,7 +216,12 @@ async def test_absent_read_capabilities_are_empty(sessions: SessionFactory) -> N
         assert data["charts"]["heart_rate"] == [None] * 24
         assert await list_workouts(session, DAY, ZoneInfo("UTC"), archives=()) == []
         history = await history_data(
-            session, "steps", 1, "UTC", DAY, archives=(ArchiveReaders("empty"),)
+            session,
+            "steps",
+            1,
+            "UTC",
+            DAY,
+            reading=HistoryReading(archives=(ArchiveReaders("empty"),)),
         )
         assert history["earliest_date"] is history["latest_date"] is None
         assert history["total_pages"] == 1
@@ -322,7 +327,9 @@ async def test_history_uses_third_archive_bounds_and_skips_absent_capabilities(
     archives = (*ARCHIVES, supported) if alongside_existing else (supported,)
     archives = (*archives, ArchiveReaders("no-boundary-capability"))
     async with sessions() as session:
-        history = await history_data(session, metric, 3, "UTC", DAY, archives=archives)
+        history = await history_data(
+            session, metric, 3, "UTC", DAY, reading=HistoryReading(archives=archives)
+        )
     assert history["total_pages"] == 3
     assert history["earliest_date"] == oldest and history["latest_date"] == DAY
     assert next(row for row in history["days"] if row["date"] == oldest.isoformat())["value"] == 123

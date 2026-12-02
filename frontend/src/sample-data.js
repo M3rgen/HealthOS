@@ -1,7 +1,7 @@
 // The synthetic sample data (`healthos demo`, /api/demo): offered where an empty installation has
 // no source that can fill it from here, announced by a banner while the dashboard shows it, and
 // removed in one click. Sample rows carry their own source code, DEMO (app/core/providers.py), so
-// the dashboard itself says when it shows them. Sistem › Bağlantı lists the three ways to get data.
+// the dashboard itself says when it shows them. Sistem › Bağlantı lists ways to get data.
 import { errorText, request } from './api.js';
 import { $, setText } from './dom.js';
 import { t } from './i18n/index.js';
@@ -81,16 +81,17 @@ function buildGuide() {
   const title = document.createElement('p');
   title.textContent = text.guideTitle;
   const list = document.createElement('ol');
-  list.append(way('Garmin', text.garmin, link), way('Google', text.google), way(text.name, text.sample, button));
-  list.lastElementChild?.append(status);
+  const sample = way(text.name, text.sample, button);
+  sample.append(status);
+  list.append(way('Garmin', text.garmin, link), way('Google', text.google), way(t.systemStatus.details.apple, text.apple), sample);
   guide.append(title, list);
-  return button;
+  return { button, sample };
 }
 
 const banner = $('sample-banner');
 const remove = $('sample-remove');
 const offer = $('overview-state-sample');
-const guideButton = buildGuide();
+const guide = buildGuide();
 setText(remove, text.remove);
 setText(offer, text.load);
 remove.addEventListener('click', () => change('DELETE', remove, $('sample-banner-text')));
@@ -107,6 +108,7 @@ export function paintSample(emptyOverview) {
   banner.hidden = !shown;
   if (shown && !remove.hasAttribute('aria-busy')) setText($('sample-banner-text'), text.banner);
   offer.hidden = !(emptyOverview && offered && !shown);
-  $('source-guide').hidden = !(offered || shown);
-  setText(guideButton, shown ? text.remove : text.load);
+  guide.sample.hidden = !(offered || shown);
+  $('source-guide').hidden = guide.sample.hidden && !sourceEnabled(state.health, 'apple');
+  setText(guide.button, shown ? text.remove : text.load);
 }

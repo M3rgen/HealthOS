@@ -112,7 +112,7 @@ function ConvertTo-UtcIso {
 }
 
 function Read-PreviousSuccess {
-    # Mirrors app.services.operations.backup_status.read_backup_status(): returns @{ State; Success }.
+    # Mirrors read_backup_status() in scripts/write_backup_status.py: returns @{ State; Success }.
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{ State = 'missing'; Success = $null } }
     try {

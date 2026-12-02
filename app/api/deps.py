@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Coroutine
+from io import BytesIO
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,12 +23,22 @@ def settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def require_budget(budget: RequestBudget) -> None:
-    retry_after = budget.retry_after()
+def _require_available(retry_after: int | None) -> None:
     if retry_after is not None:
         raise HTTPException(
             429, "Çok fazla istek. Lütfen bekleyin.", headers={"Retry-After": str(retry_after)}
         )
+
+
+def require_budget(budget: RequestBudget) -> None:
+    _require_available(budget.retry_after())
+
+
+def require_either_budget(first: RequestBudget, second: RequestBudget) -> None:
+    """Check admission before credential lookup, without spending either budget."""
+    first_delay = first.retry_after(consume=False)
+    if first_delay is not None and (second_delay := second.retry_after(consume=False)) is not None:
+        _require_available(min(first_delay, second_delay))
 
 
 def require_webhook_budget(request: Request, *, authorized: bool) -> None:
@@ -123,9 +134,10 @@ async def bounded_body(
             raise HTTPException(400, "Invalid Content-Length")
         if int(lengths[0]) > limit:
             raise HTTPException(413, detail)
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > limit:
-            raise HTTPException(413, detail)
-        body.extend(chunk)
-    return bytes(body)
+    with BytesIO() as body:
+        async for chunk in request.stream():
+            if body.tell() + len(chunk) > limit:
+                raise HTTPException(413, detail)
+            body.write(chunk)
+        # BytesIO can hand off its backing bytes without a full-buffer copy.
+        return body.getvalue()

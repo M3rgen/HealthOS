@@ -1,4 +1,5 @@
-# Secret-free template. Render placeholders into an untracked host-level config.
+# Google-only default. Stage operator-approved receivers with scripts/render_receiver_ingress.py.
+# Render these placeholders into the host-level config and preserve the original Host.
 tunnel: ${CLOUDFLARE_TUNNEL_ID}
 credentials-file: ${CLOUDFLARED_CREDENTIALS_FILE}
 

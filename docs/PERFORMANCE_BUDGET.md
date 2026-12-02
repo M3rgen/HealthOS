@@ -9,11 +9,19 @@ Measurement (November 11, 2026, Node 26, locked Vite 8.3.1, offline dependencies
 
 | Group | Measured bytes | Measured + 5% | Historical ceiling | Enforced limit |
 | --- | ---: | ---: | ---: | ---: |
-| Initial JS gzip | 48,866 | 51,310 | 60,000 | 51,310 |
+| Initial JS gzip | 50,560 | 53,088 | 60,000 | 53,088 |
 | Initial CSS gzip | 19,088 | 20,043 | 20,000 | 20,000 (capped) |
 | Deferred JS gzip | 166,093 | 174,398 | 170,000 | 170,000 (capped) |
 | Deferred CSS gzip | 130 | 137 | 500 | 137 |
-| Figure assets | 1,886,128 | 1,980,435 | 1,950,000 | 1,950,000 (capped) |
+| Figure assets | 2,546,532 | 2,673,859 | 2,680,000 | 2,673,859 |
+
+Figure assets were remeasured on November 20, 2026, when the single MakeHuman figure (1,425,016 B)
+was replaced by a male and a female figure, and again on November 21, 2026 for the corrected
+figures (male 934,564 B, female 1,150,856 B). The maintainer approved raising that ceiling from
+1,950,000 to 2,680,000. The group sums every file the deferred code names, so it counts both
+figures although a viewer downloads only the one it shows: 1,395,676 B with the male figure and
+1,611,968 B with the female one, both below the previous 1,886,128 B. Both are counted so that
+neither figure can grow unnoticed.
 
 To update a measurement: run `cd frontend && npm run build`, read the generated
 `performance-budget-report.json` in the build output directory (`app/static` by default), then copy `initial.js.gzip`,

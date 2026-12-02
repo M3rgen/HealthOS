@@ -5,10 +5,11 @@ import logging
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.auth import SessionStore
 from app.core.config import Settings
 from app.core.logging import error_diagnostics
 from app.google_health.client import GoogleHealthClient
@@ -18,6 +19,7 @@ from app.google_health.webhook import WebhookSignatureVerifier
 from app.services.archive.responses import DatabaseResponseArchive
 from app.services.identities.identity_reconciler import IdentityReconciler
 from app.services.interpretation.derived import DerivedRefresh
+from app.services.operations.plugin_restart import RestartContinuity
 from app.services.providers.credentials import CredentialStore
 from app.services.providers.discovery import DiscoveryService
 from app.services.providers.garmin_pull import GarminPull
@@ -26,6 +28,7 @@ from app.services.synchronization.pipeline_health import PipelineHealthService
 from app.services.synchronization.scheduler_shutdown import AppScheduler
 from app.services.synchronization.sync_jobs import BackfillJobs, SyncJobs
 from app.services.synchronization.webhook_status import WebhookStatusService
+from app.services.umay.plugin_transfer import ToolGrants
 from app.sync.backfill import BackfillService
 from app.sync.incremental import IncrementalSync
 from app.sync.ownership import garmin_ownership
@@ -33,6 +36,11 @@ from app.sync.reconciliation import ReconciliationService
 from app.sync.scheduled_catch_up import ScheduledCatchUp
 from app.sync.watchdog import PipelineWatchdog
 from app.sync.webhook_processing import WebhookBatchProcessor
+
+if TYPE_CHECKING:
+    from app.plugin_runtime import PluginHost
+    from app.services.umay.plugin_tools import PluginTools
+
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +69,11 @@ class Runtime:
     scheduler: AppScheduler | None = None
     sync_jobs: SyncJobs = field(default_factory=SyncJobs)
     backfill_jobs: BackfillJobs = field(default_factory=BackfillJobs)
+    umay_plugin_grants: ToolGrants = field(default_factory=ToolGrants)
+    umay_plugins: PluginTools | None = None
+    plugins: PluginHost | None = None
+    ui_sessions: SessionStore = field(default_factory=SessionStore)
+    restart_sessions: RestartContinuity | None = None
 
     @property
     def scheduler_running(self) -> bool:
@@ -105,16 +118,22 @@ class Runtime:
             )
 
     async def shutdown(self) -> None:
+        if self.plugins is not None:
+            self.plugins.close_admissions()
         tasks = list(self.tasks)
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await self.oauth.http.aclose()
-        await self.google.http.aclose()
-        await self.webhook_verifier.http.aclose()
-        if self.garmin is not None:
-            await self.garmin.aclose()
+        try:
+            if self.plugins is not None:
+                await self.plugins.shutdown()
+        finally:
+            await self.oauth.http.aclose()
+            await self.google.http.aclose()
+            await self.webhook_verifier.http.aclose()
+            if self.garmin is not None:
+                await self.garmin.aclose()
 
 
 def build_runtime(settings: Settings, sessions: async_sessionmaker) -> Runtime:
@@ -155,7 +174,7 @@ def build_runtime(settings: Settings, sessions: async_sessionmaker) -> Runtime:
     }.intersection(mirror_specs)
     pipeline_health = PipelineHealthService(settings, sessions, frequent_types)
     watchdog = PipelineWatchdog(settings, sessions, pipeline_health, reconciliation)
-    return Runtime(
+    runtime = Runtime(
         credentials=credentials,
         oauth=oauth,
         tokens=tokens,
@@ -184,4 +203,42 @@ def build_runtime(settings: Settings, sessions: async_sessionmaker) -> Runtime:
             if settings.garmin_enabled
             else None
         ),
+    )
+    if settings.healthos_plugins_enabled:
+        bind_plugins(runtime, settings, sessions)
+    return runtime
+
+
+def bind_plugins(runtime: Runtime, settings: Settings, sessions: async_sessionmaker) -> None:
+    continuity = RestartContinuity(runtime.ui_sessions, sessions)
+    plugins = plugin_host(settings, sessions, restart_sessions=continuity)
+    runtime.plugins, runtime.restart_sessions = plugins, continuity
+    runtime.umay_plugins = plugins.tools
+
+
+async def configure_sync_completions(runtime: Runtime) -> bool:
+    """Select the writer once per serving boot or standalone sync command."""
+    plugins = getattr(runtime, "plugins", None)
+    if plugins is None or plugins.lifecycle.safe_mode:
+        return False
+    if plugins.events.active_subscribers() or await plugins.events.has_retained_subscribers():
+        runtime.incremental.record_completion = plugins.events.record
+        runtime.backfill.record_completion = plugins.events.record
+        if runtime.garmin is not None:
+            runtime.garmin.record_completion = plugins.events.record
+        return True
+    return False
+
+
+def plugin_host(
+    settings: Settings,
+    sessions: async_sessionmaker,
+    *,
+    restart_sessions: RestartContinuity | None = None,
+    safe_mode: bool | None = None,
+) -> PluginHost:
+    from app.plugin_runtime import build_plugin_host
+
+    return build_plugin_host(
+        settings, sessions, restart_sessions=restart_sessions, safe_mode=safe_mode
     )

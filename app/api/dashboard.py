@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Callable, Coroutine
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,6 +15,7 @@ from pydantic import BaseModel, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ManualWriteRoute, require_job_request
+from app.core.config import Settings
 from app.core.fit import MAX_FIT_RECORDS
 from app.db.session import get_session
 from app.schemas.dashboard import (
@@ -27,7 +28,11 @@ from app.schemas.dashboard import (
 )
 from app.services.archive.manual_flags import REASON_LENGTH, TEST_FLAG
 from app.services.dashboard_views.dashboard import dashboard_data
-from app.services.dashboard_views.dashboard_history import HistoryPageNotFound, history_data
+from app.services.dashboard_views.dashboard_history import (
+    HistoryPageNotFound,
+    HistoryReading,
+    history_data,
+)
 from app.services.dashboard_views.dashboard_workouts import create_workout, list_workouts
 
 # Compatibility for callers of the original API helper.
@@ -74,6 +79,11 @@ class DashboardRoute(ManualWriteRoute):
 
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"], route_class=DashboardRoute)
+
+
+def dashboard_settings(request: Request) -> Settings | None:
+    """Use the host application's configuration when the router is mounted on one."""
+    return getattr(request.app.state, "settings", None)
 
 
 class WorkoutInput(BaseModel):
@@ -124,13 +134,14 @@ async def workouts(
     month: date | None = None,
     timezone: str = "UTC",
     session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
 ) -> list[Workout]:
     zone = check_zone(timezone)
     current = datetime.now(zone).date()
     first = (month or current).replace(day=1)
     if first > current:
         raise HTTPException(422, "Gelecek ay seçilemez.")
-    return await list_workouts(session, first, zone)
+    return await list_workouts(session, first, zone, settings=settings)
 
 
 @router.get("/workouts/{workout_id}/track", response_model=WorkoutTrackView)
@@ -171,12 +182,15 @@ async def dashboard(
     end_date: date | None = None,
     timezone: str = "UTC",
     session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
 ) -> Dashboard:
     zone = check_zone(timezone)
     end_date = end_date or datetime.now(zone).date()
     if end_date > datetime.now(zone).date():
         raise HTTPException(422, "Gelecek tarih seçilemez.")
-    return await dashboard_data(session, query=DashboardQuery(end_date, days, timezone))
+    return await dashboard_data(
+        session, query=DashboardQuery(end_date, days, timezone), settings=settings
+    )
 
 
 @router.get("/history", response_model=History)
@@ -185,12 +199,15 @@ async def metric_history(
     page: int = Query(1, ge=1),
     timezone: str = "UTC",
     session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
 ) -> History:
     """Thirty civil days per page, newest first, through the full valid archive."""
     zone = check_zone(timezone)
     today = datetime.now(zone).date()
     try:
-        return await history_data(session, metric, page, timezone, today)
+        return await history_data(
+            session, metric, page, timezone, today, reading=HistoryReading(settings=settings)
+        )
     except HistoryPageNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -201,8 +218,9 @@ async def export(
     end_date: date | None = None,
     timezone: str = "UTC",
     session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
 ) -> Response:
-    data = await dashboard(days, end_date, timezone, session)
+    data = await dashboard(days, end_date, timezone, session, settings)
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer)
     writer.writerow(

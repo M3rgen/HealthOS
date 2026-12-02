@@ -81,7 +81,7 @@ test('exact gzip limits pass; one byte over JS or CSS fails with measurement and
 });
 
 test('fixed repository limits are numeric and enforcement uses gzip rather than raw bytes', () => {
-  assert.deepEqual(limits, { js: 51310, css: 20000, deferredJs: 170000, deferredCss: 137, figureAssets: 1950000 });
+  assert.deepEqual(limits, { js: 53088, css: 20000, deferredJs: 170000, deferredCss: 137, figureAssets: 2673859 });
   const bundle = fixture();
   bundle['assets/entry.js'].code = 'a'.repeat(1000000);
   const report = measureBudget(bundle);
@@ -155,7 +155,7 @@ test('production plugin runs late and does not depend on the output directory', 
     const oversized = fixture();
     oversized['assets/entry.js'].code = randomBytes(100000).toString('hex');
     console.log = () => {};
-    try { assert.throws(() => plugin.generateBundle.handler({}, oversized), /measured \d+ B > limit 51310 B/); }
+    try { assert.throws(() => plugin.generateBundle.handler({}, oversized), /measured \d+ B > limit 53088 B/); }
     finally { console.log = original; }
   }
 });

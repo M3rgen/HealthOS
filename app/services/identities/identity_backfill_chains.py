@@ -113,7 +113,7 @@ async def _remember_versions(
             RawHealthDataVersion.last_seen_at,
         ).where(among(session, RawHealthDataVersion.raw_id, list(row_keys)))
     )
-    for raw_id, raw_json, received, last in versions.tuples():
+    for raw_id, raw_json, received, last in versions:
         identity = record_identity(spec, raw_json)
         if identity is None:
             continue

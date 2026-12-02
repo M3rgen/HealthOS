@@ -35,7 +35,10 @@ async def test_a_page_records_its_sightings_last_with_few_statements(sessions, c
     finally:
         event.remove(engine, "before_cursor_execute", seen)
     assert statements[-1] == "INSERT raw_source_sightings"
-    assert len(statements) <= 7, statements
+    # The records come back unchanged: their raw rows are left as they were and one
+    # statement sights them all (raw_health_data_seen, after the raw upsert).
+    assert statements[-2] == "INSERT raw_health_data_seen"
+    assert len(statements) <= 8, statements
 
 
 def test_status_lists_chains_awaiting_review(tmp_path, monkeypatch) -> None:

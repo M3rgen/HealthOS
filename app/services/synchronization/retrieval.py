@@ -30,7 +30,7 @@ from app.models.raw_rejections import RetrievalEventRejection
 from app.models.retrieval import RetrievalCheckpoint, RetrievalEvent, RetrievalReceipt
 from app.models.state import BackfillJob, SyncState, fetch_round_start
 from app.parsers.common import parse_date, parse_datetime, payload_for, temporal
-from app.services.archive.raw_rejections import rejected_count
+from app.services.archive import rejected_count
 
 logger = logging.getLogger(__name__)
 

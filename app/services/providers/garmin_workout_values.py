@@ -16,7 +16,7 @@ from app.core.timeutil import as_utc
 from app.models.garmin import GarminActivityResult, GarminRawRecord
 from app.models.health import ExerciseSession
 from app.parsers.common import number
-from app.services import shared
+from app.services.shared import finite_number
 
 from .garmin_activity_identity import activity_identifier_sql
 from .garmin_current import current_activity_ids
@@ -50,7 +50,7 @@ def _measurement(value: object, source: object, provider: str) -> float | None:
             parsed = number(candidate)
             if parsed is not None and parsed.is_finite() and parsed < 0:
                 return None
-    return shared.finite_math.finite_number(value)
+    return finite_number(value)
 
 
 def _stored_rounding(source: Decimal | None, value: Decimal) -> bool:
@@ -88,7 +88,7 @@ def _duration(row: ExerciseSession, source: object, provider: str) -> float | No
     for candidate in candidates:
         if candidate is not None and candidate.is_finite() and not 0 <= candidate < bound:
             return None
-    return shared.finite_math.finite_number(value)
+    return finite_number(value)
 
 
 def _legacy_input():
@@ -195,7 +195,7 @@ async def workout_values(
     )
     rows = await session.stream(query.execution_options(yield_per=1000))
     try:
-        async for exercise, calories, distance, duration in rows.tuples():
+        async for exercise, calories, distance, duration in rows:
             yield (
                 exercise,
                 _measurement(exercise.calories_kcal, calories, provider),

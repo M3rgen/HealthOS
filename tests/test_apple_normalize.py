@@ -1,4 +1,4 @@
-"""Apple Health normalization into the shared tables (app/services/apple_normalize.py).
+"""Apple Health normalization into the shared tables (app/services/providers/apple_normalize.py).
 
 Synthetic records (tests/apple_norm_records.py). Covers: the table and unit of each mapped
 type, SDNN never stored as RMSSD, sleep stage rows (export and Health Auto Export,
@@ -30,6 +30,7 @@ from apple_norm_records import (
 from sqlalchemy import func, select
 
 from app.core.providers import APPLE, apple_record_key
+from app.models.apple import AppleRawRecord
 from app.models.health import (
     Distance,
     EnergyExpenditure,
@@ -420,3 +421,20 @@ async def test_only_apple_rows_are_ever_written_onto(sessions):
     assert (stats.inserted, stats.updated, stats.unchanged) == (0, 0, 1)
     (row,) = await all_rows(sessions, Steps)
     assert row.count == 99 and row.provider == "GOOGLE"
+
+
+async def test_sdnn_converts_seconds_and_rejects_a_unit_of_unknown_scale(sessions):
+    points = [
+        quantity("HeartRateVariabilitySDNN", "0.05", "s", T),
+        quantity("HeartRateVariabilitySDNN", "50", "ms", T + timedelta(minutes=1)),
+        hae_metric("heart_rate_variability", "test-unit", {"date": stamp(T), "qty": 50}),
+    ]
+    async with sessions.begin() as session:
+        records = await apple_archive.write_records(session, points)
+        stats = await normalize_records(session, records)
+        assert (stats.inserted, stats.skipped) == (2, 1)
+    rows = await all_rows(sessions, HeartRateVariability)
+    assert [(row.rmssd, row.metrics) for row in rows] == [(None, {"sdnn_ms": 50})] * 2
+    assert not await all_rows(sessions, ScalarMetric)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AppleRawRecord)) == 3

@@ -1,41 +1,48 @@
 """Google civil-day reads, including identity, correction and deletion eligibility."""
 
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import aclosing
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, TextClause, and_, func, select, text, union_all
+from sqlalchemy import ColumnElement, TextClause, and_, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.normalization import first_number
-from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.db.dialect import database_operation
 from app.models.eligibility import raw_counted_of_type
 from app.models.health import SleepSession, Steps
 from app.models.identity import plan_each_query
 from app.models.state import RawHealthData
-from app.parsers.common import number, parse_date, payload_for
-from app.parsers.google_daily import DAILY_SPO2_FIELDS, daily_spo2
-from app.services.identities.source_precedence import google_source
+from app.models.step_projection import StepProjectionState
+from app.parsers.common import payload_for
 from app.services.readers import (
+    ArchiveBounds,
+    ArchiveTrace,
     CalendarRead,
     DailyRead,
+    DailyValue,
     DashboardSources,
     DashboardWindow,
     HistoryMetric,
+    InputEvidence,
+    SleepInput,
     checked_dates,
     daily_window,
-    measurement_windows,
+    raw_interval_window,
+    raw_reference,
+    sleep_window,
+    step_window,
+    step_window_parts,
 )
-from app.services.readers.measurement_windows import sleep_window, step_window
-from app.services.readers.reading import ArchiveBounds, DailyValue
-from app.services.shared.finite_math import finite_number
 
-from .sleep_estimate import SleepAccumulator
-from .step_totals import StepSweep, StepTotals
+from .google_step_packets import packed_steps, packed_tail
+from .google_summary_values import SummaryDecoder, reported_platform, summary_candidates
+from .google_summary_values import platform_source as _platform_source
+from .sleep_estimate import SleepAccumulator, sleep_estimate
+from .step_totals import StepEvidence, StepSweep, StepTotals
 
 _STEP_BATCH = 1000
 _SUMMARY_BATCH = 1000
@@ -48,26 +55,24 @@ def platform_read(reads: dict[str, DailyRead], record: object) -> tuple[str, Dai
     return source, reads.setdefault(source, DailyRead({}))
 
 
-def _platform_source(record: object) -> str:
-    data_source = record.get("dataSource") if isinstance(record, dict) else None
-    return google_source(data_source.get("platform") if isinstance(data_source, dict) else None)
-
-
 async def read_steps(
     session: AsyncSession,
     window: DashboardWindow,
     reads: dict[str, DailyRead],
     *,
     calendar: CalendarRead,
+    trace: ArchiveTrace | None = None,
 ):
     totals = StepTotals(calendar.end_date)
     # Split source intervals at civil-hour boundaries, including midnight and DST.
     step_raw = aliased(RawHealthData)  # the eligibility filter probes the raw table itself
     parts = _step_window_parts(session, step_raw, window.start, window.stop)
     counted = calendar.sources.normalized(Steps, "steps")  # one eligibility tree for all parts
+    query = select(step_raw.raw_json)
+    if trace is not None:
+        query = query.add_columns(step_raw.id, step_raw.payload_hash)
     candidates = [
-        select(step_raw.raw_json)
-        .select_from(Steps)
+        query.select_from(Steps)
         .join(
             step_raw,
             and_(
@@ -85,56 +90,47 @@ async def read_steps(
     # Streamed: a month of minute records is tens of thousands of decoded JSON documents, and
     # only their sums are kept. The parts are disjoint (at most two run). Their order is
     # unspecified, as it was: a compensated sum may differ in its last bits.
-    steps = await session.stream_scalars(
+    fetch = session.stream_scalars if trace is None else session.stream
+    steps = await fetch(
         candidates[0] if len(candidates) == 1 else union_all(*candidates),
         execution_options={"yield_per": _STEP_BATCH},
     )
+    origins: dict[tuple[date, str], StepEvidence] = {}
     try:
-        async for record in steps:
-            allocation = step_window(record, window.start, window.stop)
+        async for entry in steps:
+            record, identifier, sha = entry if trace is not None else (entry, None, None)
+            allocation = step_window(cast(dict[str, Any], record), window.start, window.stop)
             if allocation is None:
                 continue
             source, _ = platform_read(reads, record)
+            origin = raw_reference("google", identifier, sha) if trace is not None else None
+            platform = reported_platform(record) if trace is not None else None
             for local, term in allocation.hourly_terms(calendar.zone):
                 totals.add(source, local, term)
+                if trace is not None:
+                    key = (local.date(), source)
+                    if key not in origins:
+                        origins[key] = StepEvidence()
+                    origins[key].add(origin, platform)
     finally:
         # Own only the cursor, including on failure or cancellation; the caller
         # retains the session and transaction. Exhaustion also needs explicit close.
         await steps.close()
-    for day, source, value in totals.finish(date.max.toordinal() + 1):
-        reads[source].days.setdefault(day, {})["steps"] = DailyValue(value, source, "GOOGLE")
-    for source, buckets in totals.buckets.items():
-        reads[source] = DailyRead(
-            reads[source].days,
-            [buckets[h].result() if h in buckets else None for h in range(24)],
-        )
 
+    def note(day: date, source: str) -> None:
+        if trace is not None:
+            trace.scalars[day, "steps", source] = origins[day, source].evidence()
 
-# Whether the long steps' index is valid, as a condition the planner evaluates once per part
-# (an uncorrelated EXISTS: a one-time filter, so a part it rules out is never executed).
-_LONG_STEPS_VALID = (
-    "EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() "
-    f"AND c.relname = '{measurement_windows.LONG_STEPS_INDEX}' AND i.indisvalid)"
-)
+    totals.publish(reads, note)
 
 
 @database_operation
 def _step_window_parts(
     session: AsyncSession, raw: type[RawHealthData], start: datetime, stop: datetime
 ) -> tuple[tuple[ColumnElement[bool] | TextClause, ...], ...]:
-    """The step window in two disjoint parts, each a closed range of an index, while the
-    long steps' index is valid; otherwise the window as one part, as before migration
-    20261116_0041 (the same rows, bounded from below only).
-
-    The long part has no other bound: without its index (left for later by an upgrade, or
-    invalid after an interrupted build) it would read every step row. The choice is made in
-    the statement itself, so a read sends no extra query.
-    """
-    valid = text(_LONG_STEPS_VALID)
-    short, long = measurement_windows.raw_step_window_parts(raw, start, stop)
-    whole = measurement_windows.raw_interval_window("steps", raw, start, stop)
-    return ((*short, valid), (*long, valid), (*whole, text(f"NOT {_LONG_STEPS_VALID}")))
+    """``step_window_parts`` (app/services/readers/measurement_windows.py) for the step
+    reader: two disjoint index ranges while the long steps' index is valid, else one."""
+    return step_window_parts(session, raw, start, stop)
 
 
 async def read_sleep(
@@ -143,8 +139,9 @@ async def read_sleep(
     zone: ZoneInfo,
     sources: DashboardSources,
     reads: dict[str, DailyRead],
+    trace: ArchiveTrace | None = None,
 ):
-    async with aclosing(_sleep_days(session, window, zone, sources)) as days:
+    async with aclosing(_sleep_days(session, window, zone, sources, trace=trace)) as days:
         async for day, measurement in days:
             read = reads.setdefault(measurement.source, DailyRead({}))
             read.days.setdefault(day, {})["sleep_seconds"] = measurement
@@ -163,15 +160,17 @@ def _finish_sleep_days(
             yield day, DailyValue(estimate.seconds, source, "GOOGLE", tuple(estimate.assumptions))
 
 
-def _sleep_query(window: DashboardWindow, sources: DashboardSources):
+def _sleep_query(window: DashboardWindow, sources: DashboardSources, *, traced: bool = False):
     """Current raw wake-window candidates under the daily eligibility policy."""
     # Each session's own raw record (same key; storage keys both alike) carries the shape
     # asleep time is read from, so rows normalized before a rule change need no rewrite.
     # Joined under an alias: the eligibility subqueries must not correlate to it.
     sleep_raw = aliased(RawHealthData)
+    query = select(sleep_raw.raw_json)
+    if traced:
+        query = query.add_columns(sleep_raw.id, sleep_raw.payload_hash)
     return (
-        select(sleep_raw.raw_json)
-        .select_from(SleepSession)
+        query.select_from(SleepSession)
         .join(
             sleep_raw,
             and_(
@@ -180,7 +179,7 @@ def _sleep_query(window: DashboardWindow, sources: DashboardSources):
             ),
         )
         .where(
-            *measurement_windows.raw_interval_window("sleep", sleep_raw, window.start, window.stop),
+            *raw_interval_window("sleep", sleep_raw, window.start, window.stop),
             SleepSession.is_quarantined.is_(False),
             sources.normalized(SleepSession, "sleep"),
         )
@@ -189,7 +188,12 @@ def _sleep_query(window: DashboardWindow, sources: DashboardSources):
 
 
 async def _sleep_days(
-    session: AsyncSession, window: DashboardWindow, zone: ZoneInfo, sources: DashboardSources
+    session: AsyncSession,
+    window: DashboardWindow,
+    zone: ZoneInfo,
+    sources: DashboardSources,
+    *,
+    trace: ArchiveTrace | None = None,
 ) -> AsyncGenerator[tuple[date, DailyValue], None]:
     """Shared eligibility, wake days and per-platform estimates in bounded batches.
 
@@ -199,14 +203,16 @@ async def _sleep_days(
     days and raw documents never accumulate across the archive. No per-day query.
     Consumers must close this iterator, including when processing a yield fails.
     """
-    sleep = await session.stream_scalars(
-        _sleep_query(window, sources),
+    fetch = session.stream_scalars if trace is None else session.stream
+    sleep = await fetch(
+        _sleep_query(window, sources, traced=trace is not None),
         execution_options={"yield_per": _SLEEP_BATCH},
     )
     by_day: dict[date, dict[str, SleepAccumulator]] = {}
     try:
-        async for raw_json in sleep:
-            measurement = sleep_window(raw_json, window.start, window.stop)
+        async for entry in sleep:
+            raw_json, identifier, sha = entry if trace is not None else (entry, None, None)
+            measurement = sleep_window(cast(dict[str, Any], raw_json), window.start, window.stop)
             if measurement is None:
                 continue
             span, payload = measurement
@@ -220,6 +226,24 @@ async def _sleep_days(
                 if source not in accumulators:
                     accumulators[source] = SleepAccumulator()
                 accumulators[source].add(span, payload)
+                if trace is not None:
+                    estimate = sleep_estimate([(span, payload)])
+                    evidence = InputEvidence.single(
+                        "google/sleep/estimate/1",
+                        raw_reference("google", identifier, sha),
+                        platform=reported_platform(raw_json),
+                    )
+                    trace.add_sleep(
+                        day,
+                        source,
+                        SleepInput(
+                            span.start_time,
+                            span.end_time,
+                            estimate.seconds,
+                            tuple(estimate.assumptions),
+                            evidence,
+                        ),
+                    )
                 del accumulators  # do not retain a completed day's events across yields
     finally:
         # Own only the cursor: the caller retains its session and transaction.
@@ -233,77 +257,26 @@ async def read_summaries(
     window: DashboardWindow,
     sources: DashboardSources,
     reads: dict[str, DailyRead],
+    trace: ArchiveTrace | None = None,
 ):
     async with aclosing(
-        _summary_candidates(session, window.first, window.following, sources)
+        _summary_candidates(session, window.first, window.following, sources, trace=trace)
     ) as daily:
         async for day, key, measurement in daily:
             read = reads.setdefault(measurement.source, DailyRead({}))
             read.days.setdefault(day, {})[key] = measurement
 
 
-_SUMMARIES = {
-    "daily-resting-heart-rate": ("resting_bpm", ("beatsPerMinute",)),
-    "daily-heart-rate-variability": (
-        "hrv_ms",
-        (
-            "averageHeartRateVariabilityMilliseconds",
-            "rootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "rmssd",
-        ),
-    ),
-    "daily-oxygen-saturation": ("spo2", DAILY_SPO2_FIELDS),
-}
-
-
-async def _summary_candidates(
-    session: AsyncSession, first: date, following: date, sources: DashboardSources
+def _summary_candidates(
+    session: AsyncSession,
+    first: date,
+    following: date,
+    sources: DashboardSources,
+    *,
+    trace: ArchiveTrace | None = None,
 ):
-    """Stream decisive candidates in day order, then by recency and id within each day."""
-    metrics = {kind: read for kind, read in _SUMMARIES.items() if read[0] in sources.metrics}
-    if not metrics:
-        return
-    # Only payloads and their kinds are needed; keep no ORM objects or candidate
-    # lists. yield_per bounds decoding even when many candidates share a day.
-    daily = await session.stream(
-        select(RawHealthData.data_type, RawHealthData.raw_json)
-        .where(
-            RawHealthData.data_type.in_(metrics),
-            RawHealthData.source_start_time >= datetime.combine(first, time.min, UTC),
-            RawHealthData.source_start_time < datetime.combine(following, time.min, UTC),
-            sources.raw(tuple(metrics)),
-        )
-        # Storage derives source_start_time from the payload's civil date at UTC
-        # midnight. Group days while preserving the existing candidate order within
-        # each day/platform, even when a day has more candidates than the batch.
-        .order_by(
-            RawHealthData.source_start_time,
-            RawHealthData.last_seen_at,
-            RawHealthData.google_data_point_id,
-        ),
-        execution_options={"yield_per": _SUMMARY_BATCH},
-    )
-    try:
-        async for kind, record in daily:
-            payload = payload_for(RecordType(kind), record)
-            day = parse_date(payload.get("date"))
-            if day is not None and first <= day < following:
-                key, fields = metrics[kind]
-                value = (
-                    daily_spo2(payload)[1]
-                    if key == "spo2"
-                    else first_number(payload, fields, parse=number)
-                )
-                # Unparseable candidates leave the prior value; parsed nonfinite
-                # or negative candidates replace it with None. Validate the source
-                # Decimal before float conversion, retaining true and signed zero.
-                if value is not None:
-                    measured = None if value.is_finite() and value < 0 else finite_number(value)
-                    yield day, key, DailyValue(measured, _platform_source(record), "GOOGLE")
-    finally:
-        # Exhaustion alone does not close an interrupted server-side cursor.
-        await daily.close()
+    decoder = SummaryDecoder(_SUMMARY_BATCH, payload_for, DailyValue)
+    return summary_candidates(session, first, following, sources, decoder=decoder, trace=trace)
 
 
 async def daily_values(
@@ -312,19 +285,18 @@ async def daily_values(
     end_date: date,
     zone: ZoneInfo,
     sources: DashboardSources,
+    trace: ArchiveTrace | None = None,
 ) -> tuple[DailyRead, ...]:
     """Read requested metrics separately per platform for the shared policy resolver."""
     reads: dict[str, DailyRead] = {}
     if "steps" in sources.metrics:
-        await read_steps(
-            session,
-            window,
-            reads,
-            calendar=CalendarRead(end_date=end_date, zone=zone, sources=sources),
-        )
+        calendar = CalendarRead(end_date=end_date, zone=zone, sources=sources)
+        # Hour packets serve the default read; source-deleted and traced reads stay raw.
+        if trace is not None or not await packed_steps(session, window, reads, calendar):
+            await read_steps(session, window, reads, calendar=calendar, trace=trace)
     if "sleep_seconds" in sources.metrics:
-        await read_sleep(session, window, zone, sources, reads)
-    await read_summaries(session, window, sources, reads)
+        await read_sleep(session, window, zone, sources, reads, trace)
+    await read_summaries(session, window, sources, reads, trace)
     return tuple(reads[source] for source in sorted(reads))
 
 
@@ -367,20 +339,26 @@ async def _step_archive_bounds(session: AsyncSession, today: date, zone: ZoneInf
     """
     stop = daily_window(today, 1, zone).stop
     # Positions the windows only: every row of the type, eligible or not. Both extrema
-    # come from the ends of ix_raw_health_data_type_start.
-    first, last = (
+    # come from the ends of ix_raw_health_data_type_start (a subquery each, so each keeps
+    # that plan); the step packets' fill state rides along, without a statement of its own.
+    of_type = (RawHealthData.data_type == "steps", RawHealthData.source_start_time < stop)
+    state = select(StepProjectionState).where(StepProjectionState.id == 1).subquery()
+    first, last, ready, filled_from = (
         await session.execute(
             select(
-                func.min(RawHealthData.source_start_time),
-                func.max(RawHealthData.source_start_time),
-            ).where(RawHealthData.data_type == "steps", RawHealthData.source_start_time < stop)
+                select(func.min(RawHealthData.source_start_time)).where(*of_type).scalar_subquery(),
+                select(func.max(RawHealthData.source_start_time)).where(*of_type).scalar_subquery(),
+                select(state.c.ready).scalar_subquery(),
+                select(state.c.filled_from).scalar_subquery(),
+            )
         )
     ).one()
-    if first is None:
+    if first is None or last is None:
         return ArchiveBounds(None, None)  # the full sweep's candidates are a subset: none
+    packed = _ORIGIN if ready else filled_from  # packets are known from this hour on
     try:
         return await _windowed_step_bounds(
-            session, zone, stop, as_utc(first).date(), as_utc(last).date()
+            session, zone, stop, (as_utc(first).date(), as_utc(last).date()), packed
         )
     except _UnorderedSteps:
         return await _full_step_bounds(session, today, zone)
@@ -464,19 +442,23 @@ class _StepPass:
             execution_options={"yield_per": _STEP_BATCH},
         )
         try:
-            with checked_dates():
-                async for record in records:
-                    allocation = step_window(record, _ORIGIN, self.stop)
-                    if allocation is None:
-                        continue
-                    if allocation.start < self.floor:
-                        raise _UnorderedSteps
-                    self.floor = allocation.start
-                    self._note(self.sweep.advance(allocation.start))
-                    self.sweep.add(_platform_source(record), allocation)
+            await self.consume(records)
         finally:
             # Each window owns only its cursor, on success, failure and cancellation.
             await records.close()
+
+    async def consume(self, records: AsyncIterator[Any]) -> None:
+        """Sweep current documents given in the candidates' (start, key) order."""
+        with checked_dates():
+            async for record in records:
+                allocation = step_window(record, _ORIGIN, self.stop)
+                if allocation is None:
+                    continue
+                if allocation.start < self.floor:
+                    raise _UnorderedSteps
+                self.floor = allocation.start
+                self._note(self.sweep.advance(allocation.start))
+                self.sweep.add(_platform_source(record), allocation)
 
     def release(self, before: datetime | None) -> None:
         """Complete the days no interval starting at or after ``before`` can reach.
@@ -491,7 +473,11 @@ class _StepPass:
 
 
 async def _windowed_step_bounds(
-    session: AsyncSession, zone: ZoneInfo, stop: datetime, first: date, last: date
+    session: AsyncSession,
+    zone: ZoneInfo,
+    stop: datetime,
+    ends: tuple[date, date],
+    packed: datetime | None = None,
 ) -> ArchiveBounds:
     """The full sweep's extrema from windows at both ends of the archive.
 
@@ -508,8 +494,10 @@ async def _windowed_step_bounds(
     Latest: the rows whose interval ends at or after ``U`` include every part on days from
     ``U``'s date + 1. A sweep over them alone (still in the full order) gives those days the
     full sweep's totals; earlier days are ignored. Each miss doubles the window, until it
-    holds the earliest valid day.
+    holds the earliest valid day. These newest windows read hour packets (the same documents
+    in the same order) while every hour they reach is known from ``packed`` on and current.
     """
+    first, last = ends
     start, end = RawHealthData.source_start_time, RawHealthData.source_end_time
     head = _StepPass(zone, stop)
     lower: datetime | None = None
@@ -534,10 +522,12 @@ async def _windowed_step_bounds(
         edge = max(last.toordinal() - span, earliest.toordinal() - 1)
         bound = _midnight(date.fromordinal(edge)) if edge >= 1 else None
         tail = _StepPass(zone, stop, edge + 1)
-        # COALESCE matches ix_raw_health_data_type_freshness; candidates have an end.
-        await tail.read(
-            session, *((func.coalesce(end, start) >= bound,) if bound is not None else ())
-        )
+        if bound is None or packed is None or not await packed_tail(session, tail, bound, packed):
+            packed, tail = None, _StepPass(zone, stop, edge + 1)  # a wider window is no better
+            # COALESCE matches ix_raw_health_data_type_freshness; candidates have an end.
+            await tail.read(
+                session, *((func.coalesce(end, start) >= bound,) if bound is not None else ())
+            )
         tail.release(None)
         if tail.latest is not None:
             return ArchiveBounds(earliest, tail.latest)

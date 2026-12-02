@@ -5,10 +5,10 @@ from datetime import datetime
 from app.core.normalization import first_number
 from app.core.records import RecordType
 from app.parsers.common import number, payload_for, temporal
-from app.services.shared.finite_math import finite_number
+from app.services.shared import finite_number
 
 
-def current_steps(record: dict) -> tuple[datetime, datetime, float] | None:
+def read_current_steps(record: dict) -> tuple[datetime, datetime, float] | None:
     """Use normalization's field aliases and time parser, preserving measured zero.
 
     A correction that cannot normalize deliberately leaves the old Steps row in place.

@@ -3,6 +3,13 @@ import { t } from './i18n/index.js';
 // How long a non-error notice stays before it leaves on its own.
 export const NOTICE_TIMEOUT_MS = 5000;
 
+/** @typedef {{plugin_id: string, reason: 'unavailable' | 'capacity' | 'timeout'}} UnavailableReader */
+/** @param {UnavailableReader[] | undefined} readers */
+export function readerNotice(readers) {
+  if (!readers?.length) return '';
+  return t.notice.readers(readers.map(({ plugin_id, reason }) => `${plugin_id} (${reason})`).join(', '));
+}
+
 /**
  * The page's single status box. An error stays until it is closed or the same source succeeds
  * (`clear(source)`); every other notice also leaves on its own after NOTICE_TIMEOUT_MS.

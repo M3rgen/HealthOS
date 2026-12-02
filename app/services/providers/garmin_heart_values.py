@@ -14,7 +14,7 @@ from app.core.providers import GARMIN, garmin_record_key
 from app.core.timeutil import as_utc
 from app.models.garmin import GarminHeartSet, GarminRawRecord, GarminRecordObservation
 from app.models.health import HeartRate
-from app.services import shared
+from app.services.shared import finite_number
 
 from .garmin_versions import VERSION, current_row
 
@@ -149,10 +149,10 @@ async def heart_values(
     )
     found: dict[str, tuple[datetime, float]] = {}
     try:
-        async for key, moment, bpm in rows.tuples():
+        async for key, moment, bpm in rows:
             if not bpm.is_finite() or bpm < 0:
                 continue
-            value = shared.finite_math.finite_number(bpm)
+            value = finite_number(bpm)
             if value is not None:
                 found[key] = (as_utc(moment), value)
     finally:
@@ -160,7 +160,7 @@ async def heart_values(
     if provider == GARMIN and found:
         rows = await session.stream(_raw_samples(query).execution_options(yield_per=_RAW_BATCH))
         try:
-            async for key, samples in rows.tuples():
+            async for key, samples in rows:
                 for negative in _negative_keys(key, samples):
                     found.pop(negative, None)
                     found.pop(f"{negative}:{VERSION}", None)

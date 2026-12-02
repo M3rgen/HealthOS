@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,18 +14,22 @@ from apscheduler.events import (
     JobEvent,
     JobExecutionEvent,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import Settings
 from app.core.logging import event
-from app.services.identities.identity_reconciler import IdentityReconciler
-from app.services.interpretation.derived import DerivedRefresh
-from app.services.providers.garmin_pull import GarminPull, cron_fields
+from app.services.identities import IdentityReconciler
+from app.services.interpretation import DerivedRefresh
+from app.services.providers import GarminPull, cron_fields
 
 from .pipeline_health import PipelineHealthService
+from .plugin_events import PluginEvents
+from .plugin_jobs import PluginJobs
 from .scheduler_shutdown import AppScheduler
 from .sync_contracts import (
     ReconciliationRunner,
     ScheduledCatchUpRunner,
+    ScheduledWarmup,
     ScheduledWatchdog,
     UnfinishedWebhooks,
 )
@@ -98,6 +104,45 @@ def add_reconciliation_jobs(
         replace_existing=True,
         **JOB_DEFAULTS,
     )
+
+
+async def reconcile_plugin_work(
+    scheduler: AppScheduler, jobs: PluginJobs, events: PluginEvents
+) -> dict[str, str]:
+    """Reconcile a published registry before starting or resuming scheduled work."""
+    outcomes = await events.schedule(scheduler)
+    jobs.schedule(scheduler)
+    return outcomes
+
+
+def bind_plugin_work(
+    scheduler: AppScheduler,
+    jobs: PluginJobs,
+    events: PluginEvents,
+    retry_failures: Callable[[], Awaitable[None]],
+) -> Callable[[], Awaitable[None]]:
+    lock = asyncio.Lock()
+
+    async def reconcile() -> None:
+        async with lock:
+            await reconcile_plugin_work(scheduler, jobs, events)
+
+    async def maintenance() -> None:
+        try:
+            await retry_failures()
+            await events.reconcile_disabled()
+            await reconcile()
+        except SQLAlchemyError:
+            logger.warning("PLUGIN_MAINTENANCE_UNAVAILABLE")
+
+    scheduler.add_job(
+        maintenance,
+        "interval",
+        seconds=30,
+        id="plugin-core:maintenance",
+        **JOB_DEFAULTS,
+    )
+    return reconcile
 
 
 @dataclass(frozen=True)
@@ -182,6 +227,25 @@ def build_scheduler(
             **JOB_DEFAULTS,
         )
     return scheduler
+
+
+def add_overview_warmup(
+    scheduler: AppScheduler, settings: Settings, overview: ScheduledWarmup | None
+) -> None:
+    """Keeps the Overview's first reads in the page cache, so the first visit after the
+    nightly backup (whose full read empties that cache) is not the one that pays for it.
+
+    Added by the application next to its start-up run, not through ``SchedulerServices``,
+    whose fields are also build_scheduler's legacy positional workers."""
+    if overview is not None and settings.overview_warm_interval_minutes:
+        scheduler.add_job(
+            overview.run,
+            "interval",
+            minutes=settings.overview_warm_interval_minutes,
+            id="overview-warm",
+            replace_existing=True,
+            **JOB_DEFAULTS,
+        )
 
 
 def _add_google_jobs(

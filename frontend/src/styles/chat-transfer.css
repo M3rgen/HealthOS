@@ -81,3 +81,13 @@
   font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
+
+.chat-confirmation pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 9rem;
+  overflow: auto;
+}
+.chat-confirmation [role="status"] {
+  margin-inline-start: 0.5rem;
+}

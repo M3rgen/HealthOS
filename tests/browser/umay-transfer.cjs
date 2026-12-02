@@ -44,9 +44,19 @@ run(async () => {
   try {
     for (const [width, height] of [[1280, 900], [1280, 480], [390, 844], [320, 568], [320, 360]]) {
       const page = await browser.newPage({viewport: {width, height}});
+      const approvals = [];
+      let finishApproval;
       await page.route('**/*', route => {
         const url = new URL(route.request().url());
         if (url.origin !== new URL(BASE).origin) return route.abort();
+        if (url.pathname === '/api/umay/plugin-confirmations') {
+          const req = route.request();
+          approvals.push([req.method(), req.headers()['x-healthos-request'], req.postDataJSON()]);
+          if (req.postDataJSON().operation_id.startsWith('c')) {
+            return new Promise(resolve => { finishApproval = resolve; }).then(() => route.fulfill({json: {confirmed: true}}));
+          }
+          return route.fulfill({json: {confirmed: true}});
+        }
         if (url.pathname === '/health') return route.fulfill({json: fx.health});
         if (url.pathname === '/api/dashboard') return route.fulfill({json: fx.dashboard(url.searchParams)});
         if (url.pathname === '/sync/status') return route.fulfill({json: fx.syncStatus});
@@ -82,6 +92,20 @@ run(async () => {
       }
       await question('İlk sorum', 'first');
       const first = page.locator('.chat-turn').first();
+      const proposal = {type: 'plugin_confirmation', operation_id: 'a'.repeat(43),
+        tool: 'plg_demo__sample_save', arguments: {note: '<sample>'}, destination: 'local', expires_in: 120};
+      await emit(page, proposal);
+      const panel = first.locator('.chat-confirmation');
+      assert.equal(JSON.parse(await panel.locator('pre').textContent()).note, '<sample>');
+      assert.match(await panel.textContent(), /plg_demo__sample_save/);
+      assert.match(await panel.textContent(), /local/);
+      assert.equal(approvals.length, 0);
+      await panel.getByRole('button').click();
+      await panel.getByText('Onay iletildi.').waitFor();
+      assert.equal(await panel.getByRole('button').isDisabled(), true);
+      assert.deepEqual(approvals, [['POST', '1', {operation_id: proposal.operation_id}]]);
+      await emit(page, proposal);
+      assert.equal(await panel.count(), 1);
       await first.locator('.chat-transfer > summary').click();
       assert.match(await first.locator('.chat-transfer-body').textContent(), /yeni sağlık verisi gönderilmedi/);
       const receipt = {type: 'health_transfer', turn: 'first', status: 'active', calls: [call],
@@ -120,6 +144,12 @@ run(async () => {
       assert.equal(await second.locator('.chat-transfer-fields').count(), 0);
       await emit(page, {...receipt, turn: 'first'}); // stale turn cannot enter the follow-up
       assert.equal(await second.locator('.chat-transfer-fields').count(), 0);
+      const pluginCall = {action: 'plugin_tool', outcome: 'sent', tool: proposal.tool,
+        destination: 'OpenAI', response_bytes: 45};
+      await emit(page, {...receipt, turn: 'second', calls: [pluginCall], counts: zero});
+      assert.match(await second.locator('.chat-transfer-body').textContent(), /bu soru için Umay’a iletildi/);
+      assert.match(await second.locator('.chat-transfer-body').textContent(), /45/);
+      await emit(page, {...proposal, operation_id: 'b'.repeat(43)});
       await emit(page, {type: 'delta', id: 'answer', text: 'İkinci yanıt'});
       // Rendered Markdown ends with a newline text node after </p>; the words are what must not grow.
       assert.equal((await first.locator('.chat-assistant .chat-content').textContent()).trim(), 'İlk yanıt');
@@ -138,6 +168,8 @@ run(async () => {
       await emit(page, {type: 'health_transfer', turn: 'second', status: 'interrupted',
         calls: [], counts: zero, failed_sends: 0});
       await emit(page, {type: 'done', status: 'interrupted'});
+      assert.equal(await second.locator('.chat-confirmation button').isDisabled(), true);
+      assert.equal(approvals.length, 1);
       await geometry(page, 250);
       await page.evaluate(() => {
         delete visualViewport.height; delete visualViewport.offsetTop;
@@ -182,6 +214,13 @@ run(async () => {
       assert.equal(await page.locator('.chat-turn, .chat-transfer, .chat-boundary').count(), 0);
       await question('Sıfırdan', 'fifth');
       assert.equal(await page.locator('.chat-transfer-fields').count(), 0);
+      await emit(page, {...proposal, operation_id: 'c'.repeat(43)});
+      const lastApproval = page.locator('.chat-confirmation');
+      await Promise.all([page.waitForRequest(req => req.url().endsWith('/plugin-confirmations')),
+        lastApproval.getByRole('button').click()]);
+      await emit(page, {type: 'done', status: 'completed'});
+      finishApproval();
+      await lastApproval.getByText('Onay iletildi.').waitFor();
       await geometry(page);
       console.log(`PASS ${width}x${height}: turn receipts, long accessible fields, reset, reconnect, keyboard and no page overflow`);
       await page.close();

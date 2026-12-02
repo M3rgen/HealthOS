@@ -14,7 +14,7 @@ const markupBuilders = [
   'writeHtml', 'garminNoteHtml', 'systemDetailsHtml', // connection-panel.js: escaped text and dates
   'coverageMarkup', 'devicesMarkup', 'deviceDetailsMarkup', // reviewed escaped rows; template-escape.test.mjs
   'historyRowsMarkup', 'measurementRowsMarkup', 'measurementMessageMarkup', // escaped day and measurement rows
-  'metricHistoryChartMarkup', 'syncRowsMarkup', 'workoutDaysMarkup', // escaped chart, sync and workout values
+  'metricHistoryChartMarkup', 'workoutDaysMarkup', // escaped chart and workout values
   'webhookDetailsFragment', // ready nodes built with textContent; no HTML parsing
   'safeHtml.unwrap', // dom-morph.js: private SafeHtml from morphChildren's lint-checked input only
 ];

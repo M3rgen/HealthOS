@@ -1,6 +1,6 @@
 """The interface's sample-data routes: CSRF-guarded writes, status, refusal, removal."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -46,7 +46,13 @@ async def test_load_status_and_removal_round_trip(client):
     status = await client.get("/api/demo")
     assert status.headers["cache-control"] == "no-store"
     assert status.json()["rows"] == body["rows"] > 0
-    workouts = (await client.get("/api/dashboard/workouts")).json()
+    # Every month the sample spans: early in a month the current one may hold no ended workout.
+    first, last = (date.fromisoformat(status.json()[key]) for key in ("first_day", "last_day"))
+    workouts, month = [], first.replace(day=1)
+    while month <= last:
+        listed = await client.get("/api/dashboard/workouts", params={"month": month.isoformat()})
+        workouts += listed.json()
+        month = (month + timedelta(days=32)).replace(day=1)
     assert workouts and {row["source_code"] for row in workouts} == {"DEMO"}
     removed = await client.delete("/api/demo", headers=JOB)
     assert removed.status_code == 200

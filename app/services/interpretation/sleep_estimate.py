@@ -9,7 +9,7 @@ from itertools import pairwise
 from app.core.timeutil import as_utc
 from app.models.health import SleepSession
 from app.parsers.sleep import SLEEP_NUMERIC_ERROR, sleep_asleep_seconds
-from app.services.shared.finite_math import finite_difference, finite_number, finite_scale
+from app.services.shared import finite_difference, finite_number, finite_scale
 
 # Machine-readable reasons a day's sleep value is not a plain measurement, in this order.
 SLEEP_ASSUMPTIONS = (

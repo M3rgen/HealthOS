@@ -28,12 +28,15 @@ CRITICAL = {
     "temporary .env into place": r'^\s*mv -f "\$tmp" "\$dest"',
     ".env backup": r'^\s*copy_private "\$DIR/\.env"',
     "older .env backups": r'^\s*copy_private "\$old"',
+    "env file mode": r'run chmod 600 "\$file"',
     "env-backups directory": r'\(umask 077 && mkdir -p "\$d"\)',
     "Garmin key file": r'printf .*"\$key" >"\$GARMIN_KEY_FILE"',
+    "Apple token image build": r'image="\$\(cd "\$DIR" && docker build --quiet',
+    "Apple token command": r'APPLE_TOKEN_NEW="\$\(docker run',
     "Apple token file": r'printf .*"\$APPLE_TOKEN_NEW" >"\$f"',
     "backup key": r'age-keygen -o "\$key" 2>/dev/null\)',
     "secret file group": r'run chgrp "\$gid" "\$f"',
-    "secret file mode": r'^\s*run chmod g\+r "\$f"',
+    "secret file mode": r'run chmod 640 "\$f"',
     "compose up": r"^\s*compose up -d --build",
     "unit and agent files": r'^\s*install_file "',
 }
@@ -108,3 +111,16 @@ def test_a_failed_compose_up_stops_with_exit_1(box):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "docker compose up failed" in result.stderr
     assert "HealthOS is running" not in result.stdout
+
+
+def test_a_failed_apple_token_command_does_not_write_env(box):
+    command = '  "docker run --rm --network none --log-driver none"'
+    stub = STUB.replace("{name}", "docker").replace(
+        command, '  "docker run"*) exit 1 ;;\n' + command
+    )
+    box.stub("docker", stub)
+    result = run_real(box, "--apple-receiver", "yes")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "healthos apple-token failed" in result.stderr
+    assert not (box.repo / ".env").exists()
+    assert not (box.home / ".config/healthos/apple-receiver-token").exists()

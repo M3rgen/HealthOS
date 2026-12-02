@@ -397,9 +397,7 @@ async def test_write_rows_executemany_keeps_values_per_row(sessions):
         await write_rows(session, HeartRate, [_sample("a", 70), _sample("b", 71)])
     async with sessions() as session:
         rows = dict(
-            (await session.execute(select(HeartRate.google_data_point_id, HeartRate.bpm)))
-            .tuples()
-            .all()
+            (await session.execute(select(HeartRate.google_data_point_id, HeartRate.bpm))).all()
         )
     assert {key: float(value) for key, value in rows.items()} == {
         "garmin:hr:a:v2": 70.0,

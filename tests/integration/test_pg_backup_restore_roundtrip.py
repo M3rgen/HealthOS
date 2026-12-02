@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -29,11 +28,15 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from support.garmin_files import NOW, seed_activities
+from support.metric_history import METRIC, OWNER, prepared
+from support.pg_client import DOCKER, _Client, _skip_or_fail
+from support.pg_client import client_tools as client_tools
 from support.plans import sample
 
 from app.models.garmin import GarminRawRecord
 from app.schemas.plan import PlanStateBody
 from app.services.archive.raw_history_verification import verify_guards
+from app.services.operations.metric_history_store import MetricHistoryStore
 from app.services.operations.plans import import_document, put_state
 from app.services.providers.garmin_file_archive import FileOutcome, store_file_result
 
@@ -43,7 +46,6 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which("bash")
 GPG = shutil.which("gpg")
 PROCESS_GUARD = 180
-DOCKER = shutil.which("docker") or "docker"
 # gpg-agent's socket path must be short; pytest's macOS tmp_path is too long.
 SHORT_TMP = "/tmp" if Path("/tmp").is_dir() else None
 DOCKER_SHIM = r"""#!/usr/bin/env bash
@@ -86,60 +88,11 @@ client "$tool" "${args[@]}"
 """
 
 
-def _skip_or_fail(message: str) -> None:
-    if os.environ.get("HEALTHOS_REQUIRE_PG_CLIENT") == "1":
-        pytest.fail(message)
-    pytest.skip(message)
-
-
-def _major(version: str) -> int:
-    match = re.search(r"(\d+)(?:\.\d+)?", version)
-    assert match, f"unparsable version: {version!r}"
-    return int(match.group(1))
-
-
-class _Client:
-    """PostgreSQL client tools reaching the test server, as binaries or inside a container."""
-
-    def __init__(self, url, container: str, bin_dir: str) -> None:
-        self.container = container
-        self.bin_dir = bin_dir
-        self.user = url.username or "postgres"
-        self.database = url.database or ""
-        # A container's tools use its local socket; host binaries use the server's TCP port.
-        self.address = [] if container else ["-h", url.host or "", "-p", str(url.port or 5432)]
-        self.env = {**os.environ, "PGUSER": self.user, "PGPASSWORD": url.password or ""}
-
-    def run(self, tool: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        if self.container:
-            argv = [DOCKER, "exec", "-e", "PGUSER", "-e", "PGPASSWORD", self.container, tool]
-        else:
-            argv = [str(Path(self.bin_dir) / tool)]
-        return subprocess.run(
-            [*argv, *args], capture_output=True, text=True, check=check, env=self.env
-        )
-
-    def psql(self, sql: str, check: bool = True) -> subprocess.CompletedProcess:
-        return self.run("psql", *self.address, "-d", self.database, "-XAtc", sql, check=check)
-
-
 @pytest.fixture
-def client_tools(database_url) -> _Client:
-    container = os.environ.get("HEALTHOS_PG_DOCKER", "")
-    bin_dir = os.environ.get("HEALTHOS_PG_BIN", "")
-    if not container and not bin_dir:
-        found = shutil.which("pg_dump")
-        bin_dir = str(Path(found).parent) if found else ""
-    if not container and not (bin_dir and (Path(bin_dir) / "pg_dump").exists()):
-        _skip_or_fail("set HEALTHOS_PG_DOCKER or HEALTHOS_PG_BIN to PostgreSQL client tools")
-    client = _Client(make_url(database_url), container, bin_dir)
-    server = client.psql("SHOW server_version").stdout
-    dump = client.run("pg_dump", "--version").stdout.split()[-1]
-    if _major(dump) < _major(server):
-        _skip_or_fail(f"pg_dump {dump} cannot dump a server of version {server.strip()}")
-    if client.psql("SELECT xml_is_well_formed('<a/>')", check=False).returncode != 0:
+def restore_client_tools(client_tools) -> _Client:
+    if client_tools.psql("SELECT xml_is_well_formed('<a/>')", check=False).returncode != 0:
         _skip_or_fail("restore.sh needs a server built with libxml (query_to_xml)")
-    return client
+    return client_tools
 
 
 def _run(script: str, env: dict[str, str], *args: str) -> str:
@@ -183,12 +136,17 @@ async def _table_digests(sessions) -> dict[str, tuple[int, str]]:
 
 @pytest.mark.skipif(BASH is None or GPG is None, reason="bash and gpg are required")
 async def test_encrypted_backup_restores_every_table_identically(
-    pg_sessions, database_url, client_tools, tmp_path
+    pg_sessions, database_url, restore_client_tools, tmp_path
 ):
     await store(pg_sessions, HEART, heart(60))
     await store(pg_sessions, HEART, heart(61))  # a second version: raw_health_data_versions
     await store(pg_sessions, STEPS, steps(120))
     await _seed_activity_files(pg_sessions)
+    history = MetricHistoryStore(pg_sessions)
+    first = await history.append(prepared())
+    second = await history.append(prepared(2, value=float.fromhex("0x0.0000000000001p-1022")))
+    original_history = await _metric_snapshot(pg_sessions)
+    assert (first.result_version, second.result_version) == (1, 2)
     async with pg_sessions.begin() as session:
         await import_document(session, {"schema": 1})
         await import_document(session, sample())
@@ -215,14 +173,14 @@ async def test_encrypted_backup_restores_every_table_identically(
         "BACKUP_STATUS_HOST_DIR": str(tmp_path / "status"),
         "BACKUP_KEY_FILE": str(key_file),
         "BACKUP_MIN_FREE_MB": "0",
-        "PG_BIN": client_tools.bin_dir,
-        "PG_DOCKER": client_tools.container,
+        "PG_BIN": restore_client_tools.bin_dir,
+        "PG_DOCKER": restore_client_tools.container,
         "REAL_DOCKER": DOCKER,
         "PGUSER": url.username or "postgres",
         "PGPASSWORD": url.password or "",
         "SOURCE_DB": url.database or "",
     }
-    if client_tools.container:
+    if restore_client_tools.container:
         # Reach the real daemon: HOME is the sandbox here, the CLI's config is the user's.
         env["DOCKER_CONFIG"] = os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker"))
         env |= {k: os.environ[k] for k in ("DOCKER_HOST", "DOCKER_CONTEXT") if k in os.environ}
@@ -230,6 +188,7 @@ async def test_encrypted_backup_restores_every_table_identically(
         env |= {"PGHOST": url.host or "", "PGPORT": str(url.port or 5432)}
     try:
         before = await _table_digests(pg_sessions)
+        assert before["plugin_metric_results"][0] == 2
         assert before["plan_versions"][0] == 2 and before["plan_state"][0] == 1
         assert before["garmin_activity_files"][0] == 1
         assert before["garmin_tracks"][0] == 1
@@ -253,11 +212,24 @@ async def test_encrypted_backup_restores_every_table_identically(
             async with restored() as session:
                 assert await verify_guards(session) == []
             await _assert_restored_guards(restored)
+            assert await _metric_snapshot(restored) == original_history
+            restored_history = MetricHistoryStore(restored)
+            replay = await restored_history.page(OWNER, METRIC, first.window_key, None, "full", 4)
+            assert replay.items == (second, first) and replay.next_cursor is None
+            assert await restored_history.append(prepared()) == first
+            continuation = prepared(3, value=7.875)
+            assert (
+                (await restored_history.append(continuation)).id
+                == (await history.append(continuation)).id
+                == second.id + 1
+            )
+            latest = await restored_history.page(OWNER, METRIC, first.window_key, None, "full", 1)
+            assert latest.items[0].result_version == 3
         finally:
             await engine.dispose()
     finally:
         await asyncio.to_thread(
-            client_tools.run, "dropdb", *client_tools.address, "--if-exists", target
+            restore_client_tools.run, "dropdb", *restore_client_tools.address, "--if-exists", target
         )
         shutil.rmtree(gnupg, ignore_errors=True)
 
@@ -285,6 +257,7 @@ async def _assert_restored_guards(restored):
     # The immutable guards must survive the dump for both old and new archives.
     for table in (
         "raw_health_data",
+        "plugin_metric_results",
         "plan_versions",
         "garmin_activity_files",
         "garmin_activity_file_results",
@@ -292,3 +265,31 @@ async def _assert_restored_guards(restored):
         with pytest.raises(DBAPIError):
             async with restored.begin() as session:
                 await session.execute(text(f"DELETE FROM {table}"))
+
+
+async def _metric_snapshot(sessions):
+    async with sessions() as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, result_version, encode(float8send(value), 'hex'), "
+                    "parameters, inputs, evidence, coverage, selection "
+                    "FROM public.plugin_metric_results ORDER BY id"
+                )
+            )
+        ).all()
+        indexes = (
+            await session.execute(
+                text(
+                    "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' "
+                    "AND tablename = 'plugin_metric_results' ORDER BY indexname"
+                )
+            )
+        ).all()
+        assert {name for name, _ in indexes} == {
+            "pk_plugin_metric_results",
+            "uq_plugin_metric_version",
+            "uq_plugin_metric_input",
+            "ix_plugin_metric_history",
+        }
+        return rows, indexes

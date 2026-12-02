@@ -14,7 +14,7 @@ from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.state import RawHealthData
 from app.parsers.common import number, payload_for
-from app.services.shared.finite_math import finite_calculation, finite_scale
+from app.services.shared import finite_calculation, finite_scale
 
 from .archive_query import ArchiveQuery
 from .canonical_daily import bounds, finite

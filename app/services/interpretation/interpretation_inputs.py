@@ -20,9 +20,8 @@ from app.models.state import RawHealthData
 from app.parsers.common import canonical_json, payload_hash
 from app.parsers.common import number as loose_number
 from app.parsers.identity import stable_source
-from app.services.archive.manual_flags import excluded_measurements
-from app.services.shared.finite_math import finite_scale
-from app.services.shared.query_ranges import CivilDateRange
+from app.services.archive import excluded_measurements
+from app.services.shared import CivilDateRange, finite_scale
 
 from .health_windows import input_bounds
 from .interpretation_data import EvidenceData
@@ -160,7 +159,7 @@ async def load_inputs(
     devices = {(r.data_type, r.fingerprint): r.device for r in decisions}
     measurement_values = await _snapshot_fields(measurements, _MEASUREMENT_FIELDS)
     workout_values = await _snapshot_fields(workout_rows, _WORKOUT_FIELDS)
-    flag_values = [tuple(row) for row in flags]
+    flag_values = [(event_id, action) for event_id, action in flags]
     decision_values = await _snapshot_fields(decisions, _DEVICE_FIELDS)
     fingerprint = await asyncio.to_thread(
         _input_fingerprint,

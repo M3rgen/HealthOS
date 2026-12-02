@@ -1,0 +1,504 @@
+{
+  "type": "object",
+  "properties": {
+    "manifest_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(?!.*--)[a-z][a-z0-9-]{0,14}[a-z0-9]\\.[a-z][a-z0-9-]{0,14}[a-z0-9](?![\\s\\S])",
+      "maxLength": 33
+    },
+    "name": {
+      "$ref": "#/$defs/localized"
+    },
+    "description": {
+      "$ref": "#/$defs/localized"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 127,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+    },
+    "repository": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(?!.*\\.[gG][iI][tT]$)(?!.*[/]\\.{1,2}$)https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+(?![\\s\\S])"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "entrypoint": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*:[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "compatibility": {
+      "$ref": "#/$defs/compatibility"
+    },
+    "extensions": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "routes",
+          "sources",
+          "jobs",
+          "imports",
+          "webhooks",
+          "exporters",
+          "senders",
+          "metrics",
+          "umay_tools",
+          "frontend"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "permissions": {
+      "type": "object",
+      "properties": {
+        "health_data": {
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ]
+        },
+        "secrets": {
+          "type": "boolean"
+        },
+        "outbound_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?![0-9.]+$)(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?![\\s\\S])"
+          },
+          "uniqueItems": true
+        },
+        "purposes": {
+          "$ref": "#/$defs/localized"
+        }
+      },
+      "required": [
+        "health_data",
+        "secrets",
+        "outbound_hosts",
+        "purposes"
+      ],
+      "additionalProperties": false
+    },
+    "requires_packages": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?![\\s\\S])"
+      },
+      "uniqueItems": true
+    },
+    "settings_schema": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "const": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "type": {
+          "const": "object"
+        },
+        "properties": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])",
+            "not": {
+              "enum": [
+                "prototype",
+                "constructor",
+                "__proto__"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/setting"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"
+          },
+          "uniqueItems": true
+        },
+        "additionalProperties": {
+          "const": false
+        }
+      },
+      "required": [
+        "type",
+        "properties",
+        "additionalProperties"
+      ],
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"
+          },
+          "title": {
+            "$ref": "#/$defs/localized"
+          },
+          "description": {
+            "$ref": "#/$defs/localized"
+          },
+          "min_length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          },
+          "required_for_activation": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "min_length"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "migrations": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9_-][A-Za-z0-9_./-]*(?![\\s\\S])"
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]{1,32}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "directory",
+        "head"
+      ],
+      "additionalProperties": false
+    },
+    "frontend": {
+      "type": "object",
+      "properties": {
+        "module": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^frontend/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.js(?![\\s\\S])"
+        },
+        "styles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 240,
+            "pattern": "^frontend/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.css(?![\\s\\S])"
+          },
+          "uniqueItems": true
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "overview.card",
+              "system.panel",
+              "plugin.page"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "strings": {
+          "type": "object",
+          "properties": {
+            "tr": {
+              "type": "string",
+              "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9_-][A-Za-z0-9_./-]*(?![\\s\\S])"
+            },
+            "en": {
+              "type": "string",
+              "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9_-][A-Za-z0-9_./-]*(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "tr",
+            "en"
+          ],
+          "additionalProperties": false
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 240,
+            "pattern": "^frontend/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(?:js|css|png|webp|woff2)(?![\\s\\S])"
+          },
+          "maxItems": 512,
+          "uniqueItems": true,
+          "default": [],
+          "description": "Additional files the authenticated asset route may serve. The module and declared styles are served automatically. The union is limited to 512 paths."
+        }
+      },
+      "required": [
+        "module",
+        "slots",
+        "strings"
+      ],
+      "additionalProperties": false
+    },
+    "public_receivers": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/public_receiver"
+      }
+    }
+  },
+  "required": [
+    "manifest_version",
+    "id",
+    "name",
+    "description",
+    "version",
+    "repository",
+    "license",
+    "authors",
+    "entrypoint",
+    "compatibility",
+    "extensions",
+    "permissions"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:healthos:plugins:manifest:1",
+  "title": "HealthOS plugin manifest v1 (TOML decoded to JSON)",
+  "$defs": {
+    "localized": {
+      "type": "object",
+      "properties": {
+        "tr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "tr",
+        "en"
+      ],
+      "additionalProperties": false
+    },
+    "compatibility": {
+      "type": "object",
+      "properties": {
+        "healthos_min": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:\\.(0|[1-9][0-9]*))?(?![\\s\\S])"
+        },
+        "healthos_max_exclusive": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:\\.(0|[1-9][0-9]*))?(?![\\s\\S])"
+        },
+        "plugin_api": {
+          "const": 1
+        }
+      },
+      "required": [
+        "healthos_min",
+        "healthos_max_exclusive",
+        "plugin_api"
+      ],
+      "additionalProperties": false
+    },
+    "setting": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "x-labels": {
+          "$ref": "#/$defs/localized"
+        },
+        "x-descriptions": {
+          "$ref": "#/$defs/localized"
+        },
+        "default": {
+          "type": [
+            "string",
+            "number",
+            "integer",
+            "boolean"
+          ]
+        },
+        "enum": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "integer",
+              "boolean"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "type",
+        "x-labels"
+      ],
+      "additionalProperties": false
+    },
+    "public_receiver": {
+      "type": "object",
+      "properties": {
+        "handler": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"
+        },
+        "method": {
+          "const": "POST"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/webhooks/[a-z][a-z0-9-]{0,62}(?![\\s\\S])"
+        },
+        "secret": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 268435456
+        },
+        "requests_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "handler",
+        "method",
+        "path",
+        "secret",
+        "max_body_bytes",
+        "requests_per_minute"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "extensions": {
+            "contains": {
+              "const": "frontend"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "frontend"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "frontend"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "public_receivers"
+        ],
+        "properties": {
+          "public_receivers": {
+            "minItems": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "extensions": {
+            "contains": {
+              "const": "webhooks"
+            }
+          },
+          "permissions": {
+            "properties": {
+              "secrets": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

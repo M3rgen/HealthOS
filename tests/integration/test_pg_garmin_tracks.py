@@ -7,8 +7,8 @@ from alembic import command
 from fit_factory import track_activity
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import make_url
-from support.apple_main_line import main_line_migrations  # noqa: F401
 from support.garmin_files import seed_activities
+from support.migration_chain import upgrade_through_plugin_tables
 from test_garmin_files_migration import insert_evidence
 from test_garmin_tracks import download, packages
 from test_garmin_tracks_migration import PREVIOUS, insert_track
@@ -53,17 +53,14 @@ async def test_pg_concurrent_projection_of_one_content_adds_one_package(pg_sessi
     assert len(await packages(pg_sessions)) == 1
 
 
-# GitHub-only Apple extension: the main line's chain (support/apple_main_line.py); in this tree
-# "head" also joins the Apple line, whose tables a main-line downgrade keeps.
-@pytest.mark.usefixtures("main_line_migrations")
 def test_pg_populated_track_downgrade_drops_only_the_read_model(database_url, alembic_config):
     engine = create_engine(make_url(database_url).set(drivername="postgresql+psycopg"))
     try:
         command.upgrade(alembic_config, PREVIOUS)
         before = set(inspect(engine).get_table_names())
-        command.upgrade(alembic_config, "head")
-        command.check(alembic_config)
-        assert set(inspect(engine).get_table_names()) - before == set(TRACK_TABLES)
+        upgrade_through_plugin_tables(
+            alembic_config, engine, before, set(TRACK_TABLES) | {"user_profile"}
+        )
         with engine.begin() as connection:
             insert_evidence(connection)
             insert_track(connection)

@@ -3,7 +3,12 @@
 import os
 
 import pytest
-from history_cache_archive import measured_page, seed_minutes, stable_history_snapshot
+from history_cache_archive import (
+    measured_page,
+    seed_minutes,
+    stable_history_snapshot,
+    step_packet_gate,
+)
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db.base import Base
@@ -37,10 +42,11 @@ async def test_history_reads_scale(sessions, monkeypatch, tmp_path, days):
         # and the rows ending in the newest five (four-day window, its edge day included):
         # the same rows for every archive length.
         streamed = (4 + 5) * per_day
-        # GitHub-only Apple extension: one more bounds aggregate (one row) and one more page read.
-        assert old_first == old_second == (7 + 2, streamed + 1 + 1, streamed)
-        assert cold == (9 + 2, streamed + 3 + 1, streamed)
-        assert hot == (4 + 1, 1, 0)
+        # Plus, on PostgreSQL, the page's step read asking the unfilled hour packets first.
+        gate = step_packet_gate(sessions)
+        assert old_first == old_second == (7 + gate, streamed + 1 + gate, streamed + gate)
+        assert cold == (9 + gate, streamed + 3 + gate, streamed + gate)
+        assert hot == (4 + gate, 1 + gate, 0 + gate)
     finally:
         if engine is not None:
             await engine.dispose()

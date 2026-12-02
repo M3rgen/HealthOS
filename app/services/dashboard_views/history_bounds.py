@@ -7,14 +7,18 @@ Misses use exactly the existing bounded streaming readers and cursor cleanup.
 """
 
 from collections import OrderedDict
-from datetime import date
+from datetime import UTC, date, datetime
 from threading import Lock
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.plugin_types import ReadWindow
 from app.db.dialect import database
-from app.services import interpretation, providers, readers
+from app.services import interpretation, readers
+from app.services.providers import ARCHIVES, ARCHIVES_WITH_APPLE
+
+from .active_readers import CORE, ArchiveSelection
 
 type CacheKey = tuple[object, ...]
 type Revision = tuple[object, ...]
@@ -30,12 +34,10 @@ class BoundsCache:
 
     def __init__(self, capacity: int = 32) -> None:
         self.capacity = capacity
-        self.entries: OrderedDict[CacheKey, tuple[Revision, readers.reading.ArchiveBounds]] = (
-            OrderedDict()
-        )
+        self.entries: OrderedDict[CacheKey, tuple[Revision, readers.ArchiveBounds]] = OrderedDict()
         self.lock = Lock()
 
-    def get(self, key: CacheKey, revision: Revision) -> readers.reading.ArchiveBounds | None:
+    def get(self, key: CacheKey, revision: Revision) -> readers.ArchiveBounds | None:
         with self.lock:
             cached = self.entries.get(key)
             if cached is None or cached[0] != revision:
@@ -43,7 +45,7 @@ class BoundsCache:
             self.entries.move_to_end(key)
             return cached[1]
 
-    def put(self, key: CacheKey, revision: Revision, bounds: readers.reading.ArchiveBounds) -> None:
+    def put(self, key: CacheKey, revision: Revision, bounds: readers.ArchiveBounds) -> None:
         with self.lock:
             self.entries[key] = (revision, bounds)
             self.entries.move_to_end(key)
@@ -54,33 +56,54 @@ class BoundsCache:
 _CACHE = BoundsCache()
 
 
+def bounds_window(metric: readers.HistoryMetric, today: date, zone: ZoneInfo) -> ReadWindow:
+    stop = readers.daily_window(today, 1, zone).stop
+    return ReadWindow(datetime.min.replace(tzinfo=UTC), stop, zone.key, (metric,))
+
+
 async def read_bounds(
     session: AsyncSession,
     metric: readers.HistoryMetric,
     today: date,
     zone: ZoneInfo,
-    archives: readers.Archives,
+    archives: readers.Archives | ArchiveSelection,
     *,
     use_cache: bool = True,
-) -> readers.reading.ArchiveBounds:
+) -> readers.ArchiveBounds:
     # Custom readers can depend on state outside the database. Pending ORM writes
     # must not reuse a hit before the normal readers' autoflush has made them visible.
+    selected = (
+        archives if isinstance(archives, ArchiveSelection) else ArchiveSelection(archives, CORE)
+    )
+    snapshot = selected.snapshot
     cacheable = (
         use_cache
-        and archives is providers.ingestion_readers.ARCHIVES
+        and not snapshot.plugins.remote
+        and (selected.archives is ARCHIVES or selected.archives is ARCHIVES_WITH_APPLE)
         and not (session.new or session.dirty or session.deleted)
     )
     revision = await database(session).read_revision(session) if cacheable else None
-    key = (session.get_bind(), metric, today, zone.key, interpretation.canonical_daily.METHOD)
+    key = (
+        session.get_bind(),
+        metric,
+        today,
+        zone.key,
+        interpretation.METHOD,
+        snapshot.generation,
+        selected.archives is ARCHIVES_WITH_APPLE,
+    )
     cached = _CACHE.get(key, revision) if revision is not None else None
     if cached is not None:
         return cached
     bounds = [
         await archive.archive_bounds(session, metric, today, zone)
-        for archive in archives
+        for archive in selected.archives
         if archive.archive_bounds is not None
     ]
-    result = readers.reading.ArchiveBounds(
+    if snapshot.plugins.readers:
+        plugin = await snapshot.plugins.bounds(bounds_window(metric, today, zone))
+        bounds.append(readers.ArchiveBounds(plugin.earliest, plugin.latest))
+    result = readers.ArchiveBounds(
         min((item.earliest for item in bounds if item.earliest is not None), default=None),
         max((item.latest for item in bounds if item.latest is not None), default=None),
     )

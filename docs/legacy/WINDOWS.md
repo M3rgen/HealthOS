@@ -38,10 +38,12 @@ curl.exe --fail http://127.0.0.1:8000/health/live
 ```
 
 `scripts/backup.sh` and `scripts/restore.sh` are bash scripts. On Windows, use their PowerShell
-equivalents `scripts/backup.ps1` and `scripts/restore.ps1` (same behaviour; `winget install
-FiloSottile.age`), which the installer schedules with Task Scheduler; the bash scripts still run
-from Git Bash or WSL. The backup container streams the dump to the backup script, which encrypts
-it on the host. `WINDOWS_BACKUP_HOST_DIR` is ignored; no override is needed for backups.
+equivalents `scripts/backup.ps1` and `scripts/restore.ps1`. Install age with
+`winget install FiloSottile.age`. The installer can schedule backups with Task Scheduler.
+The restore script validates the Alembic revisions against the live database. A mismatch fails
+the drill and keeps the scratch copy for inspection. The live database receives only queries.
+The bash scripts still run from Git Bash or WSL. The backup container streams the dump to the
+backup script, which encrypts it on the host. `WINDOWS_BACKUP_HOST_DIR` is ignored.
 
 ## Start Docker Desktop after sign-in
 

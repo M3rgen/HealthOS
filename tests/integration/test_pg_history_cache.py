@@ -21,10 +21,11 @@ async def test_pg_history_statement_and_row_counts(pg_sessions, monkeypatch, day
     assert expected == first == second
     # Step bounds: the first and newest start, then the oldest four days and the rows ending
     # in the newest five, whatever the archive's length (see test_history_cache_scale).
-    # GitHub-only Apple extension: one more bounds aggregate (one row) and one more page read.
-    assert before == (7 + 2, 9 * 4 + 1 + 1, 9 * 4)
-    assert cold == (9 + 2, 9 * 4 + 3 + 1, 9 * 4)
-    assert hot == (4 + 1, 1, 0)
+    # The page's step read first asks the (unfilled) hour packets: one more statement, whose
+    # single streamed row is the gate's refusal, never an archive row.
+    assert before == (7 + 1, 9 * 4 + 1 + 1, 9 * 4 + 1)
+    assert cold == (9 + 1, 9 * 4 + 3 + 1, 9 * 4 + 1)
+    assert hot == (4 + 1, 1 + 1, 0 + 1)
 
 
 async def test_active_writer_commit_changes_visibility(pg_sessions, monkeypatch):

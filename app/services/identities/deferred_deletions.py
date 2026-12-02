@@ -9,7 +9,9 @@ from .identity_schema import identity_tables_missing
 from .source_chain_repository import load_chains
 
 
-async def deferred_deletions(session: AsyncSession, data_type: str | None = None) -> list[dict]:
+async def read_deferred_deletions(
+    session: AsyncSession, data_type: str | None = None
+) -> list[dict]:
     """The deletions complete fetches deferred and no later one decided: per data type and
     pair of sources, how many rows, since when and when last deferred. A pair that is one
     device now (linked since) is not listed: nothing is left to decide (the next complete
@@ -30,7 +32,7 @@ async def deferred_deletions(session: AsyncSession, data_type: str | None = None
     )
     if data_type is not None:
         query = query.where(Deferral.data_type == data_type)
-    rows = (await session.execute(query)).tuples().all()
+    rows = (await session.execute(query)).all()
     sources: dict[str, set[str]] = {}
     for name, fingerprint, other, *_ in rows:
         sources.setdefault(name, set()).update((fingerprint, other))

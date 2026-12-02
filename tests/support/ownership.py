@@ -13,12 +13,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sync_ownership_records import service
 
 from app.core.config import Settings
+from app.db import ownership
 from app.db.base import Base
 from app.google_health.client import Page
 from app.google_health.data_types import REGISTRY
 from app.google_health.pagination import PageBudget
 from app.services.providers.ingestion import GoogleSource
-from app.sync import backfill, ownership
+from app.sync import backfill
 from app.sync.backfill import BackfillService
 
 

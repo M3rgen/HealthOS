@@ -19,6 +19,7 @@ from support.backup_scripts import (
 from support.backup_scripts import (
     sandbox as sandbox,
 )
+from test_installer_windows import IS_WINDOWS, RESTORE, needs_pwsh, pwsh
 
 
 def test_restore_compares_union_of_tables_without_calling_changes_corruption(count_docker):
@@ -172,10 +173,30 @@ def test_restore_sudo_preserves_backup_env_file(sandbox, tmp_path):
     assert f"BACKUP_ENV_FILE={env['BACKUP_ENV_FILE']}" in calls.read_text()
 
 
-def test_insufficient_restore_space_preserves_scratch_database(count_docker):
+@pytest.fixture(
+    params=[
+        pytest.param("shell"),
+        pytest.param(
+            "powershell",
+            marks=[
+                needs_pwsh,
+                pytest.mark.skipif(IS_WINDOWS, reason="the Docker fixture uses a POSIX launcher"),
+            ],
+        ),
+    ]
+)
+def restore_with_space_check(request):
+    if request.param == "powershell":
+        return lambda env, dump: pwsh("-File", str(RESTORE), str(dump), env=env)
+    return lambda env, dump: run("restore.sh", env, str(dump))
+
+
+def test_insufficient_restore_space_preserves_scratch_database(
+    count_docker, restore_with_space_check
+):
     env, dump = count_docker
     env.update({"LIVE_DATABASE_BYTES": "2147483648", "RESTORE_DF_OUTPUT": "fake 9 1 1048576 1% /"})
-    result = run("restore.sh", env, str(dump))
+    result = restore_with_space_check(env, dump)
     log = Path(env["FAKE_DOCKER_LOG"]).read_text()
     assert "dropdb" not in log
     assert result.returncode != 0
@@ -185,12 +206,12 @@ def test_insufficient_restore_space_preserves_scratch_database(count_docker):
 
 
 @pytest.mark.parametrize("free_kib", [2097152, 3145728])
-def test_sufficient_restore_space_continues(count_docker, free_kib):
+def test_sufficient_restore_space_continues(count_docker, restore_with_space_check, free_kib):
     env, dump = count_docker
     env.update(
         {"LIVE_DATABASE_BYTES": "2147483648", "RESTORE_DF_OUTPUT": f"fake 9 1 {free_kib} 1% /"}
     )
-    result = run("restore.sh", env, str(dump))
+    result = restore_with_space_check(env, dump)
     assert result.returncode == 0, result.stderr
     log = Path(env["FAKE_DOCKER_LOG"]).read_text()
     assert log.index("pg_database_size('health')") < log.index("dropdb")
@@ -210,9 +231,11 @@ def test_sufficient_restore_space_continues(count_docker, free_kib):
         ("FAIL_SIZE_QUERY", "1"),
     ],
 )
-def test_unavailable_restore_space_measurement_refuses_changes(count_docker, setting, value):
+def test_unavailable_restore_space_measurement_refuses_changes(
+    count_docker, restore_with_space_check, setting, value
+):
     env, dump = count_docker
-    result = run("restore.sh", {**env, setting: value}, str(dump))
+    result = restore_with_space_check({**env, setting: value}, dump)
     assert result.returncode != 0
     log = Path(env["FAKE_DOCKER_LOG"]).read_text()
     assert all(command not in log for command in ("dropdb", "createdb", "pg_restore"))

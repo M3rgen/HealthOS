@@ -21,16 +21,22 @@ if ($args.Count -gt 0) {
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $valueName = 'Docker Desktop'
 
+function Get-RegistryValue {
+    param([string]$Path, [string]$Name)
+    if (Test-Path -LiteralPath $Path) {
+        $properties = (Get-ItemProperty -LiteralPath $Path).PSObject.Properties
+        $property = $properties[$Name]
+        if ($null -ne $property) { return $property.Value }
+    }
+}
+
 function Find-DockerDesktop {
     $candidates = @()
     foreach ($base in @($env:ProgramFiles, $env:ProgramW6432)) {
         if ($base) { $candidates += (Join-Path $base 'Docker\Docker\Docker Desktop.exe') }
     }
-    $installKey = 'HKLM:\SOFTWARE\Docker Inc.\Docker Desktop'
-    if (Test-Path -LiteralPath $installKey) {
-        $installed = (Get-ItemProperty -LiteralPath $installKey -ErrorAction SilentlyContinue).AppPath
-        if ($installed) { $candidates = @((Join-Path $installed 'Docker Desktop.exe')) + $candidates }
-    }
+    $installed = Get-RegistryValue 'HKLM:\SOFTWARE\Docker Inc.\Docker Desktop' 'AppPath'
+    if ($installed) { $candidates = @((Join-Path $installed 'Docker Desktop.exe')) + $candidates }
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
@@ -48,10 +54,7 @@ if (-not $dockerDesktop) {
 }
 $wanted = ('"{0}"' -f $dockerDesktop)
 
-$current = $null
-if (Test-Path -LiteralPath $runKey) {
-    $current = (Get-ItemProperty -LiteralPath $runKey -Name $valueName -ErrorAction SilentlyContinue).$valueName
-}
+$current = Get-RegistryValue $runKey $valueName
 if ($current -and $current -like '*Docker Desktop.exe*') {
     [Console]::Out.WriteLine("Docker Desktop user-login startup already configured: $current")
     exit 0

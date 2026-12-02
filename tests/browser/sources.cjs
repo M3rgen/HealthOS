@@ -15,7 +15,8 @@ run(async () => {
         await page.route('**/health', async route => {
           await healthReady;
           return route.fulfill({
-            json: { ...fx.health, status: 'healthy', configuration: 'healthy', active_sources: sources },
+            json: { ...fx.health, status: 'healthy', configuration: 'healthy', active_sources: sources,
+              ...(sources.includes('apple') ? { apple: { enabled: true, last_import_at: null, raw_records: 0 } } : {}) },
           });
         });
         await page.route('**/api/dashboard?**', route => route.fulfill({
@@ -30,6 +31,8 @@ run(async () => {
         await page.route('**/api/devices', route => route.fulfill({
           json: { devices: [], google: 'not_queried', thresholds: { connected_hours: 48, delayed_days: 7 } },
         }));
+        await page.route('**/api/apple/status', route => route.fulfill({ json: { running: null, imports: [] } }));
+        await page.route('**/api/garmin/status', route => route.fulfill({ json: fx.garminStatus }));
         await page.goto(BASE);
         await page.locator('[data-page="system"]').click();
         releaseHealth();
@@ -49,6 +52,8 @@ run(async () => {
         const details = await page.locator('#system-details').textContent();
         assert(details.includes('Google yapılandırmasıBağlı değil'));
         assert(details.includes(sources.length ? 'GarminSeçili' : 'GarminBağlı değil'));
+        assert(details.includes(sources.length ? 'Apple SağlıkSeçili · Henüz içe aktarma yok · 0 kayıt' : 'Apple SağlıkBağlı değil'));
+        assert.match(await page.locator('#source-guide').textContent(), /Apple Sağlık.*HEALTHOS_SOURCES.*Sağlık uygulamasından.*Cihazlarım’da/);
         await fits();
         await page.locator('[data-page="overview"]').click();
         await page.locator('#history-toggle').click();

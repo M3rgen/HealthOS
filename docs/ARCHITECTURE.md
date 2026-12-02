@@ -18,8 +18,9 @@ setting, table and command) is in the [technical reference](REFERENCE.md); this 
    and runs the scheduled jobs (APScheduler) in the same event loop. PostgreSQL holds the
    archive, the synchronization state and the read models. There is no queue, cache server or
    second service; the optional Umay bridge is a separate process on the host.
-4. **Private by construction.** The interface binds to `127.0.0.1`; only the Google webhook
-   route is meant to be reachable from outside ([Privacy](PRIVACY.md)).
+4. **Private by construction.** The interface binds to `127.0.0.1`. The default ingress
+   permits the Google webhook. The core Apple receiver and granted plugin receivers require
+   explicit enablement and exact public routes. [Privacy](PRIVACY.md)
 
 ## Layers
 
@@ -33,8 +34,8 @@ The backend is the `app` package. Each subpackage is one layer:
 | Application | `app/services` (subpackages below) | Everything the product does: storing pages, identity, readers, dashboard, coverage, precedence, Umay's tools, backups status, scheduling, the `IngestionSource` contract between sources and engines. | `parsers`, `models`, `schemas`, `db`, `google_health`, `garmin`, `apple`, `core` |
 | Retrieval | `app/sync` | The Google retrieval engines: incremental sync, backfill, reconciliation, the scheduled catch-up, checkpoints, deletion marking (through `app/services/archive/source_deletions.py`), the pipeline watchdog and webhook processing. Incremental sync and backfill share one fetch/store/receipt cycle (`app/sync/page_cycle.py`). | `services` (storage, receipt, report and pipeline operations), `models`, `db`, `google_health`, `core` |
 | Parsing | `app/parsers` | Return record kinds, normalized values and v2 identities; text helpers also inspect ORM classes supplied as arguments. | `core`; no `models` imports |
+| Parsing | `app/apple` | Decode Apple Health XML, ZIP uploads and Health Auto Export JSON into raw records with stable identities and content hashes. | no other `app` package |
 | Clients | `app/google_health`, `app/garmin` | HTTP clients, OAuth, pagination, response decoding, webhook signature checks. No database access. | `core` |
-| Apple parsing (published release) | `app/apple` | The GitHub-only Apple extension's streaming `export.zip`/`export.xml` reader and Health Auto Export parser. No database access. | `core`, `google_health` (its strict JSON reader) |
 | Projections | `app/schemas` | Shared TypedDict response shapes used by services and API routes. | no other `app` package |
 | Schema | `app/models` | SQLAlchemy tables, the trigger and guard definitions, shared query fragments (what a reader counts). | `db`, `core` |
 | Database | `app/db` | Engine, session factory and the database adapter (`app/db/dialect.py`). Production installs only the PostgreSQL adapter; test operation replacements live in `tests/support/`. SQLite DDL, guards and the test ownership lock live in `tests/support/sqlite_*.py`. | `core` |
@@ -42,8 +43,11 @@ The backend is the `app` package. Each subpackage is one layer:
 
 The application layer has explicit module interfaces in each subpackage's `__init__.py`
 (`__all__`). Modules load on demand so importing a contract or the host backup helper does
-not initialize unrelated services or the database stack. All implementation modules
-are retained; identity and source-chain modules remain separate.
+not initialize unrelated services or the database stack. A package takes another package's
+names from its interface (`from app.services.shared import finite_number`), not from an
+implementation module: each interface's `_CONTRACT` lists exactly the names other packages use
+and loads each with its module on first access (`tests/test_service_package_contracts.py`).
+All implementation modules are retained; identity and source-chain modules remain separate.
 
 Service packages are ordered `umay > synchronization > dashboard_views > providers > interpretation > readers > archive > identities > shared > operations`: a package imports only packages to its right, including deferred imports inside functions; `TYPE_CHECKING` imports are exempt. `tests/test_service_package_edges.py` holds the same `ORDER`.
 
@@ -88,9 +92,9 @@ guards below cover specific prohibitions rather than every possible edge:
   SQLAlchemy or runs a query on a session itself.
 - **Clients never touch the database** (`app/google_health`, `app/garmin`), and `app/core`
   imports nothing else from `app`, so both can be tested without a database.
-- **`app/models` knows nothing of services.** Shared read rules that every reader must apply
-  the same way (for example `app/models/eligibility.py`, what a reader counts) live next to the
-  schema so that the dashboard, the CSV export, Umay and the SQL views cannot drift apart.
+- **`app/models` knows nothing of services.** Shared rules for counting Google records live
+  next to the schema in `app/models/eligibility.py`. The dashboard, CSV export, Umay and SQL
+  views reuse those rules for Google data. Each distinct archive has its own read scope.
 - **`app/services` does not import `app/sync`.** The retrieval engines call the storage, receipt
   and report services to write a page; `app/runtime.py` constructs and starts the engines. Google
   and Garmin implement the same typed provider contract, the `IngestionSource` Protocol in
@@ -127,7 +131,7 @@ flowchart LR
         WE[(webhook_events)]
     end
     subgraph Normalized
-        N[(steps, heart_rate, sleep_sessions,<br/>exercise_sessions, ...<br/>provider = GOOGLE or GARMIN)]
+        N[(steps, heart_rate, sleep_sessions,<br/>exercise_sessions, ...<br/>provider = GOOGLE, GARMIN or APPLE)]
         D[(derived_days,<br/>analytics_* views)]
     end
     G -->|read-only OAuth| GS
@@ -162,13 +166,22 @@ flowchart LR
   fetch per kind and day; each exchange is kept in `garmin_api_responses`, each distinct record
   payload in `garmin_raw_records`, and the newest records are normalized into the same
   normalized tables, tagged `provider = 'GARMIN'`.
-- **Apple Health** is imported only in the published GitHub snapshot (not in this tree; see
-  [Sources](reference/sources.md#what-is-not-in-this-tree)), through an extension that adds its
-  own raw tables and normalizes with `provider = 'APPLE'` the same way.
+- **Apple Health** (optional, `HEALTHOS_SOURCES=apple`). The private upload route and CLI
+  stream Health app ZIP or XML exports through the same import service. Each batch commits
+  new versions in `apple_raw_records`, normalized rows tagged `provider = 'APPLE'`, and import
+  progress together. The phone receiver commits exact body bytes separately before parsing.
+  Phone processing, file imports and replay share the Apple writer lock. Direct Apple
+  readings share the `HEALTH_KIT` source code with Google's
+  relay. The shared readers prefer the relay's daily values and heart-rate minutes.
+  [Apple Health](reference/apple.md#apple-health)
 - **Reading.** Readers count a Google row only through its live raw row (deleted at the source,
   quarantined and superseded rows are skipped); when two sources report the same thing, the
   precedence policy selects one and returns the others as alternatives, never a sum. The
-  dashboard, the CSV export and Umay's `health_archive` tool all go through these readers.
+  dashboard and Umay's top-level `health_archive daily` fields use the provider readers,
+  including archived Garmin data and supported direct Apple values when Apple is enabled.
+  The `analytics_*` views require a matching Google raw row. Direct Apple and Garmin
+  projections have separate raw archives, so the views can differ from the dashboard for
+  the same day. [Analytics compatibility](reference/analytics.md#analytics-compatibility)
 - **Umay** (optional). The chat runs through a separate Codex bridge on the host. The model asks
   the backend's read-only `health_archive` tool for bounded slices; the backend answers from the
   readers above. What is sent is described in [Privacy](PRIVACY.md#umay-and-openai).
@@ -181,11 +194,11 @@ on purpose:
 - **Different shapes of truth.** Google returns *records* with resource names (or none, see
   below), paginated, with webhooks and deletion notifications. Garmin returns per-kind
   *daily summaries and activities* that change during the day and have no deletion signal; a
-  changed day is a new row. Apple arrives as a file export or a push, not as a pull. A shared
+  changed day is a new row. Apple file exports contain records with content hashes. A shared
   raw table would need the lowest common denominator of these and lose what each one promises.
 - **Different guarantees, enforced per table.** The triggers that make the archive
   append-only are specific: a Google payload change becomes a version row before the current
-  payload changes; a Garmin record never changes at all, a new payload is a new row. One table
+  payload changes. Garmin and Apple append a row for each new version. One table
   with per-row rules would be harder to verify and easier to get wrong.
 - **No destructive migrations.** Raw data is never rewritten. Adding a source therefore means
   adding tables next to the existing ones; moving existing rows into a new combined table would
@@ -245,6 +258,9 @@ detailed rules are in the [technical reference](reference/identity-and-versions.
   deletion marking take a per-type PostgreSQL advisory lock.
 - **Recovery.** At start-up, work left running by a stopped process is marked failed or
   reclaimed; the watchdog detects stale data and runs a bounded recovery.
+- **Plugin metric results** use the core append-only `plugin_metric_results` table. The host
+  resolves receipt-backed publications from read-only dashboard inputs, and history reads
+  the published versions without recalculation.
 - **Backups** run outside the app, from a host timer (`scripts/backup.sh`), and are kept
   forever unless the owner opts into retention; the app only reports their status.
 
@@ -268,8 +284,15 @@ its data tools cannot modify the archive. Other desktop Codex chats are separate
 
 ### Source-separated daily foundation
 
-`health_archive daily` retains its legacy days/profile/charts and adds `derived` schema 1,
-method `source-daily/12`. Use the new streams for source-aware interpretation: the entire
+`health_archive daily` returns dashboard days/profile/charts and a separate `derived` card
+with schema 1 and method `source-daily/12`. Umay's `inventory` and `records` query the Google
+raw archive. The canonical summary and interval streams used by `derived` also read Google
+raw evidence, alongside separately read manual profile observations. These evidence paths
+deliberately retain their current scope, so a day can show a direct Apple or Garmin value in
+the dashboard and Umay's top-level daily fields while the corresponding evidence is absent
+from the analytics views and Umay's inventory, records and derived streams.
+
+Use the derived streams for source-aware interpretation. The entire
 `dataSource` identifies a stream; no phone/band preference or cross-source sum is produced.
 HRV average, RMSSD and deep-sleep RMSSD remain different definitions. Conflicting values
 retain their observations and uncertainty; arrival/last-seen time never ranks them.
@@ -349,8 +372,7 @@ separate, user-scoped storage design.
 
 ### Local Codex chat (Umay bridge)
 
-The local website must remain private (the default Compose port binds to
-`127.0.0.1`; the public webhook ingress exposes only the Google webhook route).
+The local website stays on the loopback port. The public ingress uses exact receiver routes.
 
 1. Install the Codex CLI so `codex` is on `PATH` and sign in with `codex login`
    using your ChatGPT account.
@@ -531,8 +553,7 @@ ones; the profile card, the 3D body and Umay's daily data
 Readers decide it in one place: `app/services/archive/manual_flags.py`,
 `excluded_measurements()` (an SQL subquery of ids) and
 `excluded_measurement_ids(session) -> set[uuid.UUID]`.
-The dashboard remains local-only; the public webhook proxy still exposes only
-the webhook endpoint.
+The dashboard remains local-only. Public ingress accepts configured receiver routes.
 
 Daily summaries use the selected civil timezone. Sleep is assigned to the day
 of waking. Asleep time is read from each session's raw payload: Google's
@@ -585,3 +606,77 @@ The core has two containers: `app` and `postgres`. APScheduler runs daily and we
 | Server installation | [Deployment](DEPLOYMENT.md) |
 | Validation commands, repository map | [Development](DEVELOPMENT.md) |
 | What leaves the machine | [Privacy](PRIVACY.md) |
+
+## Plugin startup and request lifetime
+
+The serving process owns one registration registry, managed callback runtime and browser
+session store. After the database role check, the lifecycle reconciles the activation
+slot and publishes registrations for the proven release on the supervisor's boot generation.
+A managed start recovers configuration journals and any unfinished activation before loading
+enabled releases. It starts plugins in sequence within application startup. Each attempt
+has a 30-second startup budget. A terminal startup failure is recorded before proceeding
+to the next eligible plugin. If that write must be retried, maintenance reconciles it
+and resumes the remaining startup queue.
+A direct web start serves the core and retained installation status. Loading installed code
+on the web requires the managed supervisor and its durable pre-import marker. The server
+starts one child process per running plugin in its container. An empty inventory with no
+development plugin and safe mode both start zero plugin workers. The separate development
+path also uses a child.
+
+Only the child runs plugin Python. It starts a fresh interpreter and exchanges framed UTF-8
+JSON with the host over an inherited socket pair. The worker protocol is version 1, the
+callback context contract is version 4 and the registration contract is version 3.
+The handshake checks the combined contract digest. A protocol fault can close the channel.
+The worker runs as the same user on the same filesystem.
+This contains worker failures and is not a security boundary.
+
+The local `healthos plugin status` command reads recorded state through core code. Local
+`import` and `replay` each start a short-lived child for the ready release. Each command uses
+its own registry and leaves the server's publication and activation owner in place. The web
+app and local commands share the database and plugin state directory.
+
+The host owns the published descriptors and one dispatch gate. It admits against the
+selected generation and carries the same admission through the callback, its SDK requests
+and any response stream. HTTP routes, imports, receivers, exporters, senders, jobs, events,
+readers, metrics, Umay and operator replay use that ownership. The worker opens no
+database connection for SDK calls. The host owns every SDK checkout, cursor,
+transaction and commit. A webhook or replay can lend a transaction to a callback while
+keeping commit and rollback in the host. A write with a lost acknowledgement is reconciled
+according to the consumer's receipt contract.
+
+Scheduler jobs and event subscriptions use those published registrations. Incremental sync records each completed
+kind with its outcome. Backfill records the completion with the owned job checkpoint.
+A failed page, failed normalization or incomplete file transfer has no successful completion.
+When managed intake holds reservations, the authenticated inventory reports its used rows,
+bytes and capacity status. A full intake suspends new plugin work while core sync continues.
+
+An HTTP archive read takes one reader snapshot. Dashboard, history and device readers use
+the same generation throughout that request. A generation change invalidates cached archive
+bounds. The host also avoids caching bounds from an incomplete worker read. Plugin readers
+share up to one second in each request. The dashboard and devices APIs can include
+`unavailable_readers` for the affected slots. Core sources and completed reader coverage
+remain usable. Missing values keep their existing representation. Built-in source selection
+is configured separately from active plugin registrations.
+
+The worker monitor observes terminal faults on the worker channel, independently of the
+consumer that saw them. It withdraws the matching generation from routes, assets, receivers,
+readers, jobs and tools. It writes a marker in `worker-failures/` before attempting to record
+`failed` with `enabled=false` in the database. Managed boot reconciles markers against the
+recorded publication before starting plugins. The host never automatically restarts a
+worker after a terminal runtime fault. Temporary readiness and capacity refusals do
+not themselves mark an installation failed. See the [operator recovery procedure](RUNBOOK.md#a-stopped-plugin-or-an-incomplete-reader-response).
+
+The supervisor forwards graceful stop signals only to the server. The app closes admissions,
+then drains and sends `STOP` to workers in parallel under one 10-second budget or an earlier
+supervisor deadline. The app terminates and reaps workers that cannot finish orderly shutdown.
+Uvicorn has 5 seconds for graceful request shutdown. The supervisor kills the serving process group
+if the server is still running at 15 seconds. Compose's app stop grace is 20 seconds and the
+systemd app unit's stop timeout is 25 seconds. Orderly shutdown leaves healthy plugins enabled.
+The Compose app defaults `APP_MEM_LIMIT` and `APP_PIDS_LIMIT` to 2 GiB and 256 tasks.
+These apply across the container. Linux worker address-space limits apply per process.
+
+Public ingress uses the exact HTTPS endpoint, POST method, active receiver descriptor and
+operator grant. The host check, UI authentication middleware and dispatcher share the
+decision on each request. Private management stays under `/api/plugins`. Safe-mode repair
+runs in core before plugin discovery. Managed activation transfers only the initiating
+browser's remaining login lifetime across its planned restart.

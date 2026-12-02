@@ -4,7 +4,7 @@ Run commands from the repository root unless indicated otherwise. Python depende
 
 ## Native setup
 
-Install Python 3.12 or 3.13, uv 0.13.6, PostgreSQL, and Node.js 24. Copy `.env.example` to `.env` and configure a private development database:
+Install Python 3.12 or 3.13, uv 0.13.9, PostgreSQL, and Node.js 26. Copy `.env.example` to `.env` and configure a private development database:
 
 ```dotenv
 DATABASE_URL=postgresql+asyncpg://YOUR_USER:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/YOUR_DATABASE
@@ -51,8 +51,10 @@ See [local UI authentication](UI_AUTH.md) for tokenless loopback access, Secure 
 | `make test-clock-preflight` | Under a minute: proves only that the clock harness can shift time and zone. Runs on every change in the `verify` job, so a broken harness fails a blocking job instead of the weekly `clock.yml` |
 | `make compose-smoke` | `scripts/verify_compose.py`: builds and drills the production Compose file in its own temporary project and removes only that project. Under Colima, run it from a directory inside your home folder; elsewhere it stops at once with an error naming the path |
 | `make test-backup-unit` | `scripts/verify_backup_unit.sh`: the shipped `healthos-backup.service` under real systemd, against a disposable PostgreSQL, with the ownership the deployment guide leaves behind. Needs systemd as PID 1, passwordless `sudo`, Docker with Compose, `python3`, `age` and `age-keygen` (on macOS, a running Colima VM). Exit 2 means this host cannot run it |
-| `make test-browser` | `cd frontend && npm run test:browser`: type check, unit, build-budget and Playwright checks |
-| `make test-e2e` | `tests/e2e/run_journey.py`: the one check without fixtures. Builds the frontend into `app/static`, seeds a synthetic months-long archive, starts the real app in production mode and drives Chromium through login, the panel, a measurement written through the API and a reload, under the one-screen rule, then reads the value back from PostgreSQL. Needs `DATABASE_URL=postgresql+asyncpg://user:password@127.0.0.1/...` to a disposable local server whose role can create databases; the URL must carry a password (a local `trust` server accepts any) and a non-local host is refused. Also needs `npm ci` in `frontend` and Playwright's Chromium. It creates and drops only its own database and never reads `.env`. Fails, does not skip, without `DATABASE_URL` |
+| `make test-browser` | `cd frontend && npm run test:browser`: type check, unit, build-budget and Playwright checks. Run `uv sync --frozen` at the repository root first. The browser policy check serves the built dashboard and Umay socket with the application runtime and synthetic data. |
+| `make test-e2e` | `tests/e2e/run_journey.py`: the core dashboard journey. Builds the frontend into `app/static`, seeds a synthetic months-long archive, starts the real app in production mode and drives Chromium through login, the panel, a measurement written through the API and a reload, under the one-screen rule, then reads the value back from PostgreSQL. Needs `DATABASE_URL=postgresql+asyncpg://user:password@127.0.0.1/...` to a disposable local server whose role can create databases; the URL must carry a password (a local `trust` server accepts any) and a non-local host is refused. Also needs `npm ci` in `frontend` and Playwright's Chromium. It creates and drops only its own database and never reads `.env`. Fails, does not skip, without `DATABASE_URL` |
+| `uv run --frozen --extra dev python tests/e2e/plugin_journey.py` | The managed plugin journey builds an isolated Compose stack with its own catalog, PostgreSQL and restricted app role. Playwright exercises install, restart, import and removal across browser tabs. |
+| `uv run --frozen --extra dev python tests/support/plugin_deployment_probe.py --integrated` | Checks the composed receiver behind local TLS during grant and revocation, then the Compose restart adapter. Requires disposable PostgreSQL via `DATABASE_URL`, Docker, Caddy and cloudflared. |
 | `make test-order [SEED=n]` | The unit suite in a random order (`tests/support/shuffled_order.py`); prints the seed, and `SEED=` repeats a run. `clock.yml` runs it weekly |
 | `cd frontend && npm run lint` | ESLint (`no-unsanitized`) and the `checkJs` type check |
 | `uv lock --check` | The lock matches `pyproject.toml` (separate from `make verify`; CI runs it) |
@@ -69,9 +71,9 @@ Browser checks in `tests/browser` use Playwright's bundled Chromium (`cd fronten
 
 The public GitHub snapshot includes the application, migrations, the installers, deterministic dependency locks, automated tests and CI. Google access and available records vary by project and account.
 
-`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. Its fourteen gates: `verify` (lock, `make test-clock-preflight`, lint, `make coverage-security`, `make test-postgres` with appended coverage, `make ci-coverage-report` combining SQLite and PostgreSQL at the unchanged floors, migrations and `alembic check`, configuration policy, Pyright, Compose model; Python 3.12 is the gate and 3.13 is informational), `bridge_boundary` (scripted CLI subprocess and JSON-RPC boundary), `installer`, the guided installer's own gates `installer_lint` (shellcheck and PSScriptAnalyzer), `installer_hosts` (installer tests on macOS and Windows), `installer_linux_docker` (real Docker installs, trial and full mode without Google, then a real encrypted backup) and `installer_windows_ps51` (every `.ps1` parsed by Windows PowerShell 5.1, a dry run in trial and full mode), `browser` (ESLint, Vite build with budgets, browser checks), `e2e` (`make test-e2e` against a PostgreSQL 17 service), `security` (pip-audit over locked runtime dependencies, `npm audit --omit=dev --audit-level=high`, image build and a reproducible second build, Trivy HIGH/CRITICAL fixable), `workflows` (actionlint 1.7.12 and the runner's ShellCheck), `secrets` (Gitleaks over all history), `codeql` (Python and JavaScript; `.github/scripts/codeql_gate.py` fails on severity 7.0 or above and error level, and upload alone never fails a job) and `smoke` (`make compose-smoke`, a real backup and restore, the image's file tree kept as the `smoke-image-manifest` artifact for `release.yml`, and `make test-backup-unit`). `summary` passes only when all fourteen pass; `tests/test_ci_gates.py` fails if a gate is removed or switched off. A finding judged acceptable goes in `.github/codeql-exceptions.json` with a reason; the file starts empty and leaving it empty is a maintainer decision.
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. Its fourteen gates: `verify` (lock, `make test-clock-preflight`, lint, `make coverage-security`, `make test-postgres` with appended coverage, `make ci-coverage-report` combining SQLite and PostgreSQL at the unchanged floors, migrations and `alembic check`, configuration policy, Pyright, Compose model; Python 3.12 is the gate and 3.13 is informational), `bridge_boundary` (scripted CLI subprocess and JSON-RPC boundary), `installer`, `installer_lint` (ShellCheck and PSScriptAnalyzer), `installer_hosts` (macOS and Windows tests), `installer_linux_docker` (trial, full mode without Google, real encrypted backup), `installer_windows_ps51` (PowerShell 5.1 parsing and dry runs), `browser` (ESLint, Vite build with budgets, browser checks), `e2e` (`make test-e2e` against a PostgreSQL 17 service), `security` (pip-audit over locked runtime dependencies, `npm audit --omit=dev --audit-level=high`, image build and a reproducible second build, Trivy HIGH/CRITICAL fixable), `workflows` (actionlint 1.7.12 and ShellCheck 0.11.0, both verified by SHA-256), `secrets` (Gitleaks over all history), `codeql` (Python and JavaScript; `.github/scripts/codeql_gate.py` fails on severity 7.0 or above and error level, and upload alone never fails a job) and `smoke` (`make compose-smoke`, a real backup and restore, the image's file tree kept as the `smoke-image-manifest` artifact for `release.yml`, and `make test-backup-unit`). `summary` passes only when all fourteen pass; `tests/test_ci_gates.py` fails if a gate is removed or switched off. A finding judged acceptable goes in `.github/codeql-exceptions.json` with a reason; the file starts empty and leaving it empty is a maintainer decision.
 
-Scheduled workflows re-check code that has not changed: `audit.yml` runs the same dependency and image audits daily (06:17 UTC), `clock.yml` runs the unit suite at eleven clock settings weekly (Mondays 05:41 UTC, `tests/support/clock_matrix.sh`), and `codeql.yml` re-scans weekly (Mondays 04:23 UTC). CI and the shipped image both pin Python 3.12.16; the pinned `uv` 0.13.6 supports installing that exact patch. `make compose-smoke` is what exercises the image itself.
+Scheduled workflows re-check code that has not changed: `audit.yml` runs the same dependency and image audits daily (06:17 UTC), `clock.yml` runs the unit suite at eleven clock settings weekly (Mondays 05:41 UTC, `tests/support/clock_matrix.sh`), and `codeql.yml` re-scans weekly (Mondays 04:23 UTC). CI and the shipped image both pin Python 3.12.16; the pinned `uv` 0.13.9 supports installing that exact patch. `make compose-smoke` is what exercises the image itself.
 
 `npm audit` has two levels. The gate, in `ci.yml` and `audit.yml`, is `npm audit --omit=dev --audit-level=high`: the runtime dependencies that ship to the browser. The full tree, build tooling included, runs in `audit.yml` alone and fails that scheduled audit on a high or critical advisory. The build tooling is not in the image, but Vite builds the bundle that ships, so an advisory in its tree can still reach users. A previous audit found six advisories, two high, in Vite's tree and none in the production tree; the Vite upgrade to 8.3.8 closed the two high ones (see the [changelog](../CHANGELOG.md)).
 
@@ -115,7 +117,7 @@ content summary and reason in `LOCATION_ALLOWLIST`; there is none.
 Its default commit message is the first `##` version heading and its complete body from the
 publication tree's `CHANGELOG.md`, preserving subheadings and bullet lists without the `##`
 prefix. Explicit messages also reject private branch names and hexadecimal words of 7–64 digits.
-`make ci-gate [REV=<rev>]` runs `ci.yml` for that exact commit under `act` and Docker and records the receipt in the common Git directory (`healthos-ci-gate/<commit>`), only when every job passes (Python 3.12 only; check 3.13 with `act push -j verify --matrix python:3.13`). `workflows` runs under `act` on both x64 and arm64 using SHA-256-verified release archives and the runner's ShellCheck; its new job has not yet been exercised under `act`. `codeql`, `smoke` and the four installer gates cannot run under `act` (no Linux arm64 CodeQL; bind mounts resolve on the Docker host, not in the `act` container; no macOS or Windows runner; PSScriptAnalyzer comes from the PowerShell Gallery): they skip themselves and the receipt ends with `not-run-under-act codeql smoke installer_lint installer_hosts installer_linux_docker installer_windows_ps51`, so a receipt never claims them. That also skips `make test-backup-unit` and the manifest step. Run `make compose-smoke` and `make test-backup-unit` yourself. `act` runs on the Docker host's architecture, so on an Apple Silicon Mac a receipt is an `arm64` result while GitHub-hosted runners are `x64`.
+`make ci-gate [REV=<rev>]` runs `ci.yml` for that exact commit under `act` and Docker and records the receipt in the common Git directory (`healthos-ci-gate/<commit>`), only when every job passes (Python 3.12 only; check 3.13 with `act push -j verify --matrix python:3.13`). `workflows` runs under `act` on both x64 and arm64 using SHA-256-verified release archives and the runner's ShellCheck; its new job has not yet been exercised under `act`. CodeQL, smoke and the four hosted installer jobs skip their hosted checks under `act` (no Linux arm64 CodeQL; bind mounts resolve on the Docker host, not in the `act` container): they skip themselves and the receipt ends with `not-run-under-act codeql smoke installer_lint installer_hosts installer_linux_docker installer_windows_ps51`, so a receipt never claims them. That also skips `make test-backup-unit` and the manifest step. Run `make compose-smoke` and `make test-backup-unit` yourself. `act` runs on the Docker host's architecture, so on an Apple Silicon Mac a receipt is an `arm64` result while GitHub-hosted runners are `x64`.
 
 The two files in [`.github/rulesets/`](../.github/rulesets/) (required `summary` check and code-owner review on `main`; maintainer-only immutable `v*` tags) and [`.github/CODEOWNERS`](../.github/CODEOWNERS) are applied by a repository admin with the commands in that README. `release.yml` refuses a tag unless it is well-formed, matches `pyproject.toml`, is an ancestor of `origin/main` and that exact commit has a successful `ci.yml` on `main`; it then builds, refuses an image whose file tree differs (timestamps aside) from the one that commit's `smoke` job tested, scans, generates an SBOM, attests provenance and attaches the image archive. Do not create or push a tag outside this flow.
 
@@ -138,6 +140,26 @@ hook and `release_gate` enforce that equality. Frontend manifests use `X.Y.Z+N` 
 does not accept four release components; a target release uses plain `X.Y.Z`.
 
 Before publishing, manually date the first CHANGELOG section (`YYYY-MM-DD`) when tagging.
+When publishing the release, record the SHA-256 digests of `install.sh` and `install.ps1`
+from the tagged public snapshot and its full 40-character commit ID in the release notes.
+After the exact public snapshot commit passes hosted CI on `main`, the maintainer creates an
+SSH-signed annotated tag on that commit and verifies it locally before pushing. Use Git 2.34
+or newer and an SSH signature-capable `ssh-keygen` (OpenSSH 8.8 or later recommended).
+
+```sh
+git -c gpg.format=ssh -c user.signingkey='<path to release signing key>' \
+  tag -s -m 'HealthOS release vVERSION' vVERSION '<public snapshot commit>'
+git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen \
+  -c gpg.ssh.allowedSignersFile="$(pwd)/deploy/release-signers" \
+  verify-tag vVERSION
+```
+
+Use the checked-in signers file from a trusted checkout for the local release check. Publish
+the signing key fingerprint (`SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ` for the
+current key) in the release notes with the bootstrap digests and commit ID. Older releases
+through v0.2.5 are unsigned. Tag verification in the installer remains opt-in until the
+maintainer decides to enable it after the first signed release.
+
 After the release, run `make bump-interim` to advance the counter, or
 `make bump-target VERSION=0.2.3` for a greater three-part target. Both update the five release
 files and add an Unreleased section with a placeholder bullet; an existing Unreleased section
@@ -145,13 +167,21 @@ blocks the command without changing any file. Only the healthos version line in 
 edited directly, without running `uv lock` or resolving dependencies.
 With the guided installers in the tree, the same commands also move `HEALTHOS_INSTALLER_VERSION`
 in `install.sh` and `install.ps1` and the release tag (`v<version>`) their install URLs and
-`git clone --branch` lines pin in `README.md`, `docs/INSTALL.md`, `docs/INSTALL.tr.md` and
-`docs/AI_INSTALL.md`; a link to an already published release is left alone. A marker that does
+`git clone --branch` lines pin in the installation documentation; a link to an already published release is left alone. A marker that does
 not match the project version stops the command before any file changes.
 
 `scripts/github_snapshot.sh` never changes the version; it uses the first CHANGELOG section
 as the snapshot commit message. `tests/test_version_agreement.py` checks all five locations:
 pyproject, uv.lock, package.json, package-lock (both fields), and the first CHANGELOG heading.
+
+#### Rotating the release signing key
+
+Update `deploy/release-signers`, the built-in public key and fingerprint in `install.sh`, the
+built-in public key in `install.ps1`, and the published fingerprints in the installation guides
+and this section. Publish the new fingerprint and preserve the old public key and fingerprint
+with the old release notes. To verify an older signed tag, use that release's digest-checked
+bootstrap with its original pin, or supply the independently obtained old public key via
+`--signer-key` or `-SignerKey` with the older tag. Keep the existing tags intact.
 
 ### Release approval and credentials
 

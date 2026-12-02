@@ -3,20 +3,49 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from heapq import heappop, heappush
 from itertools import count
 from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
-from app.services.shared.finite_math import FiniteScaledSum
+from app.services.readers import DailyRead, DailyValue, InputEvidence
+from app.services.shared import FiniteScaledSum
 
 if TYPE_CHECKING:
-    from app.services.readers.measurement_windows import StepWindow
+    from app.services.readers import StepWindow
 
 Term = tuple[float | None, float, float]
 Terms = Iterator[tuple[datetime, Term]]
+
+
+@dataclass
+class StepEvidence:
+    """The raw references of one traced (day, platform) step total."""
+
+    ids: set[str] = field(default_factory=set)
+    missing: bool = False
+    platform: str | None = field(default=None, repr=False)
+
+    def add(self, identifier: str | None, platform: str | None) -> None:
+        if identifier is None:
+            self.missing = True
+        else:
+            self.ids.add(identifier)
+        # String order is UTF-8 order for valid Unicode. Keep a stable original
+        # spelling for the redaction hash when two reports normalize alike.
+        if platform is not None and (self.platform is None or platform < self.platform):
+            self.platform = platform
+
+    def evidence(self) -> InputEvidence:
+        return InputEvidence(
+            "google/steps/interval_prorated/1",
+            () if self.missing else tuple(self.ids),
+            platform=self.platform,
+            definition="daily_step_total",
+        )
 
 
 class StepTotals:
@@ -48,6 +77,20 @@ class StepTotals:
             for source in tuple(totals):
                 value = totals.pop(source).result()
                 yield day, source, round(value) if value is not None else None
+
+    def publish(
+        self, reads: dict[str, DailyRead], note: Callable[[date, str], None] | None = None
+    ) -> None:
+        """Every day's total and the bucket day's hours into ``reads`` (sources registered)."""
+        for day, source, value in self.finish(date.max.toordinal() + 1):
+            reads[source].days.setdefault(day, {})["steps"] = DailyValue(value, source, "GOOGLE")
+            if note is not None:
+                note(day, source)
+        for source, buckets in self.buckets.items():
+            reads[source] = DailyRead(
+                reads[source].days,
+                [buckets[h].result() if h in buckets else None for h in range(24)],
+            )
 
 
 class StepSweep:

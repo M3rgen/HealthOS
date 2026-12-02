@@ -31,6 +31,7 @@ def test_inline_paths_in_commands_globs_and_nested_docs(tmp_path):
         "`python app/models/example.py` and `app/models/*.py`\n"
         "`app/services/storage.py` and `app/models/missing*.py`\n"
         "`app/static` and `app/static/missing.py`\n"
+        "`app/apple`\n"
         "```sh\napp/example-only.py\n```\n"
         "Unquoted app/prose.py and external `https://example.com/app/url.py`\n"
     )
@@ -38,6 +39,7 @@ def test_inline_paths_in_commands_globs_and_nested_docs(tmp_path):
         "docs/nested/paths.md:3: app/services/storage.py",
         "docs/nested/paths.md:3: app/models/missing*.py",
         "docs/nested/paths.md:4: app/static/missing.py",
+        "docs/nested/paths.md:5: app/apple",
     ]
 
 

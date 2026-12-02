@@ -84,18 +84,19 @@ run(async () => {
       await context.close();
     }
 
-    // Sistem › Bağlantı: the three ways to get data, each with its real next step.
+    // Sistem › Bağlantı: each source gives its real next step.
     {
       const { page, context, calls } = await open(browser);
       await page.locator('[data-page="system"]').click();
       await page.locator('#source-guide:not([hidden])').waitFor();
       const ways = await page.locator('#source-guide li strong').allTextContents();
-      assert.deepEqual(ways, ['Garmin', 'Google', 'Örnek veri']);
+      assert.deepEqual(ways, ['Garmin', 'Google', 'Apple Sağlık', 'Örnek veri']);
       const garmin = page.locator('#source-guide a');
       assert.equal(await garmin.getAttribute('href'), 'https://developer.garmin.com/gc-developer-program/personal/personal-api');
       assert.equal(await garmin.getAttribute('rel'), 'noopener noreferrer');
       assert.match(await textOf(page, '#source-guide'), /HEALTHOS_SOURCES=garmin[\s\S]*HEALTHOS_SOURCES=google/);
-      assert.doesNotMatch(await textOf(page, '#source-guide'), /FIT|içe aktar/i, 'no import is promised before it exists');
+      assert.match(await textOf(page, '#source-guide'), /Apple Sağlık.*HEALTHOS_SOURCES.*Cihazlarım’da içe aktar/);
+      assert.doesNotMatch(await textOf(page, '#source-guide'), /FIT/, 'the guide only lists supported sources');
       await page.locator('#source-guide-sample').click();
       await page.locator('#sample-banner:not([hidden])').waitFor();
       await page.waitForFunction(() => document.getElementById('source-guide-sample').textContent === 'Örnek veriyi kaldır');

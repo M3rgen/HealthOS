@@ -36,8 +36,7 @@ from app.models.identity_tables import (
     RawSourceChain,
 )
 from app.parsers.identity import source_fingerprint
-from app.services.archive.source_deletions import deferred_deletions
-from app.services.identities import identity_backfill_linking
+from app.services.identities import identity_backfill_linking, read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 from app.services.identities.identity_decisions import DecisionRefused, decide_sources
 from app.services.identities.identity_options import SourceDecision
@@ -237,7 +236,7 @@ async def test_a_later_window_keeps_an_earlier_windows_deferrals(sessions, clock
     await store(sessions, HEART, *(heart(60, at=at, name=WATCH) for at in late))
     await mark(sessions, HEART, T0 + 3 * HOUR, T0 + 4 * HOUR, since)
     async with sessions() as session:
-        listed = await deferred_deletions(session, "heart-rate")
+        listed = await read_deferred_deletions(session, "heart-rate")
     assert [entry["deferred"] for entry in listed] == [11], listed
     # A1 returns the late records: decided (present), the early ones stay listed; the
     # watch's late rows are deferred now (A1 returned their readings).
@@ -246,7 +245,7 @@ async def test_a_later_window_keeps_an_earlier_windows_deferrals(sessions, clock
     await store(sessions, HEART, *(heart(60, at=at, name=A1) for at in late))
     await mark(sessions, HEART, T0 + 3 * HOUR, T0 + 4 * HOUR, since)
     async with sessions() as session:
-        listed = await deferred_deletions(session, "heart-rate")
+        listed = await read_deferred_deletions(session, "heart-rate")
         resolved = await session.scalar(
             select(func.count()).where(IdentityDeferredDeletion.resolved_at.is_not(None))
         )

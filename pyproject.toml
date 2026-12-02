@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "healthos"
-version = "0.2.5"
+version = "0.3.0"
 description = "Self-hosted, raw-first archive of your own health data"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -13,13 +13,13 @@ dependencies = [
   "apscheduler>=3.11,<4",
   "asyncpg>=0.30,<1",
   "cryptography>=44,<51",
-  "fastapi>=0.115,<1",
+  "fastapi>=0.163,<1",
   "greenlet>=3.1,<4",
   "httpx>=0.28,<1",
   "psycopg[binary]>=3.2,<4",
   "pydantic-settings>=2.8,<3",
   "python-json-logger>=3.2,<5",
-  "sqlalchemy>=2.0,<3",
+  "sqlalchemy>=2.1,<3",
   "typer>=0.15,<1",
   "uvicorn[standard]>=0.34,<1",
   "websockets>=15,<18",
@@ -33,7 +33,7 @@ dev = [
   "pytest-timeout>=2.4,<3",
   "pytest-xdist>=3.8,<4",
   "pyright[nodejs]>=1.1.414,<1.2",
-  "pytest-asyncio>=0.25,<1",
+  "pytest-asyncio>=1.5.0,<2",
   "respx>=0.22,<1",
   "ruff>=0.11,<1",
   "time-machine==2.16.0",
@@ -44,6 +44,12 @@ healthos = "app.cli.main:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"docs/plugins/manifest.schema.json" = "app/core/manifest.schema.json"
+"docs/plugins/registry-index.schema.json" = "app/core/registry-index.schema.json"
+"scripts/backup_files.py" = "scripts/backup_files.py"
+"scripts/write_backup_status.py" = "scripts/write_backup_status.py"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -56,6 +62,9 @@ timeout = 60
 timeout_method = "signal"
 markers = [
   "integration: needs DATABASE_URL pointing at PostgreSQL; skipped otherwise (tests/integration)",
+]
+filterwarnings = [
+  'error:^The ((Async)?Result\.(tuples\(\)|t)|Row\.(_?tuple\(\)|_?t)) (method|attribute) is deprecated\b:sqlalchemy.exc.SADeprecationWarning:^(app|scripts|migrations|tests|support|test_[^.]+)(\.|$)',
 ]
 
 [tool.coverage.run]

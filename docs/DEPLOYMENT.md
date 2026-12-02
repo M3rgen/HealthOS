@@ -6,11 +6,10 @@ that forwards nothing but Google's webhook. Day-two procedures (updates, key rot
 drills, diagnosis) are in the [runbook](RUNBOOK.md). For a quick local trial, the
 [README](../README.md#get-started) is enough.
 
-The guided installer (`install.sh`, see [INSTALL.md](INSTALL.md#linux-server-or-vm-default))
-automates steps 1 to 4 and 8 of this guide, and installs the bridge unit of step 9 on request; it
-never overwrites `.env` or deletes anything. This page remains the manual reference for the same
-setup. Other platforms (Raspberry Pi, NAS, macOS, Windows, cloud VPS) are covered in
-[INSTALL.md](INSTALL.md#platforms).
+After you prepare the server, the guided installer can clone the code, configure `.env`,
+start the stack, and schedule backups. You can also ask it to install the Umay bridge.
+It backs up the existing `.env` before changing it and preserves its secrets.
+[Linux installer](INSTALL.md#linux-server-or-vm-default) · [Other platforms](INSTALL.md#platforms)
 
 Which sources run is `HEALTHOS_SOURCES` in `.env`: the template sets `none`, Garmin-only is
 `garmin` (the [README's Connect Garmin steps](../README.md#3-connect-garmin) work on a server as
@@ -65,7 +64,7 @@ with Python 3.11+; it runs the same drill using only the standard library. The d
 credentials and data, on a random host port, and does not read your `.env` (it points
 `COMPOSE_ENV_FILES` at an empty file), so a filled-in `.env` neither changes nor breaks it. It checks empty-volume startup, both services' runtime protections and tmpfs
 write permissions, persistence after PostgreSQL restart and container recreation using the existing
-volume, the application role (fresh install, upgrade from an owner connection and rollback), the Garmin key mount,
+volume, the application role (fresh install, upgrade of an owner-operated archive to a restricted login), the Garmin key mount,
 then the encrypted backup/restore and migration checks. During backup/comparison the app is
 stopped so synthetic data cannot change; every public base table must have equal row counts. The
 drill also checks protected backup health, atomic metadata updates and success → failure → app
@@ -100,11 +99,11 @@ Docker starts at boot, and the containers come back on their own (`restart: unle
 
 ```sh
 sudo git clone https://github.com/M3rgen/HealthOS.git /opt/healthos
-sudo chown -R "$USER" /opt/healthos
 cd /opt/healthos
-cp .env.example .env
-chmod 600 .env
+sudo install -m 600 -o "$(id -u)" .env.example .env
 ```
+
+Keep the checkout under root ownership for system backups. Update it as root.
 
 Your user must be able to run `docker`. Add it to the `docker` group, then log out and back
 in before continuing (Docker group membership grants root-equivalent access):
@@ -130,7 +129,7 @@ see the [README](../README.md#3-connect-garmin)). The other rows are required on
 | Variable | How to get it |
 | --- | --- |
 | `POSTGRES_PASSWORD` | `python3 -c "import secrets; print(secrets.token_hex(32))"` (hex avoids URL escaping). Used only by `postgres`, `migrate`, `provision-app-role` and `backup`; it is not passed to the app. |
-| `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD` | The non-superuser role the app connects with; the template sets the user to `healthos_app`. Generate the password the same way (24–512 URL-safe characters that pass the [strength check](reference/config.md#secret-strength); `POSTGRES_PASSWORD` must pass it too). Set both: with one missing `provision-app-role` exits and the app does not start. With neither, a new (empty) database stops there too (`POSTGRES_ALLOW_OWNER_RUNTIME=1` overrides that). A database that already holds records keeps connecting as the owner, which the postgres image makes a superuser, and production refuses to start as a superuser: the log line `DATABASE_ROLE_SUPERUSER_REFUSED` names the step (set these two, `docker compose up -d`). `HEALTHOS_ALLOW_SUPERUSER_UNTIL=<YYYY-MM-DD>`, at most 30 days ahead, keeps it starting until that day, with a warning and the `/health` reasons `database_role_superuser` and `database_role_superuser_grace`. The role must not be a member of the owner or of a privileged role (`provision-app-role` refuses it, since `NOINHERIT` does not stop `SET ROLE`); production also refuses to start with such a login (`DATABASE_ROLE_PRIVILEGED_REFUSED`), or one with `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`; see [runbook](RUNBOOK.md#application-database-role). |
+| `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD` | Required on new and upgraded managed installations. Use `healthos_app` and a separately generated URL-safe password (32+ characters). Provisioning checks the role, memberships and raw-data guards before the managed app starts. See [plugin runtime](#plugin-runtime). |
 | `APP_UI_TOKEN` | `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. 32–512 printable characters, no spaces, and it must pass the [strength check](reference/config.md#secret-strength). This is the dashboard password. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Your OAuth **Web application** client ([README step 4](../README.md#4-connect-google-health)). Register the default redirect URI `http://healthos.localhost:8000/auth/google/callback` in Google Cloud Console before connecting (use your installation's port). Existing installations may keep an explicit `GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback` in `.env`; if unset, register the new default before upgrading to avoid `redirect_uri_mismatch`. It works through the SSH tunnel below. |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` | A Fernet-format root key; see the command below. HKDF derives separate refresh-token encryption and OAuth-state signing keys from it. |
@@ -151,6 +150,12 @@ The `app` container receives only the settings it reads, named one by one under 
 `CLOUDFLARE_WEBHOOK_HOSTNAME` and `BACKUP_*` stay out
 of it, and a value in `.env` that is not on that list does not reach the app. As usual with Compose,
 a variable exported in your shell overrides `.env`.
+
+For Apple Health file import, add `apple` to `HEALTHOS_SOURCES` in `.env` and recreate the
+app container. `APPLE_IMPORT_MAX_UPLOAD_BYTES` defaults to 8 GiB of input, and
+`APPLE_IMPORT_MAX_UNCOMPRESSED` defaults to 16 GiB of XML or decompressed ZIP output.
+Both settings take bytes and accept 1 MiB through 64 GiB. The same limits apply to the
+local CLI. [Apple Health import limits](reference/apple.md#versions-retries-and-limits)
 
 Set `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` and `APP_UI_TOKEN` first: Compose refuses every
 command, even `build`, while `POSTGRES_PASSWORD` or `APP_UI_TOKEN` is empty, and the template's
@@ -186,8 +191,19 @@ also require fresh consent even with the same root. Health records and backups r
 
 ## 4. Start the stack
 
+The guided installers check the resolved Compose model with the same files and profiles used
+at startup. Published ports must bind to `127.0.0.1` or `::1`. Services may omit
+`network_mode`, use `bridge` or `none`, or refer to a service in the same model using
+`service:<name>`. Other modes such as `host` or `container:…` stop startup. The check also
+flags networks with a non-bridge driver, `external: true` or the name `host`. The bundled
+Caddy `webhook` profile is flagged for its published ports 80/443. The check reads the
+Compose model. It does not inspect the running Docker Engine or host firewall.
+`--dry-run` / `-DryRun` and `--no-start` / `-NoStart` report the check with Docker available.
+Passing `--allow-non-loopback-ports` / `-AllowNonLoopbackPorts` turns port and network
+findings into warnings for that run. An unresolved or unreadable model still stops the installer.
+
 ```sh
-install -d -m 755 backup-status  # host owns metadata; do this before Compose creates the mount
+sudo install -d -m 755 -o "$(id -u)" backup-status  # prepare before Compose creates the mount
 docker compose up -d --build
 docker compose ps                               # app and postgres become "healthy"
 curl -fsS http://127.0.0.1:8000/health/live     # liveness, no token needed
@@ -199,8 +215,10 @@ These commands assume the default `APP_PORT=8000`. `APP_PORT` chooses only the h
 pins the container's own port to 8000 so the healthcheck and the mapping agree); use the same port
 in the SSH tunnel and in the Cloudflare ingress URL.
 
-The one-shot `migrate` service runs `alembic upgrade head` on every `compose up`, before the app
-starts, as the schema owner; `provision-app-role` then creates or refreshes the app's role and grants. The app itself does not migrate (`HEALTHOS_MIGRATE_ON_START: "0"`) and, as that role, cannot. A fresh database is
+The one-shot `migrate` service validates `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD` on every
+`compose up` before running `alembic upgrade head` as the schema owner. `provision-app-role` then
+creates or refreshes the app's role and grants. The app itself does not migrate
+(`HEALTHOS_MIGRATE_ON_START: "0"`) and, as that role, cannot. A fresh database is
 migrated automatically. Migration `20261031_0021` cannot run while a `pg_dump` is in progress, so
 update outside the nightly backup window (the backup timer runs daily around 03:30 UTC). If they
 overlap, `migrate` fails after about 30 seconds and the app does not start. `migrate` has
@@ -286,7 +304,7 @@ Webhooks make new records arrive within minutes; without them the daily (7-day) 
 (90-day) reconciliation still catch up. To enable them:
 
 1. Install a pinned `cloudflared` and run it as a systemd service with a config rendered from
-   [`deploy/cloudflare/config.example.yml`](../deploy/cloudflare/config.example.yml). Its only
+   [`deploy/cloudflare/config.example.yml`](../deploy/cloudflare/config.example.yml). Its default
    ingress rule forwards path `^/webhooks/google-health$` on `webhook.example.com` to
    `http://127.0.0.1:8000`; everything else gets 404.
 2. Check from outside: `https://webhook.example.com/health` must return 404, and an unauthenticated
@@ -296,12 +314,48 @@ Webhooks make new records arrive within minutes; without them the daily (7-day) 
 4. Register the subscriber with Google using the endpoint URI and authorization value from `.env`
    (HealthOS does not register it for you; follow [Google's webhook guide](https://developers.google.com/health/webhooks)).
 
-Step-by-step commands are in [CLOUDFLARE_TUNNEL.md](CLOUDFLARE_TUNNEL.md). In the app, the public
-hostname from `GOOGLE_HEALTH_WEBHOOK_ENDPOINT_URI` is accepted only for `POST /webhooks/google-health`;
-every request there must carry the exact authorization header, and notifications must also carry a
-valid Google signature.
+Google's configured endpoint accepts `POST /webhooks/google-health` with its authorization
+header and notification signature. An operator can also enable a plugin receiver at its own
+exact host and POST path. [Tunnel configuration](CLOUDFLARE_TUNNEL.md)
+
+### Apple phone receiver
+
+The core Apple Health receiver is off by default. Select `apple`, explicitly enable the
+receiver and configure its dedicated bearer file and public HTTPS URL. For Compose, add
+`docker-compose.apple.yml` alongside the base file and recreate the app. The overlay
+mounts the existing host file read-only. [Apple receiver settings](reference/config.md#apple-phone-receiver)
+
+Stage an ingress entry for the exact public hostname and anchored
+`/webhooks/apple-health` path. Keep the published app port on loopback. The tunnel
+preserves Host and the application verifies the configured authority, literal path and
+POST method. After applying the rule, an unauthenticated POST to the configured URL
+should return `401` when the receiver is active and the file is readable.
+[Apple tunnel configuration](CLOUDFLARE_TUNNEL.md#stage-the-apple-phone-receiver)
+
+To disable deliveries, set `APPLE_RECEIVER_ENABLED=false`, recreate the app and remove
+the Apple entry from ingress. Existing receipts remain archived. The receiver has yet
+to be tested with a physical phone or a live tunnel.
 
 ## 8. Encrypted backups
+
+Install system backup units from a trusted, root-owned checkout. Before each run the
+service checks `scripts/backup.sh`, `scripts/backup_env.sh`, `scripts/backup_files.py` and
+`scripts/write_backup_status.py` and all their parent directories. It also checks the
+system Python 3.11+ executable it selects in `/usr/bin` and its parent directories.
+These entries require root ownership and must reject group and other writes. The
+executable and script paths must be free of symlinks. On Debian the service can use
+the regular versioned executable behind the usual `python3` symlink.
+
+When upgrading a system unit, install the updated scripts and units together and run
+`sudo systemctl daemon-reload` before starting the service. An existing installation
+can be refused if a newly checked script or ancestor is writable by another account
+or if a suitable system Python is missing. Reinstall from a trusted root-owned
+location and install the distribution's Python 3.11+ when needed. A checkout with
+its own `.venv` still needs a system interpreter for this unit. For a user-owned
+checkout, run the installer without `sudo` to set up user units.
+
+GPG uses the service's private runtime directory in both modes.
+Previously installed unit files keep their old behavior until you reinstall the units.
 
 ```sh
 sudo install -m 644 deploy/systemd/healthos-backup.service deploy/systemd/healthos-backup.timer \
@@ -352,8 +406,8 @@ hand:
   before each run, including what step 4 or an earlier `make backup` left with the deploy
   user. Modes and contents stay as they are. Afterwards `backups/` needs `sudo` to read, and `make backup`
   reruns itself with `sudo`.
-- A checkout other than `/opt/healthos` changes `WorkingDirectory=`, `ExecStart=`, `LoadCredential=`,
-  `ReadWritePaths=` and `ExecStartPre=` in a unit override. A custom `BACKUP_HOST_DIR` or
+- A checkout other than `/opt/healthos` changes `WorkingDirectory=`, `ExecCondition=`, `ExecStart=`,
+  `LoadCredential=`, `ReadWritePaths=` and `ExecStartPre=` in a unit override. A custom `BACKUP_HOST_DIR` or
   `BACKUP_STATUS_HOST_DIR` changes the last two, including the `chown`. Set a custom
   `BACKUP_HOST_DIR` in `/etc/healthos/backup.env` for both manual and timer runs; the
   [runbook](RUNBOOK.md#disk-space-for-backups) installs the shipped unit drop-in
@@ -379,6 +433,11 @@ If customized, use the same absolute directory for Compose and the backup timer;
 keep it separate from keys and `BACKUP_HOST_DIR`. Compose mounts this **directory**
 read-only at `/run/healthos-backup`; `BACKUP_STATUS_FILE` points to its `status.json`.
 Directory mounting makes atomic replacements visible without recreating the app.
+If the writer lock is unsafe, the run leaves the previous public status in place
+and logs the refusal. Stop the timer and any active writers before inspecting
+`backup-status/.writer.lock`. Use the journal and the private backup status for the
+latest result. Once the status directory is controlled by the backup user, move an
+unsafe lock entry aside so the next run can create a regular lock.
 Metadata files are mode 644; private backup artifacts and the legacy detailed status
 remain outside the container. Never put keys or backup contents in the metadata directory.
 
@@ -432,7 +491,8 @@ are sent to OpenAI.
    `exec did not report its nested tools; codex-code-mode-host may be missing: install the full Codex package`.
 2. Install [uv](https://docs.astral.sh/uv/) within the `required-version` range in
    `[tool.uv]` in [pyproject.toml](../pyproject.toml), then the runtime dependencies, keeping the
-   interpreter inside the checkout: `UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev`.
+   interpreter inside the checkout. With a system-installed `uv`, run
+   `sudo env UV_PYTHON_INSTALL_DIR=/opt/healthos/.python uv sync --frozen --no-dev`.
    uv downloads Python 3.12 when the system Python is another version (Debian 12, for example);
    without `UV_PYTHON_INSTALL_DIR` that copy lands in your home directory, which the bridge's
    systemd unit cannot read (`ProtectHome=`), and the service would fail with a bare `203/EXEC`.
@@ -477,9 +537,30 @@ fixed when it starts, so **restart the bridge after every update**, and after an
 persona or filter ([runbook](RUNBOOK.md#update-the-application)). An older front keeps
 forwarding unfiltered until it is restarted, although the chat refuses to talk to it.
 
+**Plugin tool catalogs.** Leave `HEALTHOS_UMAY_PLUGIN_CATALOG` unset for a core-only
+installation. In a plugin-enabled host, obtain the descriptor document from the trusted
+application’s active `PluginTools` instance with `snapshot = tools.snapshot()`. Review
+`snapshot.document()` for the installed IDs and versions, qualified tool names, schemas,
+effects and source definitions. Provision `snapshot.encoded` as the exact bytes of a
+catalog file readable by the bridge service. Set `HEALTHOS_UMAY_PLUGIN_CATALOG` in the
+launcher’s environment to its absolute path. On POSIX, use an owner of root or the bridge
+user and mode `0600` or `0644`. Set `HEALTHOS_UMAY_PLUGIN_CATALOG_SHA256` to
+`snapshot.digest` to pin those bytes. The pin is required on platforms without POSIX
+file ownership checks. A source-only plugin can change the definition of `health_archive`
+without adding a tool. Provision the reviewed snapshot again and restart the bridge after
+activation, update or removal. The app checks the exact definition before opening a new
+thread. Tool metadata and tool results may reach OpenAI during a live chat.
+
+To verify the dynamic tool path locally, set `CODEX_BRIDGE_CLI` to the absolute path of
+the supported native 0.161.0 binary from the complete Codex package. A different version
+found on `PATH` does not satisfy this check. From the checkout, run
+`HEALTHOS_CODEX_CLI="$CODEX_BRIDGE_CLI" uv run --frozen --extra dev python tests/e2e/plugin_bridge_probe.py`.
+This probe uses temporary directories, a synthetic catalog and a loopback provider. It
+reports the binary and catalog hashes, dispatch, cancellation and policy checks.
+
 After a reboot, rerun the launcher (it reuses a healthy bridge), or run it as a service with
-[`deploy/systemd/healthos-bridge.service`](../deploy/systemd/healthos-bridge.service) (the installer
-installs it with `--umay yes`). The unit, its
+[`deploy/systemd/healthos-bridge.service`](../deploy/systemd/healthos-bridge.service).
+The installer installs it with `--umay yes`. The unit, its
 dedicated account, restarting and token rotation are in the
 [runbook](RUNBOOK.md#restart-the-umay-bridge). The bridge unit was exercised under real systemd
 252 on Debian 12 (November 12, 2026): adding `AF_NETLINK` let the Codex sandbox set up loopback
@@ -491,7 +572,7 @@ If start fails, inspect `sudo journalctl -u healthos-bridge`.
 ## Final checklist
 
 - `ss -ltn` on the server shows `127.0.0.1:8000` (your `APP_PORT`), the bridge on the `docker0` address only, and no 5432.
-- `https://webhook.example.com/` and `/health` return 404; only the webhook path reaches the app.
+- `https://webhook.example.com/` and `/health` return 404. The default ingress forwards only the Google webhook.
 - `http://healthos.localhost:8000` through the SSH tunnel asks for the token.
 - `systemctl list-timers healthos-backup.timer` shows the next run; `sudo cat backup-status/status.json`
   reports a recent `last_attempt.result` of `success`, `/health` has no `backup_*` reason, and one
@@ -500,7 +581,31 @@ If start fails, inspect `sudo journalctl -u healthos-bridge`.
 - Exactly one app instance runs the scheduler. If you start a second copy (for example during a
   migration), set `RECONCILIATION_ENABLED=false` and `WATCHDOG_ENABLED=false` there.
 
-A Linux server needs only `docker-compose.yml`. Running on Windows: see the
-[Windows section of the installation guide](INSTALL.md#windows-10-and-11) and the [Windows notes](legacy/WINDOWS.md);
-moving off Windows: the
-[migration plan](legacy/WINDOWS_TO_LINUX_MIGRATION.md).
+On Windows, see the [installation guide](INSTALL.md#windows-10-and-11) and the
+[Windows notes](legacy/WINDOWS.md). See the [migration plan](legacy/WINDOWS_TO_LINUX_MIGRATION.md)
+when moving off Windows.
+
+## Plugin runtime
+
+Compose starts the supervisor as PID 1 and runs the migration helper from the same project image. The web port remains published on loopback. The helper authenticates the web UID over a Unix socket. The database owner creates the restricted web and helper roles before serving. Existing owner-operated archives must be stopped, backed up and given both application credentials before the first managed start.
+
+| Persistent volume | Owner UID | Runtime access |
+| --- | --- | --- |
+| `plugin_code` | 10002 | Helper writes verified code. The web process reads promoted releases. |
+| `plugin_state`, `plugin_secrets` | 10001 | Web process only, private directories mode 0700. |
+| `plugin_socket` | 10002 | Helper owns the listening directory. Group 10001 connects. |
+| `plugin_credential` | 10002 | Owner bootstrap writes the 0600 connection file. Helper mounts it read-only. |
+
+The application role can read the applied-revision ledger. Its handoff rights cover inserting, consuming and revoking a single initiating session. The helper reads the approved operation columns and appends verified revisions. It creates projection objects in `healthos_plugins`. The runtime receives table and sequence grants as each migration finishes.
+
+For native systemd installation create the `healthos` account with UID/GID 10001 and `healthos-migrations` with UID 10002. Set up the directories with the same ownership. Run the trusted bootstrap once with the database owner URL and restricted web login supplied from a private administrator environment, using the helper UID to write its file. Start the two shipped units from a root-owned checkout. Put only the web runtime URL and its settings in `/etc/healthos/app.env`. Put the approved registry location in `/etc/healthos/plugin-migrations.env`. The helper service uses the database role `healthos_app` for its runtime grant checks. If the runtime login is customized, update that unit argument. The units use the following paths.
+
+```sh
+install -d -m 0750 -o healthos-migrations -g healthos /var/lib/healthos/plugins/code
+install -d -m 0700 -o healthos -g healthos /var/lib/healthos/plugins/state /var/lib/healthos/plugins/secrets
+install -d -m 0700 -o healthos-migrations -g healthos /var/lib/healthos/plugin-helper
+# With the private bootstrap environment, from the trusted checkout:
+.venv/bin/python -m scripts.provision_app_role --plugin-credential /var/lib/healthos/plugin-helper/connection
+```
+
+Systemd creates the socket directory. A direct uvicorn process can serve the core application. Managed activation needs both the supervisor handshake and the separately authenticated helper. Default ingress permits the Google webhook. To publish a receiver, stage the generated Caddy or cloudflared configuration and complete the operator grant. [Tunnel configuration](CLOUDFLARE_TUNNEL.md)

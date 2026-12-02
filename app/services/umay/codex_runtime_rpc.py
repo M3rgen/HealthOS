@@ -18,7 +18,7 @@ import zlib
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 PROBE_TOOL = {
     "type": "function",
@@ -246,7 +246,7 @@ class AppServer:
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task | None = None
 
-    async def __aenter__(self) -> "AppServer":
+    async def __aenter__(self) -> Self:
         with self.log.open("wb") as stderr:
             self.process = await asyncio.create_subprocess_exec(
                 *self.command,

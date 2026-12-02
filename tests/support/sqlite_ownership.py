@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.sync.ownership import FIRST_BACKOFF, MAX_BACKOFF, RUN_NAMESPACE
+from app.db.ownership import FIRST_BACKOFF, MAX_BACKOFF, RUN_NAMESPACE
 
 
 class _SqliteLock:

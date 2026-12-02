@@ -9,6 +9,7 @@ from app.core.fetch_window import FetchBudget, FetchWindow
 from app.core.ingestion_stats import StoreStats
 from app.google_health.client import Page
 from app.google_health.data_types import DataTypeSpec
+from app.google_health.pagination import may_be_cut_short
 from app.services.providers.ingestion import PageSource
 from app.services.providers.ingestion_contracts import FetchControls, ingest_pages
 from app.services.synchronization.retrieval import ReceiptWriter
@@ -47,6 +48,7 @@ class PageCycle:
             self.timing.round_started = await self.receipt.reset()
             # A reset fetches the entire window, including a saved-token continuation.
             self.timing.fetched_since = self.timing.round_started
+            self.timing.cut_short = False
 
         async def commit(page: Page) -> StoreStats:
             async def store() -> StoreStats:
@@ -76,5 +78,7 @@ class PageCycle:
             if on_commit is not None:
                 on_commit(stats)
                 rejected += stats.rejected
+            if may_be_cut_short(page):
+                self.timing.cut_short = True
             self.receipt.committed(page)
         return rejected

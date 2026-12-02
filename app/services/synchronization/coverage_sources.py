@@ -1,12 +1,14 @@
 """Bounded source JSON reading for coverage types without a metric adapter."""
 
+from datetime import datetime
+
 from sqlalchemy import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import as_utc
 from app.google_health.data_types import DataTypeSpec, RecordKind
 
-from .coverage_reading import Stream, stream_of
+from .coverage_reading import Stream, in_order, stream_of
 from .coverage_types import Window
 
 # Bound transient source JSON, independently of the record and response budgets.
@@ -25,15 +27,18 @@ async def source_streams(
     transaction and session lifetime remain with the caller.
     """
     streams: dict[str, Stream] = {}
+    first: dict[int, datetime] = {}
     rows = await session.stream(statement, execution_options={"yield_per": _SOURCE_BATCH})
     try:
         async for data_source, stamp in rows:
-            day = as_utc(stamp).date() if spec.kind == RecordKind.daily else window.local(stamp)
+            at: datetime = as_utc(stamp)  # the window bounds the column: never NULL here
+            day = at.date() if spec.kind == RecordKind.daily else window.local(at)
             if window.first <= day <= window.end:
                 stream = stream_of(data_source, streams)
                 stream.records += 1
                 stream.days.add(day)
+                first[id(stream)] = min(first.get(id(stream), at), at)
     finally:
         # Release the cursor on grouping/fetch failure and actual task cancellation.
         await rows.close()
-    return streams
+    return in_order(streams, first)

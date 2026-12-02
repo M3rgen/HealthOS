@@ -2,7 +2,7 @@
 # HealthOS installer for Linux servers (default), Raspberry Pi, NAS, cloud VPS and macOS.
 # Windows: use install.ps1. English / Türkçe. Run `bash install.sh --help` for every option.
 #
-#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.2.5/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
 #   (a release: clones its own tag, v$HEALTHOS_INSTALLER_VERSION; the development version is
 #   .../main/install.sh | bash -s -- --ref main)
 #   bash install.sh                       # inside a checkout: guided setup
@@ -20,7 +20,7 @@
 #
 # Runs on bash 3.2 (macOS) and newer with POSIX tools, curl or wget, git (to clone), and
 # openssl or /dev/urandom for secrets. No Python is needed for the installer itself.
-HEALTHOS_INSTALLER_VERSION="0.2.5"
+HEALTHOS_INSTALLER_VERSION="0.3.0"
 
 set -u
 set -o pipefail
@@ -39,7 +39,8 @@ legacy_env() {
   fi
 }
 legacy_env REPO_URL
-REPO_URL="${HEALTHOS_REPO_URL:-https://github.com/M3rgen/HealthOS.git}"
+DEFAULT_REPO_URL="https://github.com/M3rgen/HealthOS.git"
+REPO_URL="${HEALTHOS_REPO_URL:-$DEFAULT_REPO_URL}"
 RAW_URL="https://raw.githubusercontent.com/M3rgen/HealthOS"
 APP_UID=10001
 # Python for the Umay bridge's .venv: the newest Python a host offers (Homebrew already ships
@@ -57,6 +58,13 @@ SOURCES_SETTING=""
 DIR=""
 # The release this installer belongs to is cloned by default (IP-8/1); main only with --ref main.
 REF="v$HEALTHOS_INSTALLER_VERSION"
+EXPECT_COMMIT="${HEALTHOS_EXPECT_COMMIT-}"
+EXPECT_COMMIT_SET="${HEALTHOS_EXPECT_COMMIT+x}"
+VERIFY_TAG=0
+SIGNER_PUBLIC="${HEALTHOS_SIGNER_KEY-}"
+SIGNER_PUBLIC_SET="${HEALTHOS_SIGNER_KEY+x}"
+RELEASE_SIGNER_PUBLIC='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKmKaWy+NMxAu8VHI8EqY6cKZnJ3Sbh+KcA6L1OO6Qrx'
+SIGNER_FINGERPRINT=""
 GARMIN_KEY_FILE=""
 GOOGLE_CLIENT_ID_IN=""
 GOOGLE_CLIENT_SECRET_IN=""
@@ -64,9 +72,11 @@ APPLE_RECEIVER=""
 BACKUPS=""
 AUTOSTART=""
 UMAY=""
+PROFILE_SEX=""
 NONINTERACTIVE=0
 DRY_RUN=0
 NO_START=0
+ALLOW_NON_LOOPBACK_PORTS=0
 ENV_OUT=""
 WEBHOOK_HOST_IN=""
 APPLE_ENDPOINT_IN=""
@@ -91,6 +101,7 @@ APPLE_TOKEN_NEW=""
 APPLE_TOKEN_FILE=""
 APPLE_BLOCKED=0
 GARMIN_PASTED=0
+GARMIN_PASTED_TEXT=""
 GARMIN_KEY_EXPLICIT=0
 BACKUP_KEY_PATH=""
 BACKUP_PUBKEY=""
@@ -173,6 +184,11 @@ Usage / Kullanım:  bash install.sh [options / seçenekler]
                                an existing ~/healtos checkout is reused)
   --ref REF                    git ref to clone (default: this installer's own release tag,
                                v<version>; main only with --ref main) / klonlanacak sürüm
+  --expect-commit ID           verify HEAD (40 hex digits; also HEALTHOS_EXPECT_COMMIT)
+  --verify-tag                 verify the release tag's SSH signature / sürüm etiketinin SSH imzasını doğrula
+  --signer-key 'TYPE BASE64'   use this public key and verify the tag / bu açık anahtarla etiketi doğrula
+                               (ssh-ed25519; HEALTHOS_SIGNER_KEY)
+                               / HEAD'i doğrula (40 onaltılık karakter)
                                (varsayılan: kurulum aracının sürüm etiketi)
   --garmin-key-file PATH       Garmin Connect Personal API key file / Garmin anahtar dosyası
   --google-client-id ID        Google OAuth client id
@@ -182,18 +198,29 @@ Usage / Kullanım:  bash install.sh [options / seçenekler]
                                (default yes in full, no in trial / tam kipte açık)
   --autostart yes|no           start after reboot / yeniden başlatmada aç (default yes)
   --umay yes|no                Umay bridge service / Umay köprü servisi (default no)
+  --profile-sex male|female|skip
+                               profile sex: only picks the body figure shown on the
+                               overview, changeable later in the dashboard (default skip:
+                               not set, nothing is guessed; written to .env as
+                               HEALTHOS_PROFILE_SEX) / profil cinsiyeti: yalnız genel
+                               bakıştaki beden figürünü seçer, sonra panelden değişir
+                               (varsayılan skip: belirtilmedi, tahmin edilmez)
   --yes, --non-interactive     never prompt; flags and defaults only / soru sormadan
   --dry-run                    print every step; write only --env-out / yalnız göster
   --env-out PATH               dry-run .env output (default <dir>/.env.dry-run)
-  --no-start                   configure only, do not start containers / yalnız yapılandır
+  --no-start                   configure without starting the stack / yığını başlatmadan yapılandır
+  --allow-non-loopback-ports   warn about non-loopback ports and unsupported network settings
+                               / döngü dışı portları ve ana makine ağını engellemek yerine uyar
   -h, --help                   this help / bu yardım
 
 Exit codes / Çıkış kodları: 0 ok, 1 a step failed / bir adım başarısız,
   2 bad arguments or unsupported environment / hatalı argüman veya desteklenmeyen ortam.
 
 Secrets in an existing .env are never changed; COMPOSE_FILE follows the chosen mode and sources.
+Compose port bindings are checked before start, and reported with --dry-run or --no-start.
 Before any change .env is copied to ~/.local/state/healthos/env-backups/ (kept forever). /
 Var olan .env'deki gizli değerler asla değiştirilmez; COMPOSE_FILE seçilen kip ve kaynaklara uyar.
+Compose port bağlamaları başlatmadan önce denetlenir, --dry-run veya --no-start ile raporlanır.
 Her değişiklikten önce .env, ~/.local/state/healthos/env-backups/ altına kopyalanır (silinmez).
 EOF
 }
@@ -236,10 +263,12 @@ parse_args() {
         ;;
       --yes | -y | --non-interactive) NONINTERACTIVE=1 ;;
       --dry-run) DRY_RUN=1 ;;
+      --verify-tag) VERIFY_TAG=1 ;;
       --no-start) NO_START=1 ;;
-      --lang | --platform | --mode | --sources | --dir | --ref | --garmin-key-file | \
+      --allow-non-loopback-ports) ALLOW_NON_LOOPBACK_PORTS=1 ;;
+      --lang | --platform | --mode | --sources | --dir | --ref | --expect-commit | --signer-key | --garmin-key-file | \
         --google-client-id | --google-client-secret | --apple-receiver | --backups | \
-        --autostart | --umay | --env-out)
+        --autostart | --umay | --profile-sex | --env-out)
         need_value "$opt" "$#"
         val="$2"
         shift
@@ -250,6 +279,8 @@ parse_args() {
           --sources) SOURCES="$val" ;;
           --dir) DIR="$val" ;;
           --ref) REF="$val" ;;
+          --expect-commit) EXPECT_COMMIT="$val"; EXPECT_COMMIT_SET=x ;;
+          --signer-key) SIGNER_PUBLIC="$val"; SIGNER_PUBLIC_SET=x ;;
           --garmin-key-file)
             GARMIN_KEY_FILE="$val"
             GARMIN_KEY_EXPLICIT=1
@@ -260,6 +291,7 @@ parse_args() {
           --backups) BACKUPS="$val" ;;
           --autostart) AUTOSTART="$val" ;;
           --umay) UMAY="$val" ;;
+          --profile-sex) PROFILE_SEX="$val" ;;
           --env-out) ENV_OUT="$val" ;;
         esac
         ;;
@@ -277,8 +309,22 @@ parse_args() {
   [ -z "$BACKUPS" ] || yes_no --backups "$BACKUPS"
   [ -z "$AUTOSTART" ] || yes_no --autostart "$AUTOSTART"
   [ -z "$UMAY" ] || yes_no --umay "$UMAY"
+  PROFILE_SEX="$(lower "$PROFILE_SEX")"  # any case, like the app and install.ps1
+  case "$PROFILE_SEX" in
+    '' | male | female | skip) ;;
+    *) bad_arg "--profile-sex must be male, female or skip / --profile-sex male, female ya da skip olmalı (got '$PROFILE_SEX')" ;;
+  esac
   [ -n "$REF" ] || bad_arg "--ref must not be empty / --ref boş olamaz"
   case "$REF" in -*) bad_arg "--ref must not start with '-'" ;; esac
+  if [ -n "$EXPECT_COMMIT_SET" ] && ! [[ "$EXPECT_COMMIT" =~ ^[0123456789abcdefABCDEF]{40}$ ]]; then
+    bad_arg "--expect-commit / HEALTHOS_EXPECT_COMMIT requires 40 hexadecimal characters / 40 onaltılık karakter gerekir"
+  fi
+  if [ -n "$SIGNER_PUBLIC_SET" ]; then
+    validate_release_signer
+    VERIFY_TAG=1
+  else
+    SIGNER_PUBLIC="$RELEASE_SIGNER_PUBLIC"
+  fi
   [ -z "$ENV_OUT" ] || [ "$DRY_RUN" = 1 ] \
     || bad_arg "--env-out only works with --dry-run / --env-out yalnız --dry-run ile çalışır"
   if [ -n "$SOURCES" ]; then
@@ -482,6 +528,16 @@ is_checkout() {
   [ -f "$1/docker-compose.yml" ] && [ -f "$1/.env.example" ] && [ -f "$1/scripts/backup.sh" ]
 }
 
+is_checkout_candidate() {
+  is_checkout "$1" && return 0
+  [ "$VERIFY_TAG" = 1 ] || [ -n "$EXPECT_COMMIT" ] || return 1
+  [ -d "$1/.git" ] || [ -f "$1/.git" ] || return 1
+  # A deleted checkout marker must reach worktree verification too.
+  local paths
+  paths="$(release_git "$1" ls-tree -r --name-only HEAD -- .env.example docker-compose.yml scripts/backup.sh 2>/dev/null)" &&
+    [ "$paths" = $'.env.example\ndocker-compose.yml\nscripts/backup.sh' ]
+}
+
 abs_path() {
   # Absolute form of a path that may not exist yet; ~ expanded.
   local p="$1"
@@ -492,8 +548,8 @@ abs_path() {
 }
 
 # ---- dry-run preview target ----------------------------------------------------------
-PREVIEW_MARKER="# install.sh --dry-run: the .env it would write. Not used by Docker."
-PREVIEW_MARKER_PS1="# install.ps1 -DryRun: the .env it would write. Not used by Docker."
+PREVIEW_MARKER="# install.sh --dry-run: the .env it would write. For installer preview only."
+PREVIEW_MARKER_PS1="# install.ps1 -DryRun: the .env it would write. For installer preview only."
 
 is_preview() {
   # An earlier dry-run preview (either installer) starts with its marker line.
@@ -501,6 +557,7 @@ is_preview() {
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   IFS= read -r first <"$1" 2>/dev/null || [ -n "$first" ] || return 1
   first="${first%$'\r'}"
+  first="${first/%Not used by Docker./For installer preview only.}"
   [ "$first" = "$PREVIEW_MARKER" ] || [ "$first" = "$PREVIEW_MARKER_PS1" ]
 }
 
@@ -536,7 +593,7 @@ resolve_env_out() {
 default_dir() {
   if [ "$HOST_OS" = Linux ] && [ "$IS_ROOT" = 1 ]; then
     printf '/opt/healthos'
-  elif ! is_checkout "$HOME/healthos" && is_checkout "$HOME/healtos"; then
+  elif ! is_checkout_candidate "$HOME/healthos" && is_checkout_candidate "$HOME/healtos"; then
     # A checkout at the pre-rename default stays where it is (resolve_dir says so).
     printf '%s/healtos' "$HOME"
   else
@@ -547,11 +604,11 @@ default_dir() {
 resolve_dir() {
   local top
   if [ -z "$DIR" ]; then
-    if [ -n "$SCRIPT_DIR" ] && is_checkout "$SCRIPT_DIR"; then
+    if [ -n "$SCRIPT_DIR" ] && is_checkout_candidate "$SCRIPT_DIR"; then
       DIR="$SCRIPT_DIR"
-    elif is_checkout "$PWD"; then
+    elif is_checkout_candidate "$PWD"; then
       DIR="$(pwd -P)"
-    elif have git && top="$(git rev-parse --show-toplevel 2>/dev/null)" && is_checkout "$top"; then
+    elif have git && top="$(git rev-parse --show-toplevel 2>/dev/null)" && is_checkout_candidate "$top"; then
       DIR="$top"
     else
       DIR="$(default_dir)"
@@ -559,13 +616,13 @@ resolve_dir() {
         say "Using the existing checkout $DIR (the default before the rename to HealthOS); nothing is moved." \
           "Var olan $DIR kopyası kullanılıyor (HealthOS adından önceki varsayılan); hiçbir şey taşınmaz."
       fi
-      if [ "$INTERACTIVE" = 1 ] && ! is_checkout "$DIR"; then
+      if [ "$INTERACTIVE" = 1 ] && ! is_checkout_candidate "$DIR"; then
         ask DIR "$DIR" "Install directory (HealthOS will be cloned here)" "Kurulum dizini (HealthOS buraya klonlanır)"
       fi
     fi
   fi
   DIR="$(abs_path "$DIR")"
-  if is_checkout "$DIR"; then
+  if is_checkout_candidate "$DIR"; then
     NEED_CLONE=0
   elif [ ! -e "$DIR" ] || { [ -d "$DIR" ] && [ -z "$(ls -A "$DIR" 2>/dev/null)" ]; }; then
     NEED_CLONE=1
@@ -759,7 +816,12 @@ compose_files() {
   if has_source garmin || garmin_kept; then
     files="$files:docker-compose.garmin.yml"
   fi
-  if [ "$APPLE_RECEIVER" = yes ] || still_on APPLE_RECEIVER_ENABLED APPLE_RECEIVER_TOKEN_HOST_FILE; then
+  if [ "$APPLE_RECEIVER" = yes ] || {
+    case ",$(sources_setting)," in
+      *,apple,*) still_on APPLE_RECEIVER_ENABLED APPLE_RECEIVER_TOKEN_HOST_FILE ;;
+      *) false ;;
+    esac
+  }; then
     files="$files:docker-compose.apple.yml"
   fi
   user="$(compose_entries)"
@@ -897,8 +959,7 @@ plan_env() {
     ENV_FRESH=1
   fi
   want_secret POSTGRES_PASSWORD hex64
-  # The app's non-superuser role (provision-app-role stops without its password). An older .env
-  # without POSTGRES_APP_USER keeps connecting as the owner: it gets no password it cannot use.
+  # An older owner-operated .env needs the operator to select a restricted role before migration.
   if [ "$ENV_FRESH" = 1 ] || [ -n "$(env_get "$ENV_SRC" POSTGRES_APP_USER)" ]; then
     want_secret POSTGRES_APP_PASSWORD hex64
   fi
@@ -939,6 +1000,25 @@ plan_env() {
   fi
   if [ "$UMAY" = yes ]; then
     want_secret CODEX_BRIDGE_TOKEN token
+  fi
+  case "$PROFILE_SEX" in male | female) want_profile_sex ;; esac
+}
+
+profile_sex_value() {
+  # HEALTHOS_PROFILE_SEX of a file as the app reads it: trimmed, any case.
+  lower "$(env_get "$1" HEALTHOS_PROFILE_SEX)" | tr -d '[:space:]'
+}
+
+want_profile_sex() {
+  # Like want_given: written only when empty. An answer already in .env is never replaced; the
+  # app applied it once, so a different answer is made in the dashboard, not here.
+  local current
+  current="$(profile_sex_value "$ENV_SRC")"
+  if [ -z "$current" ]; then
+    fill HEALTHOS_PROFILE_SEX "$PROFILE_SEX"
+  elif [ "$current" != "$PROFILE_SEX" ]; then
+    note "HEALTHOS_PROFILE_SEX already has a value in .env; the new one was not written. Change the profile in the dashboard (overview, under the body figure)." \
+      "HEALTHOS_PROFILE_SEX için .env içinde zaten bir değer var; yenisi yazılmadı. Profili panelden değiştirin (genel bakış, beden figürünün altında)."
   fi
 }
 
@@ -1075,6 +1155,24 @@ copy_private() {
   (umask 077 && cp -p "$1" "$2") && chmod 600 "$2"
 }
 
+file_has_mode() {
+  local match
+  match="$(find -H "$1" -prune -type f -perm "$2")" && [ -n "$match" ]
+}
+
+protect_env_files() {
+  local file
+  for file in "$DIR/.env" "$DIR"/.env.bak-* "$(env_backup_dir)/$(env_backup_prefix)".env.bak-*; do
+    [ -f "$file" ] || continue
+    # As with legacy backup collection, do not follow links in the backup lists.
+    if [ "$file" != "$DIR/.env" ] && [ -L "$file" ]; then continue; fi
+    if file_has_mode "$file" 0600 || file_has_mode "$file" 0400; then continue; fi
+    { run chmod 600 "$file" && { [ "$DRY_RUN" = 1 ] || file_has_mode "$file" 0600; }; } \
+      || die 1 "Could not make $file private (mode 600). Fix its ownership or permissions and re-run." \
+        "$file için 600 izni ayarlanamadı. Sahibini veya izinlerini düzeltip kurulumu yeniden çalıştırın."
+  done
+}
+
 backup_env() {
   local bak
   prepare_env_backup_dir
@@ -1154,7 +1252,7 @@ write_env() {
       "Eksik anahtarlar dolduruldu, seçimler güncellendi; hiçbir gizli değer değiştirilmedi."
   else
     ENV_RESULT="$target"
-    ok ".env already complete; not modified." ".env zaten tam; değiştirilmedi."
+    ok ".env already complete; content not modified." ".env zaten tam; içeriği değiştirilmedi."
   fi
   if [ -n "$FILL" ]; then
     printf '  %s %s\n' "$(t 'Keys set:' 'Ayarlanan anahtarlar:')" "$(printf '%s' "$FILL" | cut -f1 | tr '\n' ' ')"
@@ -1554,10 +1652,7 @@ source_details() {
     if has_source garmin && [ ! -f "$GARMIN_KEY_FILE" ] && [ "$GARMIN_PASTED" = 0 ]; then
       drop_garmin
     fi
-    if has_source garmin && secret_blocked "$GARMIN_KEY_FILE" GARMIN_API_KEY_HOST_GID; then
-      remove_source garmin
-      block_note Garmin Garmin "$GARMIN_KEY_FILE" "--sources garmin" GARMIN_API_KEY_HOST_GID
-    fi
+    [ -n "$GARMIN_PASTED_TEXT" ] || check_garmin_secret
   fi
   if has_source apple && [ -z "$APPLE_RECEIVER" ]; then
     if [ "$INTERACTIVE" = 1 ]; then
@@ -1606,20 +1701,36 @@ drop_garmin() {
     "Garmin kapalı: Personal API anahtarınızı (tek satır, izin 600) $GARMIN_KEY_FILE olarak kaydedin, sonra kurulumu --sources garmin (diğer kaynaklarınızla) --garmin-key-file $GARMIN_KEY_FILE ile yeniden çalıştırın."
 }
 
+check_garmin_secret() {
+  if has_source garmin && secret_blocked "$GARMIN_KEY_FILE" GARMIN_API_KEY_HOST_GID; then
+    remove_source garmin
+    block_note Garmin Garmin "$GARMIN_KEY_FILE" "--sources garmin" GARMIN_API_KEY_HOST_GID
+  fi
+}
+
 garmin_paste_key() {
   local key
   say "  $GARMIN_KEY_FILE does not exist yet." "  $GARMIN_KEY_FILE henüz yok."
   ask_secret key "Paste your Garmin Personal API key (hidden; empty: leave Garmin off for now)" \
     "Garmin Personal API anahtarınızı yapıştırın (gizli; boş: Garmin şimdilik kapalı)"
   [ -n "$key" ] || return 0
+  GARMIN_PASTED=1
   if [ "$DRY_RUN" = 1 ]; then
     say "  [dry-run] would save the key to $GARMIN_KEY_FILE (mode 600)" "  [dry-run] anahtar $GARMIN_KEY_FILE dosyasına kaydedilirdi (izin 600)"
-    GARMIN_PASTED=1
-    return 0
+  else
+    GARMIN_PASTED_TEXT="$key"
   fi
-  (umask 077 && mkdir -p "$(dirname "$GARMIN_KEY_FILE")" && printf '%s\n' "$key" >"$GARMIN_KEY_FILE") \
+}
+
+save_pasted_garmin_key() {
+  local key="$GARMIN_PASTED_TEXT"
+  [ -n "$GARMIN_PASTED_TEXT" ] || return 0
+  (umask 077 && mkdir -p "$(dirname "$GARMIN_KEY_FILE")" && set -o noclobber &&
+    printf '%s\n' "$key" >"$GARMIN_KEY_FILE") \
     || die 1 "Could not write $GARMIN_KEY_FILE." "$GARMIN_KEY_FILE yazılamadı."
+  GARMIN_PASTED_TEXT=""
   ok "Saved the Garmin key to $GARMIN_KEY_FILE (mode 600)." "Garmin anahtarı $GARMIN_KEY_FILE dosyasına kaydedildi (izin 600)."
+  check_garmin_secret
 }
 
 choose_host_jobs() {
@@ -1652,6 +1763,37 @@ choose_host_jobs() {
   fi
 }
 
+choose_profile_sex() {
+  # The profile's sex (HEALTHOS_PROFILE_SEX). It only picks the dashboard's body figure. Skip is
+  # the default and writes nothing; nothing is guessed. An answer already in .env is not asked
+  # again (it is changed in the dashboard); an explicit --profile-sex is handled by plan_env.
+  local idx
+  [ -z "$PROFILE_SEX" ] || return 0
+  PROFILE_SEX=skip
+  [ "$INTERACTIVE" = 1 ] || return 0
+  [ -z "$(profile_sex_value "$DIR/.env")" ] || return 0
+  say "" ""
+  say "The profile's sex only picks the body figure shown on the overview; you can change it later in" \
+    "Profil cinsiyeti yalnız genel bakışta gösterilen beden figürünü seçer; sonra panelden"
+  say "the dashboard. Skip leaves it not set; nothing is guessed." \
+    "değiştirebilirsiniz. Atla: belirtilmemiş kalır; hiçbir şey tahmin edilmez."
+  menu idx 1 "Profile sex" "Profil cinsiyeti" \
+    "Skip - leave it not set" "Atla - belirtilmemiş kalsın" \
+    "Male" "Erkek" \
+    "Female" "Kadın"
+  case "$idx" in 2) PROFILE_SEX=male ;; 3) PROFILE_SEX=female ;; esac
+}
+
+profile_sex_plan() {
+  if [ -n "$(profile_sex_value "$DIR/.env")" ]; then
+    t 'already set in .env, kept (change it in the dashboard)' '.env içinde zaten var, korunur (panelden değiştirin)'
+  elif [ "$PROFILE_SEX" = skip ]; then
+    t 'skip (not set)' 'atla (belirtilmedi)'
+  else
+    printf '%s' "$PROFILE_SEX"
+  fi
+}
+
 confirm_plan() {
   step "Plan" "Plan"
   printf '  %s %s\n' "$(t 'Platform:' 'Platform:')" "$PLATFORM"
@@ -1663,9 +1805,10 @@ confirm_plan() {
   printf '  %s %s\n' "$(t 'Daily backup:' 'Günlük yedek:')" "$BACKUPS"
   printf '  %s %s\n' "$(t 'Autostart:' 'Kendiliğinden açılma:')" "$AUTOSTART"
   printf '  %s %s\n' "Umay:" "$UMAY"
+  printf '  %s %s\n' "$(t 'Profile sex:' 'Profil cinsiyeti:')" "$(profile_sex_plan)"
   printf '  %s %s\n' "COMPOSE_FILE:" "$(compose_files)"
   [ "$DRY_RUN" = 0 ] || say "  Dry run: nothing is installed, started or cloned." "  Deneme: hiçbir şey kurulmaz, başlatılmaz ya da klonlanmaz."
-  [ "$NO_START" = 0 ] || say "  --no-start: containers are not started." "  --no-start: konteynerler başlatılmaz."
+  [ "$NO_START" = 0 ] || say "  --no-start: the HealthOS stack is not started." "  --no-start: HealthOS yığını başlatılmaz."
   if [ "$INTERACTIVE" = 1 ]; then
     local go
     ask_yes_no go yes "Continue?" "Devam edilsin mi?"
@@ -1681,18 +1824,238 @@ clone_repo() {
   [ "$NEED_CLONE" = 1 ] || return 0
   step "Download" "İndirme"
   if [ "$DRY_RUN" = 1 ]; then
-    run git clone "$REPO_URL" "$DIR"
-    [ "$REF" = main ] || run git -C "$DIR" checkout "$REF"
+    if [ "$REF" = main ]; then
+      run git clone --branch main "$REPO_URL" "$DIR"
+    else
+      run git clone "$REPO_URL" "$DIR"
+      run git -C "$DIR" checkout "$REF"
+    fi
     return 0
   fi
   have git || die 2 "git is required to download HealthOS. Install: $(pkg_hint git)" \
     "HealthOS'u indirmek için git gerekir. Kurulum: $(pkg_hint git)"
   mkdir -p "$(dirname "$DIR")" || die 1 "Cannot create $(dirname "$DIR")." "$(dirname "$DIR") oluşturulamadı."
-  run git clone "$REPO_URL" "$DIR" </dev/null || die 1 "git clone failed (network?)." "git clone başarısız (ağ?)."
-  if [ "$REF" != main ]; then
+  if [ "$REF" = main ]; then
+    run git clone --branch main "$REPO_URL" "$DIR" </dev/null || die 1 "git clone failed (network?)." "git clone başarısız (ağ?)."
+  else
+    run git clone "$REPO_URL" "$DIR" </dev/null || die 1 "git clone failed (network?)." "git clone başarısız (ağ?)."
     run git -C "$DIR" checkout --quiet "$REF" </dev/null || die 1 "Ref '$REF' not found." "'$REF' sürümü bulunamadı."
   fi
-  is_checkout "$DIR" || die 1 "$DIR does not look like a HealthOS checkout after cloning." "$DIR klonlamadan sonra bir HealthOS kopyasına benzemiyor."
+}
+
+warn_unverified_source() {
+  local origin
+  [ "$VERIFY_TAG" = 0 ] && [ -z "$EXPECT_COMMIT" ] || return 0
+  if [ "$NEED_CLONE" = 1 ]; then
+    [ "$REF" != "v$HEALTHOS_INSTALLER_VERSION" ] || [ "$REPO_URL" != "$DEFAULT_REPO_URL" ] || return 0
+  elif have git && origin="$(git -C "$DIR" --git-dir=.git remote get-url origin 2>/dev/null)" \
+    && [ "$origin" = "$DEFAULT_REPO_URL" ]; then
+    return 0
+  fi
+  [ "${1:-}" != plan ] || step "Source plan" "Kaynak planı"
+  warn "Content was not verified. Use --expect-commit with the trusted full commit ID." \
+    "İçerik doğrulanmadı. Güvenilir tam commit kimliğini --expect-commit ile verin."
+}
+
+verify_checkout_commit() {
+  local found target="${1:-$DIR}" repo_url="$REPO_URL" ref="$REF"
+  [ -n "$EXPECT_COMMIT" ] || return 0
+  if [ "$DRY_RUN" = 1 ] && [ "$NEED_CLONE" = 1 ]; then
+    say "  [dry-run] would verify HEAD against commit $EXPECT_COMMIT." \
+      "  [dry-run] HEAD, $EXPECT_COMMIT commit kimliğiyle karşılaştırılırdı."
+    return 0
+  fi
+  have git || die 2 "git is required to verify HEAD." "HEAD'i doğrulamak için git gerekir."
+  if [ "$NEED_CLONE" = 0 ]; then
+    repo_url="$(git -C "$DIR" --git-dir=.git remote get-url origin 2>/dev/null)" && [ -n "$repo_url" ] || repo_url="$DIR"
+    ref="$(git -C "$DIR" --git-dir=.git symbolic-ref -q --short HEAD 2>/dev/null)" && [ -n "$ref" ] || ref=HEAD
+  fi
+  # Verify this checkout's metadata, even when its directory is inside another repository.
+  found="$(git -C "$target" --git-dir=.git rev-parse --verify 'HEAD^{commit}' </dev/null)" || found=""
+  if [ -z "$found" ] || [ "$(lower "$found")" != "$(lower "$EXPECT_COMMIT")" ]; then
+    die 1 "Commit verification failed: expected $EXPECT_COMMIT, found ${found:-unavailable}; repository $repo_url, ref $ref." \
+      "Commit doğrulaması başarısız: beklenen $EXPECT_COMMIT, bulunan ${found:-belirlenemedi}; depo $repo_url, ref $ref."
+  fi
+}
+
+checkout_integrity_failure() {
+  die 1 "Worktree verification failed. $1 Use a clean clone or run without source verification flags." \
+    "Çalışma ağacı doğrulaması başarısız. $2 Temiz bir klon kullanın ya da kaynak doğrulama bayrakları olmadan çalıştırın."
+}
+
+verify_checkout_worktree() (
+  [ "$VERIFY_TAG" = 1 ] || [ -n "$EXPECT_COMMIT" ] || exit 0
+  # Use this checkout's real index and read it without refreshing it on disk.
+  unset GIT_INDEX_FILE GIT_CONFIG
+  local target="$1" filters setting code staged unstaged entries paths path count=0
+  local -a options=(-C "$target" --git-dir=.git --work-tree=. --no-optional-locks --no-replace-objects
+    -c core.fsmonitor=false -c core.ignoreStat=false -c core.quotePath=true -c diff.autorefreshindex=true)
+  local -a diff_options=(--name-only --no-renames --no-ext-diff --no-textconv --no-relative --ignore-submodules=dirty)
+  # Preserve Git's built-in text normalization without invoking external clean filters.
+  filters="$(git "${options[@]}" config --name-only --get-regexp '^filter\..*\.(clean|process)$')"
+  code=$?
+  if [ "$code" -gt 1 ]; then
+    checkout_integrity_failure "Could not read Git filter settings." "Git filtre ayarları okunamadı."
+  fi
+  while IFS= read -r setting; do
+    [ -n "$setting" ] || continue
+    options+=(-c "$setting=" -c "${setting%.*}.required=false")
+  done <<< "$filters"
+  # Check each side of the index. Diff compares normalized content after a stat change.
+  if ! staged="$(git "${options[@]}" diff "${diff_options[@]}" --cached HEAD --)" ||
+    ! unstaged="$(git "${options[@]}" diff "${diff_options[@]}" --)" ||
+    ! entries="$(git "${options[@]}" ls-files -v)"; then
+    checkout_integrity_failure "Could not inspect tracked paths." "İzlenen yollar denetlenemedi."
+  fi
+  paths="$(
+    { printf '%s\n' "$staged" "$unstaged"
+      printf '%s\n' "$entries" | LC_ALL=C awk '/^[a-zS] / { print substr($0, 3) }'
+    } | awk 'length($0) && !seen[$0]++'
+  )" || checkout_integrity_failure "Could not list affected paths." "Etkilenen yollar listelenemedi."
+  [ -n "$paths" ] || exit 0
+  while IFS= read -r path; do
+    count=$((count + 1))
+    if [ "$count" -le 10 ]; then printf '  %s\n' "$path" >&2; fi
+  done <<< "$paths"
+  if [ "$count" -gt 10 ]; then
+    printf '  %s\n' "$(t "and $((count - 10)) more" "ve $((count - 10)) tane daha")" >&2
+  fi
+  checkout_integrity_failure "Tracked paths are changed or marked assume-unchanged or skip-worktree." \
+    "İzlenen yollar değişmiş ya da assume-unchanged veya skip-worktree işaretli."
+)
+
+# ---- signed releases -----------------------------------------------------------------
+validate_release_signer() {
+  local LC_ALL=C body="${SIGNER_PUBLIC#ssh-ed25519 }"
+  # The SSH wire blob contains the type and a single 32-byte Ed25519 key.
+  case "$SIGNER_PUBLIC" in
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI'[A-P]*)
+      case "$body" in
+        *[!A-Za-z0-9+/]*) ;;
+        *) [ "${#body}" = 68 ] && return 0 ;;
+      esac ;;
+  esac
+  bad_arg "--signer-key / HEALTHOS_SIGNER_KEY requires one ssh-ed25519 public key without a comment / yorum alanı olmayan tek bir ssh-ed25519 açık anahtarı gerekir"
+}
+
+release_failure() {
+  die 1 "Tag verification failed: ref $REF, repository $RELEASE_REPO, expected $SIGNER_FINGERPRINT; found: $1" \
+    "Etiket doğrulaması başarısız: ref $REF, depo $RELEASE_REPO, beklenen $SIGNER_FINGERPRINT; bulunan: $2"
+}
+
+prepare_release_verification() {
+  local version fingerprint
+  RELEASE_REPO="$REPO_URL"
+  if [ "$NEED_CLONE" = 0 ]; then
+    if ! have git || ! RELEASE_REPO="$(git -C "$DIR" --git-dir=.git remote get-url origin 2>/dev/null)" || [ -z "$RELEASE_REPO" ]; then
+      RELEASE_REPO="$DIR"
+    fi
+  fi
+  if [ "$SIGNER_PUBLIC" = "$RELEASE_SIGNER_PUBLIC" ]; then
+    SIGNER_FINGERPRINT='SHA256:wEgjtMg5onQ6RkklVwjmfLlY8UzMiRA9B2P+1jmbLrQ'
+  elif have openssl; then
+    if fingerprint="$(printf '%s' "${SIGNER_PUBLIC#* }" | openssl base64 -d -A | openssl dgst -sha256 -binary | openssl base64 -A)" && [ "${#fingerprint}" = 44 ]; then
+      SIGNER_FINGERPRINT="SHA256:${fingerprint%=}"
+    fi
+  else
+    SIGNER_FINGERPRINT="$(printf '%s\n' "$SIGNER_PUBLIC" | ssh-keygen -E sha256 -lf - 2>/dev/null | awk '{print $2}')"
+  fi
+  [ -n "$SIGNER_FINGERPRINT" ] || { SIGNER_FINGERPRINT=unavailable; release_failure 'cannot compute fingerprint; install OpenSSL or ssh-keygen' 'parmak izi hesaplanamadı, OpenSSL veya ssh-keygen kurun'; }
+  case "$REF" in
+    main | HEAD | refs/heads/*) release_failure 'a release tag is required' 'bir sürüm etiketi gerekir' ;;
+  esac
+  [ "$DRY_RUN" = 0 ] || [ "$NEED_CLONE" = 0 ] || return 0
+  version="$(have git && git --version)" || version='Git missing'
+  printf '%s\n' "$version" | awk '{ split($3,v,"."); exit !(v[1]+0 > 2 || (v[1]+0 == 2 && v[2]+0 >= 34)) }' \
+    || release_failure "$version (Git 2.34 or newer required)" "$version (Git 2.34 veya yenisi gerekir)"
+  have ssh-keygen || release_failure 'ssh-keygen missing (OpenSSH 8.8 or newer recommended)' 'ssh-keygen bulunamadı (OpenSSH 8.8 veya yenisi önerilir)'
+  git check-ref-format "refs/tags/$REF" || release_failure 'invalid tag name' 'geçersiz etiket adı'
+}
+
+release_git() {
+  local target="$1"
+  shift
+  git -C "$target" --git-dir=.git --no-replace-objects "$@"
+}
+
+verify_release_tag() {
+  local target="$1" scratch="$2" object tag_commit head details
+  object="$(release_git "$target" show-ref --verify --hash "refs/tags/$REF" 2>/dev/null)" \
+    || release_failure 'tag ref absent' 'etiket bulunamadı'
+  [ "$(release_git "$target" cat-file -t "$object")" = tag ] \
+    || release_failure 'lightweight tag (annotated tag required)' 'hafif etiket (açıklamalı etiket gerekir)'
+  # Match the signed name as well as the ref. The signed object must directly name a commit.
+  tag_commit="$(release_git "$target" cat-file tag "$object" | LC_ALL=C awk -v "ref=$REF" '
+    NR == 1 && $1 == "object" { oid=$2 }
+    NR == 2 && $0 == "type commit" { commit=1 }
+    NR == 3 && $0 == "tag " ref && commit && oid != "" { print oid; ok=1 }
+    END { exit !ok }
+  ')" || release_failure 'signed tag name or target does not match' 'etiketin imzalı adı veya hedefi uyuşmuyor'
+  if ! printf 'healthos-release namespaces="git" %s\n' "$SIGNER_PUBLIC" >"$scratch/allowed-signers" \
+    || ! : >"$scratch/revocations" || ! : >"$scratch/gitconfig"; then
+    release_failure 'cannot write temporary verifier files' 'geçici doğrulama dosyaları yazılamadı'
+  fi
+  # Git dispatches verification by signature format. Only the SSH backend may run.
+  details="$(TMPDIR="$scratch" GIT_CONFIG_GLOBAL="$scratch/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+    release_git "$target" -c gpg.format=ssh -c gpg.minTrustLevel=fully \
+    -c "gpg.ssh.program=$(command -v ssh-keygen)" -c "gpg.ssh.allowedSignersFile=$scratch/allowed-signers" \
+    -c "gpg.ssh.revocationFile=$scratch/revocations" -c "gpg.openpgp.program=$scratch/disabled" \
+    -c "gpg.x509.program=$scratch/disabled" verify-tag -- "$object" 2>&1 </dev/null)" \
+    || release_failure "${details:-SSH signature verification unavailable} (requires OpenSSH ssh-keygen with SSH signature support)" \
+      "${details:-SSH imzası doğrulanamadı} (SSH imza destekli OpenSSH ssh-keygen gerekir)"
+  head="$(release_git "$target" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || head=unavailable
+  [ "$head" = "$tag_commit" ] \
+    || release_failure "HEAD $head differs from tag commit $tag_commit" "HEAD $head ile etiket commit'i $tag_commit farklı"
+}
+
+install_verified_release() (
+  local target="$DIR" parent="${TMPDIR:-/tmp}" scratch
+  if [ "$DRY_RUN" = 1 ] && [ "$NEED_CLONE" = 1 ]; then
+    run git clone --no-checkout --branch "$REF" "$REPO_URL" "$DIR"
+    say "  [dry-run] would verify tag $REF with $SIGNER_FINGERPRINT." \
+      "  [dry-run] $REF etiketi $SIGNER_FINGERPRINT ile doğrulanırdı."
+    verify_checkout_commit
+    return 0
+  fi
+  if [ "$NEED_CLONE" = 1 ]; then
+    git ls-remote --exit-code --refs -- "$REPO_URL" "refs/tags/$REF" >/dev/null </dev/null \
+      || release_failure 'release tag absent or repository unavailable' 'sürüm etiketi yok veya depoya erişilemiyor'
+    parent="$DIR"
+    until [ -d "$parent" ]; do parent="$(dirname "$parent")"; done
+  fi
+  scratch="$(mktemp -d "$parent/.healthos-tag.XXXXXXXX")" \
+    || release_failure 'cannot create private temporary directory' 'özel geçici dizin oluşturulamadı'
+  trap 'rm -rf "$scratch"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [ "$NEED_CLONE" = 1 ]; then
+    target="$scratch/checkout"
+    step "Download" "İndirme"
+    run git clone --no-local --no-checkout --template= --branch "$REF" -- "$REPO_URL" "$target" </dev/null \
+      || release_failure 'clone failed' 'klonlama başarısız'
+  fi
+  verify_release_tag "$target" "$scratch"
+  verify_checkout_commit "$target"
+  if [ "$NEED_CLONE" = 1 ]; then
+    # Move into the checkout directory so mv cannot nest .git inside a competing .git.
+    if ! mkdir -p "$DIR" || [ -e "$DIR/.git" ] || [ -L "$DIR/.git" ] || ! mv "$target/.git" "$DIR/"; then
+      release_failure 'cannot move the verified checkout to the install directory' 'doğrulanan klon kurulum dizinine taşınamadı'
+    fi
+    release_git "$DIR" --work-tree="$DIR" -c "core.hooksPath=$scratch" checkout --detach --quiet HEAD </dev/null \
+      || release_failure 'cannot check out the verified commit' 'doğrulanan commit açılamadı'
+  fi
+  verify_checkout_worktree "$DIR"
+)
+
+verify_install_checkout() {
+  if [ "$VERIFY_TAG" = 1 ]; then
+    install_verified_release || exit $?
+  else
+    clone_repo
+    verify_checkout_commit
+    if [ "$NEED_CLONE" = 0 ] || [ "$DRY_RUN" = 0 ]; then
+      verify_checkout_worktree "$DIR" || exit $?
+    fi
+  fi
 }
 
 # ---- secret files for the app container ----------------------------------------------
@@ -1726,39 +2089,61 @@ share_with_app() {
     { run chgrp "$gid" "$f" && run chmod 640 "$f"; } \
       || die 1 "Could not give $f to group $gid with mode 640 (see the error above), so the app container cannot read it. It was not made readable by any other group. Fix the owner/group by hand, then re-run the installer." \
         "$f, $gid grubuna 640 izniyle verilemedi (yukarıdaki hataya bakın); uygulama konteyneri dosyayı okuyamaz. Dosya başka bir gruba okunur yapılmadı. Sahibini/grubunu elle düzeltip kurulumu yeniden çalıştırın."
-  elif [ -n "$(find "$f" -prune ! -perm -040 2>/dev/null)" ]; then
-    run chmod g+r "$f" \
-      || die 1 "Could not make $f group-readable (see the error above), so the app container cannot read it. Fix its permissions by hand, then re-run the installer." \
-        "$f grupça okunur yapılamadı (yukarıdaki hataya bakın); uygulama konteyneri dosyayı okuyamaz. İzinlerini elle düzeltip kurulumu yeniden çalıştırın."
+  elif ! file_has_mode "$f" 0640; then
+    { run chmod 640 "$f" && file_has_mode "$f" 0640; } \
+      || die 1 "Could not set mode 640 on $f for the app container. Fix its ownership or permissions and re-run." \
+        "$f için uygulama konteynerinin gerektirdiği 640 izni ayarlanamadı. Sahibini veya izinlerini düzeltip kurulumu yeniden çalıştırın."
   fi
 }
 
 apple_token_setup() {
   # A receiver left off by secret_blocked still gets its private token file (mode 600), so
   # the printed chgrp/chmod command works; it is not shared and .env is not changed.
-  local f
-  if [ "$APPLE_BLOCKED" = 1 ]; then
-    f="$APPLE_TOKEN_FILE"
-  else
-    [ "$APPLE_RECEIVER" = yes ] || return 0
-    f="$(env_get "$ENV_RESULT" APPLE_RECEIVER_TOKEN_HOST_FILE)"
-  fi
-  [ -n "$f" ] || return 0
+  local f="$APPLE_TOKEN_FILE"
+  [ "$APPLE_RECEIVER" = yes ] || [ "$APPLE_BLOCKED" = 1 ] || return 0
   if [ -f "$f" ]; then
     ok "Apple receiver token file exists; kept (never rotated): $f" "Apple alıcı belirteç dosyası var; korundu (yenilenmedi): $f"
-    [ "$APPLE_BLOCKED" = 1 ] || share_with_app "$f" APPLE_RECEIVER_TOKEN_HOST_GID
     return 0
   fi
   if [ "$DRY_RUN" = 1 ]; then
-    say "  [dry-run] would create the receiver token $f (43 characters, like 'healthos apple-token')" \
-      "  [dry-run] alıcı belirteci $f oluşturulurdu (43 karakter, 'healthos apple-token' gibi)"
+    if [ "$NO_START" = 1 ]; then
+      say "  [dry-run] would create the Apple receiver token locally at $f" \
+        "  [dry-run] Apple alıcı belirteci yerel olarak $f dosyasına yazılırdı"
+      return 0
+    fi
+    say "  [dry-run] would build the app image and use healthos apple-token to create $f" \
+      "  [dry-run] uygulama imajı derlenir, healthos apple-token ile $f oluşturulurdu"
     return 0
   fi
-  APPLE_TOKEN_NEW="$(gen_secret token)"
-  (umask 077 && mkdir -p "$(dirname "$f")" && printf '%s\n' "$APPLE_TOKEN_NEW" >"$f") \
+  if [ "$NO_START" = 1 ]; then
+    APPLE_TOKEN_NEW="$(gen_secret token)" || exit 1
+  else
+    apple_token_from_image
+  fi
+  [[ "$APPLE_TOKEN_NEW" =~ ^[A-Za-z0-9_-]{43}$ ]] \
+    || die 1 "Could not generate a valid Apple receiver token." "Geçerli bir Apple alıcı belirteci üretilemedi."
+  (umask 077 && mkdir -p "$(dirname "$f")" && set -o noclobber && printf '%s\n' "$APPLE_TOKEN_NEW" >"$f") \
     || die 1 "Could not write $f." "$f yazılamadı."
   ok "Created the Apple receiver token file $f." "Apple alıcı belirteç dosyası $f oluşturuldu."
-  [ "$APPLE_BLOCKED" = 1 ] || share_with_app "$f" APPLE_RECEIVER_TOKEN_HOST_GID
+  if [ "$APPLE_RECEIVER" = yes ] && secret_blocked "$f" APPLE_RECEIVER_TOKEN_HOST_GID; then
+    APPLE_RECEIVER=no
+    block_note "The Apple receiver" "Apple alıcısı" "$f" "--apple-receiver yes" APPLE_RECEIVER_TOKEN_HOST_GID
+  fi
+}
+
+apple_token_from_image() {
+  local image
+  say "  Preparing the app image to create the Apple receiver token." \
+    "  Apple alıcısı belirtecini oluşturmak için uygulama imajı hazırlanıyor."
+  image="$(cd "$DIR" && docker build --quiet . </dev/null)" \
+    || die 1 "Could not build the app image for healthos apple-token." "healthos apple-token için uygulama imajı derlenemedi."
+  [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] \
+    || die 1 "Docker did not return an app image ID." "Docker uygulama imajı kimliğini döndürmedi."
+  # No stack, database, host bind or container log holds the newly generated token.
+  APPLE_TOKEN_NEW="$(docker run --rm --network none --log-driver none --no-healthcheck \
+    --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --entrypoint /bin/sh "$image" \
+    -c 'healthos apple-token --file /tmp/apple-receiver-token >/dev/null && cat /tmp/apple-receiver-token' </dev/null)" \
+    || die 1 "healthos apple-token failed." "healthos apple-token başarısız oldu."
 }
 
 garmin_share() {
@@ -1770,13 +2155,213 @@ garmin_share() {
 }
 
 # ---- start ---------------------------------------------------------------------------
-compose() {
+compose() (
   # Compose reads COMPOSE_FILE from .env; a value in the caller's shell must not override it.
-  (cd "$DIR" && unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR && docker compose "$@" </dev/null)
+  cd "$DIR" || exit 1
+  unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR
+  # During a preview, substitute only the default .env. Explicit alternate Compose env
+  # files and COMPOSE_DISABLE_ENV_FILE still take effect as they would during start.
+  if [ "$1" = --env-file ]; then
+    local alternate="${COMPOSE_ENV_FILES-}"
+    case "${COMPOSE_DISABLE_ENV_FILE-0}" in
+      0 | f | F | false | False | FALSE)
+        [ -n "$2" ] && [ -z "${alternate//,/}" ] || shift 2
+        ;;
+      *) shift 2 ;;
+    esac
+  fi
+  docker compose "$@" </dev/null
+)
+
+parse_compose_ports() {
+  # Tokenize canonical Compose JSON and inspect service bindings and project networks.
+  LC_ALL=C awk '
+    function token(    rest) {
+      while (substr(data, pos, 1) ~ /[ \t\r\n]/) pos++
+      rest = substr(data, pos)
+      if (!length(rest)) { tok = ""; return }
+      if (!match(rest, /^([][{}:,]|"(\\(["\\\057bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])|[^"\\[:cntrl:]])*"|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)/)) exit 2
+      tok = substr(rest, 1, RLENGTH)
+      pos += RLENGTH
+    }
+    function unquote(value) { return substr(value, 2, length(value) - 2) }
+    function consume(expected) {
+      if (tok != expected) exit 2
+      token()
+    }
+    function literal_string() {
+      if (tok !~ /^"/ || tok ~ /\\/) exit 2
+      return unquote(tok)
+    }
+    function network_field(key, network,    field, setting) {
+      if (key == "\"external\"") {
+        if (tok != "true" && tok != "false") exit 2
+        if (tok == "true") print network "\t-\texternal: true"
+      }
+      if (key == "\"driver\"" || key == "\"name\"") {
+        field = unquote(key)
+        setting = literal_string()
+        if ((field == "driver" && setting != "bridge") || (field == "name" && setting == "host"))
+          print network "\t-\t" field ": " (setting == "" ? "\"\"" : setting)
+      }
+    }
+    function object(ctx, owner, depth,    key, child, name, host, target, published, port, id) {
+      id = ++objects
+      consume("{")
+      while (tok != "}") {
+        if (tok !~ /^"/) exit 2
+        key = tok
+        if (ctx != "") {
+          # Compose emits literal ASCII field names and service names. Reject
+          # duplicates or escaped keys in inspected objects instead of guessing.
+          if (key ~ /\\/ || seen[id, key]++) exit 2
+        }
+        token()
+        consume(":")
+        child = ""
+        name = owner
+        if (ctx == "project" && key == "\"services\"") { child = "services"; services = 1 }
+        if (ctx == "project" && key == "\"networks\"") child = "networks"
+        if (ctx == "services") {
+          child = "service"
+          name = unquote(key)
+          service_names[name] = 1
+        }
+        if (ctx == "networks") {
+          child = "network"
+          name = unquote(key)
+          if (name == "host") print name "\t-\tnetwork name: host"
+        }
+        if (ctx == "network") network_field(key, owner)
+        if (ctx == "service" && key == "\"ports\"") child = "ports"
+        if (ctx == "service" && key == "\"network_mode\"") modes[owner] = literal_string()
+        if (ctx == "port") {
+          if (key == "\"host_ip\"") host = literal_string()
+          if (key == "\"target\"") {
+            if (tok !~ /^[1-9][0-9]*$/) exit 2
+            target = tok
+          }
+          if (key == "\"published\"") {
+            if (tok !~ /^"[0-9]+(-[0-9]+)?"$/) exit 2
+            published = unquote(tok)
+          }
+        }
+        value(child, name, depth + 1)
+        if (tok == "}") break
+        consume(",")
+        if (tok == "}") exit 2
+      }
+      consume("}")
+      if (ctx == "port") {
+        if (target == "") exit 2
+        if (host != "127.0.0.1" && host != "::1") {
+          port = (published == "" ? "*" : published)
+          if (host ~ /:/) host = "[" host "]"
+          print owner "\t" target "\t" (host == "" ? "*" : host) ":" port
+        }
+      }
+    }
+    function value(ctx, service, depth,    child) {
+      if (depth > 128 || tok == "") exit 2
+      if (ctx == "ports" && tok != "[") exit 2
+      if (ctx != "" && ctx != "ports" && tok != "{") exit 2
+      if (tok == "{") object(ctx, service, depth)
+      else if (tok == "[") {
+        token()
+        child = (ctx == "ports" ? "port" : "")
+        while (tok != "]") {
+          value(child, service, depth + 1)
+          if (tok == "]") break
+          consume(",")
+          if (tok == "]") exit 2
+        }
+        consume("]")
+      } else {
+        if (tok ~ /^[]}:,]$/) exit 2
+        token()
+      }
+    }
+    { data = data $0 "\n" }
+    END {
+      pos = 1
+      token()
+      value("project", "", 0)
+      if (tok != "" || !services) exit 2
+      for (service in modes) {
+        mode = modes[service]
+        if (mode == "" || mode == "bridge" || mode == "none") continue
+        if (mode ~ /^service:.+$/ && (substr(mode, 9) in service_names)) continue
+        print service "\t-\tnetwork_mode: " mode
+      }
+    }
+  '
 }
 
+check_compose_ports() {
+  local model violations service target binding context env_file="${1:-}"
+  if ! have docker; then
+    if [ "$DRY_RUN" = 1 ] || [ "$NO_START" = 1 ]; then
+      warn "Compose port check unavailable: Docker is not installed." \
+        "Compose port denetimi yapılamadı: Docker kurulu değil."
+      return 0
+    fi
+    die 2 "Compose port check requires Docker." "Compose port denetimi için Docker gerekir."
+  fi
+  model="$(compose --env-file "$env_file" config --format json)" \
+    || die 1 "Compose port check failed: docker compose config could not resolve the configuration." \
+      "Compose port denetimi başarısız: docker compose config yapılandırmayı çözemedi."
+  violations="$(printf '%s\n' "$model" | parse_compose_ports)" \
+    || die 1 "Compose port check failed: unreadable Compose JSON or port model." \
+      "Compose port denetimi başarısız: Compose JSON çıktısı ya da port modeli okunamadı."
+  if [ -z "$violations" ]; then
+    [ "${2:-}" = early ] || ok "Compose port check passed." "Compose port denetimi geçti."
+    return 0
+  fi
+  context="$(compose --env-file "$env_file" config --environment 2>/dev/null | awk '
+    /^COMPOSE_FILE=/ { files = substr($0, 14) }
+    /^COMPOSE_PROFILES=/ { profiles = substr($0, 18) }
+    END { printf "COMPOSE_FILE=%s, COMPOSE_PROFILES=%s", files, profiles }
+  ')" || die 1 "Compose port check failed: could not read Compose file and profile settings." \
+    "Compose port denetimi başarısız: Compose dosya ve profil ayarları okunamadı."
+  while IFS=$'\t' read -r service target binding; do
+    case "$target:$binding" in
+      -:network_mode:*)
+        warn "Compose service $service uses $binding ($context)." "Compose servisi $service, $binding kullanıyor ($context)." ;;
+      -:*)
+        warn "Compose network $service uses $binding ($context)." "Compose ağı $service, $binding kullanıyor ($context)." ;;
+      *)
+        warn "Compose service $service, container port $target, host binding $binding ($context). Start the port binding with 127.0.0.1:." \
+          "Compose servisi $service, konteyner portu $target, ana makine bağlaması $binding ($context). Port bağlamasını 127.0.0.1: ile başlatın." ;;
+    esac
+  done <<< "$violations"
+  [ "$ALLOW_NON_LOOPBACK_PORTS" = 1 ] || die 1 \
+    "Compose port check blocked startup. Use --allow-non-loopback-ports only to accept the listed bindings or network settings explicitly." \
+    "Compose port denetimi başlatmayı engelledi. Listelenen bağlamaları veya ağ ayarlarını bilerek kabul etmek için --allow-non-loopback-ports kullanın."
+}
+
+check_ports_before_apple_container() (
+  # The token helper starts an isolated container before .env is committed.
+  [ "$DRY_RUN" = 0 ] && [ "$NO_START" = 0 ] || exit 0
+  [ "$APPLE_RECEIVER" = yes ] || [ "$APPLE_BLOCKED" = 1 ] || exit 0
+  [ ! -f "$APPLE_TOKEN_FILE" ] || exit 0
+  local scratch
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/healthos-compose.XXXXXXXX")" \
+    || die 1 "Cannot prepare the Compose port check." "Compose port denetimi hazırlanamadı."
+  trap 'rm -rf "$scratch"' EXIT
+  plan_env
+  render_env "$ENV_SRC" "$scratch/.env" new || exit 1
+  check_compose_ports "$scratch/.env" early
+)
+
 check_ready_to_start() {
-  local files value
+  local files value compose_env_files="${COMPOSE_ENV_FILES:-}"
+  # Compose resolves explicit alternative env files and validates the effective role itself.
+  if [ -z "${compose_env_files//,/}" ]; then
+    for value in POSTGRES_APP_USER POSTGRES_APP_PASSWORD; do
+      [ -n "${!value-$(env_get "$ENV_RESULT" "$value")}" ] || missing \
+        "$value is required before migration" "Göçten önce $value ayarlanmalı"
+    done
+  fi
   files="$(env_get "$ENV_RESULT" COMPOSE_FILE)"
   case ":$files:" in
     *:docker-compose.dev.yml:*) ;;
@@ -1805,6 +2390,11 @@ check_ready_to_start() {
         "Garmin anahtar dosyası yok: ${value:-GARMIN_API_KEY_HOST_FILE boş}"
       ;;
   esac
+  # In every mode: the app refuses to start with any other value (empty means not set).
+  case "$(profile_sex_value "$ENV_RESULT")" in
+    '' | male | female) ;;
+    *) missing "HEALTHOS_PROFILE_SEX must be male, female or empty" "HEALTHOS_PROFILE_SEX male, female ya da boş olmalı" ;;
+  esac
 }
 
 is_live() {
@@ -1820,6 +2410,11 @@ is_live() {
 start_stack() {
   local port url i limit=300 status_dir
   check_ready_to_start
+  if [ "$DRY_RUN" = 1 ]; then
+    check_compose_ports "$ENV_RESULT"
+  elif [ "$NO_START" = 1 ]; then
+    check_compose_ports
+  fi
   [ "$PLATFORM" != raspberrypi ] || limit=900
   if [ -n "$MISSING" ]; then
     START_SKIPPED=missing
@@ -1859,6 +2454,7 @@ start_stack() {
         ;;
     esac
   fi
+  check_compose_ports
   printf '  $ docker compose up -d --build\n'
   compose up -d --build || die 1 "docker compose up failed. See the output above; check: docker compose logs --tail=80 app" \
     "docker compose up başarısız. Yukarıdaki çıktıya bakın; kontrol: docker compose logs --tail=80 app"
@@ -1897,7 +2493,8 @@ has_systemd() {
 
 render_unit() {
   # render_unit SRC system|user: /opt/healthos -> checkout; user units drop root-only lines.
-  local src="$1" kind="$2" cfg="$HOME/.config/healthos" path_line="/usr/local/bin:/usr/bin:/bin" codex_dir=""
+  local src="$1" kind="$2" cfg="$HOME/.config/healthos" path_line="/usr/local/bin:/usr/bin:/bin" codex_dir="" LC_ALL=C
+  case "$DIR" in *[!A-Za-z0-9._/@+-]*) return 1 ;; esac
   if have codex; then codex_dir="$(dirname "$(command -v codex)")"; fi
   # The system bridge runs with ProtectHome=true: a CLI under /home or /root is unreachable.
   if [ "$kind" = system ]; then case "$codex_dir" in /home/* | /root/*) codex_dir="" ;; esac; fi
@@ -1910,6 +2507,11 @@ render_unit() {
   else
     HOS_DIR="$DIR" HOS_CFG="$cfg" HOS_PATH="$HOME/.local/bin:$path_line" awk '
       /^(User|Group|Requires|PrivateTmp|ProtectSystem|ProtectHome|ReadWritePaths|StateDirectory|StateDirectoryMode|Wants)=/ { next }
+      FILENAME ~ /(^|\/)healthos-backup\.service$/ && /^ExecCondition=/ { system_guard = 1 }
+      system_guard { system_guard = /\\$/; next }
+      /^ExecStart=\/bin\/bash -p .*\/scripts\/backup\.sh --system$/ {
+        sub(" -p ", " "); sub(" --system$", "")
+      }
       /^Environment=(HOME|CODEX_HOME)=/ { next }
       /^After=/ {
         sub(/ ?docker\.service/, ""); sub(/ ?network-online\.target/, "")
@@ -1951,7 +2553,7 @@ rendered() {
   if [ -z "$RENDER_TMP" ]; then
     RENDER_TMP="$(mktemp "${TMPDIR:-/tmp}/healthos-unit.XXXXXXXX")" || die 1 "mktemp failed" "mktemp başarısız"
   fi
-  render_unit "$1" "$2" >"$RENDER_TMP"
+  render_unit "$1" "$2" >"$RENDER_TMP" || return 1
   printf '%s' "$RENDER_TMP"
 }
 
@@ -2033,17 +2635,49 @@ systemctl_as() {
   if [ "$UNIT_MODE" = user ]; then run systemctl --user "$@"; else run systemctl "$@"; fi
 }
 
+trusted_root_path() {
+  # Check from / down so an unprivileged user cannot replace a checked entry.
+  local path="$1" kind="$2" parent mode
+  if [ "$path" != / ]; then
+    parent="${path%/*}"
+    trusted_root_path "${parent:-/}" -d || return 1
+  fi
+  [ ! -L "$path" ] || return 1
+  if [ "$kind" = -d ]; then [ -d "$path" ] || return 1; else [ -f "$path" ] || return 1; fi
+  mode="$(stat -c '%u %a' -- "$path")" || return 1
+  # Octal digits without the write bit: 0, 1, 4 and 5.
+  case "$mode" in "0 "*[0145][0145]) return 0 ;; *) return 1 ;; esac
+}
+
+check_system_backup_checkout() {
+  local file
+  for file in scripts/backup.sh scripts/backup_env.sh scripts/backup_files.py scripts/write_backup_status.py \
+    deploy/systemd/healthos-backup.{service,timer} deploy/systemd/healthos-backup-failure.service; do
+    trusted_root_path "$DIR/$file" -f ||
+      die 1 "System backup units were not installed: $DIR/$file must be a root-owned regular file on a root-owned path with no group or other write access. Use a user unit (run without sudo) or install in a root-owned location." \
+        "Sistem yedek birimleri kurulmadı: $DIR/$file ve üst dizinleri root'a ait olmalı, grup veya diğer kullanıcılar yazamamalı ve betik normal dosya olmalı. Kurucuyu sudo olmadan çalıştırıp kullanıcı birimi kurun ya da root'a ait bir konuma kurun."
+  done
+  /bin/bash -pc '. "$1/scripts/backup_env.sh"; system_backup_python >/dev/null' -- "$DIR" ||
+    die 1 "System backup units were not installed: install a trusted system Python 3.11+ or use a user unit." \
+      "Sistem yedek birimleri kurulmadı: güvenilir bir sistem Python 3.11+ kurun ya da kullanıcı birimi kullanın."
+}
+
 linux_backups() {
-  local unitdir key name
+  local unitdir key name unit
   [ "$BACKUPS" = yes ] || return 0
   step "Daily encrypted backup" "Günlük şifreli yedek"
-  python_hint
   if [ "$UNIT_MODE" = user ]; then
     unitdir="$HOME/.config/systemd/user"
     key="$HOME/.config/healthos/backup.key"
   else
     unitdir="/etc/systemd/system"
     key="/etc/healthos/backup.key"
+    [ "$DRY_RUN" = 1 ] || check_system_backup_checkout
+  fi
+  if [ "$UNIT_MODE" = user ]; then
+    python_hint
+  elif [ "$DRY_RUN" = 1 ]; then
+    note "System backups require a trusted system Python 3.11+ in /usr/bin." +      "Sistem yedekleri /usr/bin altında güvenilir bir sistem Python 3.11+ ister."
   fi
   if [ "$DRY_RUN" = 0 ] && ! ensure_age; then
     note "Backups were not scheduled: install age, then re-run the installer." \
@@ -2052,8 +2686,9 @@ linux_backups() {
   fi
   make_backup_key "$key" || return 0
   for name in healthos-backup.service healthos-backup.timer healthos-backup-failure.service; do
-    install_file "$(rendered "$DIR/deploy/systemd/$name" "$UNIT_MODE")" "$unitdir/$name" 644 \
-      || die 1 "Could not install $unitdir/$name." "$unitdir/$name kurulamadı."
+    if ! unit="$(rendered "$DIR/deploy/systemd/$name" "$UNIT_MODE")" || ! install_file "$unit" "$unitdir/$name" 644; then
+      die 1 "Could not install $unitdir/$name." "$unitdir/$name kurulamadı."
+    fi
   done
   if [ "$UNIT_MODE" = user ]; then enable_linger; fi
   systemctl_as daemon-reload || warn "systemctl daemon-reload failed." "systemctl daemon-reload başarısız."
@@ -2155,8 +2790,9 @@ linux_umay() {
     dest="$HOME/.config/systemd/user/healthos-bridge.service"
     enable_linger
   fi
-  unit="$(rendered "$DIR/deploy/systemd/healthos-bridge.service" "$UNIT_MODE")"
-  install_file "$unit" "$dest" 644 || die 1 "Could not install $dest." "$dest kurulamadı."
+  if ! unit="$(rendered "$DIR/deploy/systemd/healthos-bridge.service" "$UNIT_MODE")" || ! install_file "$unit" "$dest" 644; then
+    die 1 "Could not install $dest." "$dest kurulamadı."
+  fi
   systemctl_as daemon-reload || true
   if [ "$UNIT_MODE" = system ] && [ ! -f /var/lib/healthos-bridge/auth.json ] && [ ! -f /var/lib/healthos-bridge/healthos-bridge/auth.json ]; then
     systemctl_as enable healthos-bridge.service || true
@@ -2302,7 +2938,7 @@ mac_jobs() {
       "  Konteynerler 'restart: unless-stopped' kullanır: Docker her başladığında geri gelir."
     case "$(docker_runtime_mac)" in
       colima)
-        if have brew; then
+        if [ "$NO_START" = 0 ] && have brew; then
           run brew services start colima || warn "brew services start colima failed." "brew services start colima başarısız."
         else
           note "Start Colima at login: brew services start colima" "Colima'yı oturum açılışında başlatın: brew services start colima"
@@ -2440,6 +3076,7 @@ summary() {
   url="http://localhost:$port"
   token="$(env_get "$ENV_RESULT" APP_UI_TOKEN)"
   step "Summary" "Özet"
+  warn_unverified_source
   if [ "$DRY_RUN" = 1 ]; then
     say "  Dry run finished: nothing was installed or started. Preview: $ENV_RESULT" \
       "  Deneme bitti: hiçbir şey kurulmadı ya da başlatılmadı. Önizleme: $ENV_RESULT"
@@ -2572,6 +3209,12 @@ main() {
       "Desteklenmeyen işletim sistemi: $HOST_OS. Linux, macOS ya da Windows (install.ps1) kullanın."
   choose_platform
   resolve_dir
+  if [ "$VERIFY_TAG" = 1 ]; then prepare_release_verification; fi
+  if [ "$NEED_CLONE" = 0 ]; then
+    verify_install_checkout
+    is_checkout "$DIR" || die 1 "$DIR is missing required HealthOS files." "$DIR içinde HealthOS için gereken dosyalar eksik."
+  fi
+  warn_unverified_source plan
   # A bad --env-out fails here, before any question or output file.
   if [ "$DRY_RUN" = 1 ] && { [ -n "$ENV_OUT" ] || [ "$NEED_CLONE" = 0 ]; }; then resolve_env_out; fi
   preflight
@@ -2579,17 +3222,24 @@ main() {
   choose_sources
   source_details
   choose_host_jobs
+  choose_profile_sex
   confirm_plan
-  clone_repo
+  if [ "$NEED_CLONE" = 1 ]; then verify_install_checkout; fi
   if [ "$NEED_CLONE" = 1 ] && [ "$DRY_RUN" = 1 ]; then
     say "  [dry-run] the .env preview needs a checkout; run again inside one (or after cloning)." \
       "  [dry-run] .env önizlemesi bir kopya ister; bir kopyanın içinde (ya da klonladıktan sonra) yeniden çalıştırın."
     exit 0
   fi
+  [ "$NEED_CLONE" = 0 ] || is_checkout "$DIR" \
+    || die 1 "$DIR does not look like a HealthOS checkout after cloning." "$DIR klonlamadan sonra bir HealthOS kopyasına benzemiyor."
+  protect_env_files
+  save_pasted_garmin_key
+  check_ports_before_apple_container || exit 1
+  apple_token_setup
   write_env
   mask_in_ci "$(env_get "$ENV_RESULT" APP_UI_TOKEN)"
-  apple_token_setup
   mask_in_ci "$APPLE_TOKEN_NEW"
+  if [ "$APPLE_RECEIVER" = yes ]; then share_with_app "$APPLE_TOKEN_FILE" APPLE_RECEIVER_TOKEN_HOST_GID; fi
   garmin_share
   start_stack
   host_jobs

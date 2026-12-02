@@ -5,7 +5,7 @@ from __future__ import annotations
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.host_validation import LOCAL_HOSTS, hostname
+from app.core.host_validation import LOCAL_HOSTS, hostname, is_private_request
 
 # The built dashboard (vite) uses only same-origin module scripts and stylesheets.
 # - 'wasm-unsafe-eval': the meshopt GLB decoder compiles WebAssembly (no JS eval).
@@ -68,7 +68,7 @@ class SecurityHeadersMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        if self.docs_enabled and scope["path"] in DOCS_PATHS:
+        if self.docs_enabled and scope["path"] in DOCS_PATHS and is_private_request(scope):
             policy = DOCS_POLICY
         else:
             hosts = Headers(scope=scope).getlist("host")
@@ -77,10 +77,15 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                headers.setdefault("Content-Security-Policy", policy)
-                headers.setdefault("X-Content-Type-Options", "nosniff")
-                if scope["path"].startswith(NO_STORE_PREFIXES):
-                    headers.setdefault("Cache-Control", "no-store")
+                if scope["path"].startswith("/webhooks/"):
+                    headers["Content-Security-Policy"] = policy
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["Cache-Control"] = "no-store"
+                else:
+                    headers.setdefault("Content-Security-Policy", policy)
+                    headers.setdefault("X-Content-Type-Options", "nosniff")
+                    if scope["path"].startswith(NO_STORE_PREFIXES):
+                        headers.setdefault("Cache-Control", "no-store")
                 # Not "no-referrer": under it the Fetch spec sends "Origin: null" on
                 # same-origin POSTs (Chromium does for the login form), which would
                 # defeat the Origin-based CSRF checks. same-origin never leaks off-site.

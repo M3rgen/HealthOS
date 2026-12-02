@@ -20,14 +20,16 @@ function environment(t, { observer = true, narrow = false, load } = {}) {
   const frames = new Map(), timers = new Map();
   let serial = 0, notify, connected = false, calls = 0, enabled = true, visible = true;
   const container = { dataset: {}, getClientRects: () => visible ? [{}] : [] };
-  const applied = { metrics: [], motion: [], disposed: 0 };
-  const createBody = (element, motion) => {
+  const applied = { metrics: [], motion: [], figures: [], disposed: 0 };
+  const createBody = (element, motion, figure) => {
     assert.equal(element, container);
     calls++;
     applied.motion.push(motion);
+    applied.figures.push(`create:${figure}`);
     return {
       setBodyMetrics: value => applied.metrics.push(value),
       setMotion: value => applied.motion.push(value),
+      setFigure: value => applied.figures.push(value),
       dispose: () => applied.disposed++,
     };
   };
@@ -235,4 +237,21 @@ test('a restore after a failed import keeps the silhouette and does not retry', 
   env.painted(); env.intersect(); env.fallback(); await flush();
   assert.equal(env.imports, 1);
   assert.equal(env.container.dataset.modelFailed, 'true');
+});
+
+test('the figure chosen before loading decides the one model created; later choices are forwarded', async t => {
+  const env = environment(t);
+  assert.deepEqual(Object.keys(env.controller).sort(), ['setBodyMetrics', 'setFigure', 'updateMotion']);
+  env.controller.setFigure('female');
+  env.painted(); env.intersect(); await flush();
+  assert.deepEqual(env.applied.figures, ['create:female']);
+  env.controller.setFigure('male');
+  env.controller.setFigure(/** @type {any} */ ('unknown'));
+  assert.deepEqual(env.applied.figures, ['create:female', 'male', 'male']);
+});
+
+test('without a figure the male model is created', async t => {
+  const env = environment(t);
+  env.painted(); env.intersect(); await flush();
+  assert.deepEqual(env.applied.figures, ['create:male']);
 });

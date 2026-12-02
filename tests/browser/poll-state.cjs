@@ -8,11 +8,15 @@ const { BASE, launch, run, until } = require('./lib.cjs');
 
 const POLL_MS = 60_000;
 
+// Enough cards that the devices group scrolls inside itself on a wide screen too.
+const many = { ...fx.devices, groups: [...fx.devices.groups,
+  ...Array.from({ length: 12 }, (_, i) => ({ ...fx.devices.groups[3], id: `poll-${i}`, name: `Sentetik ${i}` }))] };
+
 async function openPage(browser, viewport) {
   const page = await browser.newPage({ viewport, reducedMotion: 'reduce', hasTouch: viewport.width <= 900 });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const state = { dashboards: 0, devices: fx.devices, extraWorkout: false };
+  const state = { dashboards: 0, devices: many, extraWorkout: false };
   await page.clock.install({ time: new Date(fx.NOW) });
   await page.route('**/*', route => {
     const url = new URL(route.request().url()), p = url.pathname, q = url.searchParams;
@@ -135,7 +139,7 @@ run(async () => {
     await poll(page, state);
     assert.deepEqual(await system(), beforeSystem, 'the system page kept scroll and focus');
     assert.deepEqual(await liveWrites(page), {}, 'system poll re-announced a live region');
-    state.devices = { ...fx.devices, devices: fx.devices.devices.slice(0, -1) };
+    state.devices = { ...many, groups: many.groups.slice(0, -1) };
     await poll(page, state);
     assert.deepEqual((await system()).focus, true, 'focus stayed while another device left the list');
     assert.ok((await liveWrites(page))['devices-summary'] > 0, 'a changed summary reaches its live region');

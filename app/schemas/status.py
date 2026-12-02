@@ -1,8 +1,10 @@
 """Sync, health and provider status responses, shared with their services."""
 
 from datetime import datetime
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 from uuid import UUID
+
+from .reader_coverage import UnavailableReader
 
 
 class Live(TypedDict):
@@ -35,6 +37,12 @@ class GarminHealth(TypedDict):
     activity_files: GarminActivityFiles
 
 
+class AppleHealth(TypedDict):
+    enabled: bool
+    last_import_at: str | None
+    raw_records: int
+
+
 class PipelineHealth(TypedDict):
     status: str
     database: str
@@ -60,6 +68,8 @@ class PipelineHealth(TypedDict):
 
 
 class Health(PipelineHealth):
+    apple: NotRequired[AppleHealth]
+    plugin_frontends: NotRequired[bool]
     last_backup_success: str | None
     service: str
     active_sources: list[str]
@@ -194,12 +204,40 @@ class GoogleDevices(TypedDict):
     devices: list[dict[str, Any]]
 
 
+type DeviceConnection = Literal["google", "garmin", "apple_import"]
+type DeviceGroupKind = Literal["device", "platform", "account"]
+type DeviceNameKey = Literal["apple_health", "google_account"]
+
+
+class DeviceGroup(TypedDict):
+    """One Cihazlarım card: the ``devices`` rows of one physical device (``members``, ids)."""
+
+    id: str
+    # The freshest member's name; ``name_key`` (when set) is the interface's translated label.
+    name: str
+    name_key: DeviceNameKey | None
+    kind: DeviceGroupKind
+    # None for a plugin's own device: no core connection carries it.
+    connection: DeviceConnection | None
+    members: list[str]
+    data_types: list[str]
+    first_seen: str | None
+    last_seen: str | None
+    last_data: str | None
+    status: str
+    previous_names: list[str]
+    fingerprints: list[str]
+    precedence: dict[str, str] | None
+
+
 class DeviceReport(TypedDict):
+    unavailable_readers: NotRequired[list[UnavailableReader]]
     devices: list[dict[str, Any]]
+    groups: list[DeviceGroup]
     # Provider/source/device metadata is open-ended and already encoded by the service.
     google: str
     garmin: str
-    apple: str  # GitHub-only Apple extension: "ok" when apple_sources has any, else "off".
+    apple: NotRequired[str]
     google_unmatched: list[dict[str, Any]]
     note: str
     checked_at: str

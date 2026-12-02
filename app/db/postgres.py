@@ -25,6 +25,8 @@ LOCK_NAMESPACES = MappingProxyType(
         "sync_run": 0x48455331,  # HES1; per Google data type
         "notification": 0x48455731,  # HEW1; independent of data-type runs
         "garmin": 0x47524D31,  # GRM1; per kind, including normalize
+        "metric_history": 0x484D4831,  # HMH1; per plugin and owner
+        "apple": 0x41505031,  # APP1; one owner for export and archive replay
     }
 )
 BIGINT_LOCKS = MappingProxyType(
@@ -33,6 +35,10 @@ BIGINT_LOCKS = MappingProxyType(
         "watchdog": 7_104_201_986,
         # Frozen as a literal in migration 20261114_0036's heart fence function.
         "heart_projection": 72_184_536,
+        # Frozen as a literal in migration 20261128_0050's step fence functions.
+        "step_projection": 72_184_537,
+        # The coverage cell builder's own try-lock (one builder at a time); never in a trigger.
+        "coverage_projection": 72_184_538,
     }
 )
 
@@ -45,6 +51,7 @@ CREDENTIAL_LOCK_KEY = 0
 RUN_NAMESPACE = LOCK_NAMESPACES["sync_run"]
 NOTIFICATION_NAMESPACE = LOCK_NAMESPACES["notification"]
 GARMIN_NAMESPACE = LOCK_NAMESPACES["garmin"]
+APPLE_NAMESPACE = LOCK_NAMESPACES["apple"]
 BUILD_LOCK = BIGINT_LOCKS["derived_build"]
 WATCHDOG_LOCK_ID = BIGINT_LOCKS["watchdog"]
 # Local connection-quota bucket for the bigint watchdog lock, not a two-int lock namespace.

@@ -16,7 +16,8 @@ from sqlalchemy import event, select, text
 from app.models.identity_tables import IdentityDeferredDeletion
 from app.models.state import RawHealthData
 from app.parsers.common import payload_hash, source_id, temporal
-from app.services.archive.source_deletions import deferred_deletions, mark_source_deletions
+from app.services.archive.source_deletions import mark_source_deletions
+from app.services.identities import read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 
 pytestmark = pytest.mark.integration
@@ -121,7 +122,7 @@ async def test_a_complete_fetch_never_waits_for_another_ones_deferrals(pg_sessio
         second = await asyncio.wait_for(mark(pg_sessions, HEART, T0 - HOUR, T0 + HOUR, since), 30)
         assert second == 0
     async with pg_sessions() as session:
-        assert [entry["deferred"] for entry in await deferred_deletions(session)] == [3]
+        assert [entry["deferred"] for entry in await read_deferred_deletions(session)] == [3]
 
 
 async def test_resolving_a_windows_deferrals_compares_no_deferral_with_the_window(
@@ -145,9 +146,7 @@ async def test_resolving_a_windows_deferrals_compares_no_deferral_with_the_windo
     await identity_backfill(pg_sessions)
     async with pg_sessions() as session:
         rows = dict(
-            (await session.execute(select(RawHealthData.source_start_time, RawHealthData.id)))
-            .tuples()
-            .all()
+            (await session.execute(select(RawHealthData.source_start_time, RawHealthData.id))).all()
         )
     again, returned, gone = times[:third], times[third : 2 * third], times[2 * third :]
     # The watch returns the band's readings: every band row is deferred, in two windows.
@@ -223,7 +222,7 @@ async def test_resolving_a_windows_deferrals_compares_no_deferral_with_the_windo
                 await session.execute(
                     select(IdentityDeferredDeletion.raw_id, IdentityDeferredDeletion.resolved_at)
                 )
-            ).tuples()
+            )
         }
         watch_rows = set(await session.scalars(select(RawHealthData.id))) - set(rows.values())
     band = {at: rows[at] for at in times}

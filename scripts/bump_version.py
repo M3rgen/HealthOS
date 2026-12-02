@@ -16,9 +16,8 @@ FILES = (
     "frontend/package-lock.json",
     "CHANGELOG.md",
 )
-# GitHub-only installer extension: when the tree carries install.sh, the installers' version
-# markers and the release tag they and their documents pin (`v<version>` in install URLs and
-# `git clone --branch`) follow the same bump. A tree without the extension changes only FILES.
+# The installers' version markers and the release tags pinned in their scripts and guides
+# follow the same bump. An older checkout without an installer changes only FILES.
 INSTALLER_FILES = (
     "install.sh",
     "install.ps1",
@@ -97,7 +96,7 @@ def installer_tags(text: str, old: str, new: str) -> str:
 
 
 def render_installer(contents: dict[str, str], old: str, new: str) -> dict[str, str]:
-    """The installer extension's files, checked before anything is written."""
+    """The installer files, checked before anything is written."""
     result = {}
     for name in INSTALLER_FILES:
         text = contents[name]
@@ -169,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             (ROOT / name).write_text(updates[name], encoding="utf-8")
     print(f"{old} -> {new} (npm {npm_version(new)}); updated five release files")
     if len(names) > len(FILES):
-        print("installer extension: version markers and release-tag URLs follow")
+        print("installer: version markers and release-tag URLs follow")
     return 0
 
 

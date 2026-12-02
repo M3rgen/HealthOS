@@ -294,19 +294,42 @@ def test_a_manifest_without_its_file_fails_the_smoke_run(tmp_path, monkeypatch):
         verifier.write_smoked_image_manifest(fake_image(tmp_path))
 
 
-def record(steps: list[str], name: str, *_arguments, **_keywords) -> None:
-    steps.append(name)
+SMOKE_CHECKS = (
+    "check_checkout_is_shared",
+    "verify_started_app",
+    "verify_plugin_deployment",
+    "verify_plugin_recovery",
+    "verify_backup_restore",
+    "verify_live_restore",
+    "verify_backup_failure",
+    "verify_migration_lifecycle",
+    "verify_apple_receiver",
+    "run_garmin_drill",
+    "run_webhook_edge_drill",
+    "run_existing_install_upgrade_drill",
+)
 
 
-def run_smoke_main(monkeypatch, tmp_path, drills) -> list[str]:
-    """``verify_compose.main`` with every Docker step stubbed; returns what ran, in order."""
+def run_smoke_main(monkeypatch, tmp_path, *, failing=None) -> tuple[int, list[str]]:
+    """Run the real main and deployment drill sequence with disposable Docker boundaries."""
     steps: list[str] = []
+
+    def record(name, *_args, **_kwargs):
+        steps.append(name)
+        if name == failing:
+            raise RuntimeError(f"{name} failed")
+
+    def plugin_recovery(env, *, project, compose, backup_restore):
+        record("verify_plugin_recovery")
+        return backup_restore(env)
+
     monkeypatch.setattr(verifier, "ROOT", tmp_path)
     monkeypatch.setattr(verifier, "DOCKER_COMMAND", "/usr/bin/docker")
     monkeypatch.setattr(verifier, "BASH", "/usr/bin/bash")
     monkeypatch.setattr(verifier, "STATUS_DIR", tmp_path / "status")
     monkeypatch.setattr(verifier, "BACKUP_DIR", tmp_path / "backups")
     monkeypatch.setattr(verifier, "SMOKE_ENV_FILE", tmp_path / "config")
+    monkeypatch.setattr(verifier, "SMOKE_NO_ENV_FILE", tmp_path / "empty-env")
     monkeypatch.setattr(verifier, "SMOKE_KEY_FILE", tmp_path / "key")
     monkeypatch.setattr(verifier, "SMOKE_DRILL_DIR", tmp_path / "drills")
     monkeypatch.setattr(verifier, "free_port", lambda: "18080")
@@ -331,34 +354,53 @@ def run_smoke_main(monkeypatch, tmp_path, drills) -> list[str]:
         "verify_live_restore",
         "verify_backup_failure",
         "verify_migration_lifecycle",
+        "run_garmin_drill",
+        "run_webhook_edge_drill",
+        "run_existing_install_upgrade_drill",
     ):
-        monkeypatch.setattr(verifier, name, functools.partial(record, steps, name))
-    monkeypatch.setattr(verifier, "run_deployment_drills", drills(steps))
+        monkeypatch.setattr(verifier, name, functools.partial(record, name))
     monkeypatch.setattr(
-        verifier, "write_smoked_image_manifest", lambda env: steps.append("manifest")
+        verifier.compose_plugin_deployment,
+        "verify",
+        functools.partial(record, "verify_plugin_deployment"),
     )
-    verifier.main()
-    return steps
+    monkeypatch.setattr(
+        verifier.compose_plugin_recovery_probe, "verify_plugin_recovery", plugin_recovery
+    )
+    monkeypatch.setattr(
+        verifier.compose_apple_receiver_probe,
+        "run",
+        functools.partial(record, "verify_apple_receiver"),
+    )
+
+    def plugin_worker(*_args, **_kwargs):
+        if failing == "verify_plugin_worker":
+            record("verify_plugin_worker")
+
+    monkeypatch.setattr(verifier.compose_plugin_worker, "verify", plugin_worker)
+    monkeypatch.setattr(
+        verifier, "write_smoked_image_manifest", functools.partial(record, "manifest")
+    )
+    return verifier.main(), steps
 
 
 def test_the_manifest_is_written_only_after_every_smoke_check_passed(monkeypatch, tmp_path):
-    def drills(steps):
-        return lambda **_kwargs: steps.append("drills")
-
-    steps = run_smoke_main(monkeypatch, tmp_path, drills)
-    assert steps[-2:] == ["drills", "manifest"]
+    result, steps = run_smoke_main(monkeypatch, tmp_path)
+    assert result == 0
+    assert steps == [*SMOKE_CHECKS, "manifest"]
 
 
-def test_a_failed_smoke_check_writes_no_manifest(monkeypatch, tmp_path):
-    def drills(steps):
-        def fail(**_kwargs):
-            steps.append("drills")
-            raise RuntimeError("drill failed")
+@pytest.mark.parametrize("failing", SMOKE_CHECKS)
+def test_a_failed_smoke_check_writes_no_manifest(monkeypatch, tmp_path, failing):
+    result, steps = run_smoke_main(monkeypatch, tmp_path, failing=failing)
+    assert result == 1
+    assert steps == list(SMOKE_CHECKS[: SMOKE_CHECKS.index(failing) + 1])
 
-        return fail
 
-    steps = run_smoke_main(monkeypatch, tmp_path, drills)
-    assert "drills" in steps and "manifest" not in steps
+def test_failed_worker_acceptance_blocks_the_image_manifest(monkeypatch, tmp_path):
+    result, steps = run_smoke_main(monkeypatch, tmp_path, failing="verify_plugin_worker")
+    assert result == 1
+    assert steps == [*SMOKE_CHECKS, "verify_plugin_worker"]
 
 
 @pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped"])

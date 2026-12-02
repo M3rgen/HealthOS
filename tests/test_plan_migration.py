@@ -9,7 +9,6 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 from support import sqlite_guards
-from support.apple_main_line import main_line_migrations  # noqa: F401
 from support.plans import sample
 
 from app.core.config import get_settings
@@ -18,10 +17,6 @@ from app.models import plan
 
 MIGRATION = import_module("migrations.versions.20261115_0037_plan")
 TABLES = {"plan_versions", "plan_state"}
-
-# GitHub-only Apple extension: these tests pin the main line's chain; in this tree "head" also
-# joins the Apple line, whose tables a main-line downgrade keeps (support/apple_main_line.py).
-pytestmark = pytest.mark.usefixtures("main_line_migrations")
 
 
 def test_frozen_plan_guards_are_registered_and_not_disposable():

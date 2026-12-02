@@ -7,8 +7,8 @@ from alembic import command
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
-from support.apple_main_line import main_line_migrations  # noqa: F401
 from support.garmin_files import NOW, PREFIX, pull_service, seed_activities
+from support.migration_chain import upgrade_through_plugin_tables
 from test_garmin_files_migration import PREVIOUS, insert_evidence
 
 from app.models.garmin import GarminRawRecord
@@ -20,9 +20,6 @@ from app.sync.ownership import garmin_ownership
 pytestmark = pytest.mark.integration
 
 
-# GitHub-only Apple extension: the main line's chain (support/apple_main_line.py); in this tree
-# "head" also joins the Apple line, whose tables a main-line downgrade keeps.
-@pytest.mark.usefixtures("main_line_migrations")
 def test_pg_empty_file_migration_cycle_preserves_raw_tables(database_url, alembic_config):
     engine = create_engine(make_url(database_url).set(drivername="postgresql+psycopg"))
     try:
@@ -39,9 +36,9 @@ def test_pg_empty_file_migration_cycle_preserves_raw_tables(database_url, alembi
             )
             raw = connection.execute(text("SELECT * FROM garmin_raw_records")).all()
         before = set(inspect(engine).get_table_names())
-        command.upgrade(alembic_config, "head")
-        command.check(alembic_config)
-        assert set(inspect(engine).get_table_names()) - before == set(TABLES + TRACK_TABLES)
+        upgrade_through_plugin_tables(
+            alembic_config, engine, before, set(TABLES + TRACK_TABLES) | {"user_profile"}
+        )
         command.downgrade(alembic_config, PREVIOUS)
         assert set(inspect(engine).get_table_names()) == before
         with engine.connect() as connection:

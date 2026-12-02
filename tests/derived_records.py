@@ -136,6 +136,13 @@ async def snapshot(session, newer=()):
             "google_heart_hours",
             "google_heart_pending",
             "google_heart_projection_state",
+            "google_step_hours",
+            "google_step_pending",
+            "google_step_projection_state",
+            "coverage_dirty",
+            "coverage_hours",
+            "coverage_projection_state",
+            "coverage_sources",
         }
         and name not in newer
     }

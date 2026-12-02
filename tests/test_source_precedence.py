@@ -223,3 +223,12 @@ def test_minutes_without_boundaries_keep_all_samples_of_the_winning_source(windo
         else [(first, 61.0, "FITBIT"), (second, 62.0, "FITBIT")]
     )
     assert resolve_samples(series, windows, DEFAULT) == (expected, {expected[0][2]: 1})
+
+
+def test_known_sources_are_exactly_the_labelled_sources():
+    from app.core import providers
+
+    # The wire validators and the redaction share this set with the label table.
+    assert providers._SOURCE_CODES == frozenset(sp.LABELS)
+    assert all(sp.known_source(code) for code in sp.LABELS)
+    assert not sp.known_source("synthetic vendor")

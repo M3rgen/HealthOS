@@ -15,7 +15,7 @@ from app.db.dialect import database
 from app.models.identity_tables import IdentityReconcileState
 
 from . import source_chain_repository
-from .deferred_deletions import deferred_deletions
+from .deferred_deletions import read_deferred_deletions
 from .identity_backfill_stats import BackfillStats
 from .source_chain_evidence import ordered_pair
 
@@ -126,7 +126,7 @@ def chunked(values: Sequence, size: int = INSERT_CHUNK):
 
 async def deferred_of(session: AsyncSession, data_type: str) -> list[dict]:
     """The deletions complete fetches deferred that no later one decided (source_deletions)."""
-    return await deferred_deletions(session, data_type)
+    return await read_deferred_deletions(session, data_type)
 
 
 async def reconcile_state(sessions: async_sessionmaker, data_type: str):

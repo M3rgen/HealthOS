@@ -117,7 +117,7 @@ async def adjacent_hearts(
     for boundary, before in ((start, True), (end, False)):
         rows = await session.stream(_adjacent_query(boundary, before=before))
         try:
-            async for identifier, key, body in rows.tuples():
+            async for identifier, key, body in rows:
                 try:
                     day = date.fromisoformat(key)
                 except ValueError:

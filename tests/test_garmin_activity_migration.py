@@ -33,17 +33,17 @@ def test_activity_result_upgrade_and_empty_downgrade_preserve_old_archive(databa
                 first_seen_at=_record().first_seen_at,
             )
         )
-        schema = set(connection.execute(SCHEMA).tuples())
+        schema = set(connection.execute(SCHEMA))
         before = connection.execute(text("SELECT * FROM garmin_raw_records")).all()
     tables = set(inspect(engine).get_table_names())
     command.upgrade(config, REVISION)
     assert set(inspect(engine).get_table_names()) - tables == {TABLE}
     with engine.connect() as connection:
-        assert schema <= set(connection.execute(SCHEMA).tuples())
+        assert schema <= set(connection.execute(SCHEMA))
         assert connection.scalar(text(f"SELECT count(*) FROM {TABLE}")) == 0
     command.downgrade(config, PREVIOUS)
     with engine.connect() as connection:
-        assert set(connection.execute(SCHEMA).tuples()) == schema
+        assert set(connection.execute(SCHEMA)) == schema
         assert connection.execute(text("SELECT * FROM garmin_raw_records")).all() == before
     command.upgrade(config, "head")
     command.check(config)

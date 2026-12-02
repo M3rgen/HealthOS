@@ -12,7 +12,7 @@ from app.db.guards import definitions
 from app.models.raw_versions import RawHealthDataVersion
 from app.models.retrieval import CHECKPOINT_TABLE, RECEIPT_TABLES
 from app.parsers.common import payload_hash
-from app.services.shared.pg_round_trip import restored_trigger_matches
+from app.services.shared import restored_trigger_matches
 
 _CONTIGUITY_SQL = text(
     "SELECT raw_id, count(*), min(version), max(version) FROM raw_health_data_versions "
@@ -85,9 +85,7 @@ async def _expected_pg_definitions(session: AsyncSession) -> dict[tuple[str, str
         for table, sql in pg.values():
             stand_in = sql.replace(f" ON {table} ", f" ON pg_temp.{_STAND_IN}{table} ", 1)
             await session.execute(text(stand_in))
-        for relname, trigger, definition in (
-            await session.execute(_STAND_IN_TRIGGERS_SQL)
-        ).tuples():
+        for relname, trigger, definition in await session.execute(_STAND_IN_TRIGGERS_SQL):
             table = relname.removeprefix(_STAND_IN)
             expected[(table, trigger)] = _canonical(definition, table)
     finally:
@@ -128,7 +126,7 @@ async def verify_trigger_definitions(session: AsyncSession) -> list[str]:
         (table, trigger): (enabled, function, body, definition)
         for table, trigger, enabled, function, body, definition in (
             await session.execute(_PG_TRIGGERS_SQL)
-        ).tuples()
+        )
     }
     _, functions, triggers = definitions()
     guarded = {table for table, _, _ in triggers}
@@ -194,18 +192,18 @@ async def verify_versions(session: AsyncSession) -> tuple[int, list[str]]:
                 f"version payload hash mismatch: {data_type}/{google_id} "
                 f"version {version} (history id {row_id})"
             )
-    for raw_id, total, low, high in (await session.execute(_CONTIGUITY_SQL)).tuples():
+    for raw_id, total, low, high in await session.execute(_CONTIGUITY_SQL):
         errors.append(
             f"version numbers not contiguous for raw row {raw_id}: "
             f"{total} history row(s) numbered {low}..{high}"
         )
-    for (row_id,) in (await session.execute(_KEY_MISMATCH_SQL)).tuples():
+    for (row_id,) in await session.execute(_KEY_MISMATCH_SQL):
         errors.append(f"history id {row_id} does not match its record's key")
-    for (row_id,) in (await session.execute(_ORPHAN_SQL)).tuples():
+    for (row_id,) in await session.execute(_ORPHAN_SQL):
         errors.append(f"history id {row_id} has no current row")
-    for data_type, google_id in (await session.execute(_DUPLICATE_CURRENT_SQL)).tuples():
+    for data_type, google_id in await session.execute(_DUPLICATE_CURRENT_SQL):
         errors.append(f"more than one current version: {data_type}/{google_id}")
-    for raw_id, version in (await session.execute(_REPEAT_SQL)).tuples():
+    for raw_id, version in await session.execute(_REPEAT_SQL):
         label = "current version" if version == 2147483647 else f"version {version}"
         errors.append(f"{label} of raw row {raw_id} repeats the previous payload")
     return count, errors

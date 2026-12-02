@@ -177,7 +177,7 @@ async def newest_records(
                 GarminRawRecord.kind, GarminRawRecord.key, GarminRawRecord.body, GarminRawRecord.id
             ).where(GarminRawRecord.id.in_(ids))
         )
-        for kind, key, body, identifier in rows.tuples():
+        for kind, key, body, identifier in rows:
             if activities:
                 key = activity_key(body) or key
             latest[kind][key] = body

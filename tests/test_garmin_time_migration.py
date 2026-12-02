@@ -32,7 +32,7 @@ def test_time_upgrade_and_empty_downgrade_keep_existing_archive(database):
                 first_seen_at=_record().first_seen_at,
             )
         )
-        schema = set(connection.execute(SCHEMA).tuples())
+        schema = set(connection.execute(SCHEMA))
         before = connection.execute(text("SELECT * FROM garmin_raw_records")).all()
     tables = set(inspect(engine).get_table_names())
     command.upgrade(config, REVISION)
@@ -44,10 +44,7 @@ def test_time_upgrade_and_empty_downgrade_keep_existing_archive(database):
     command.check(config)
     command.downgrade(config, PREVIOUS)
     with engine.connect() as connection:
-        # GitHub-only Apple extension: downgrading to the main line's 0034 stops at the
-        # extension's earlier merge (20261112_a003), whose Apple tables stay.
-        after = {row for row in connection.execute(SCHEMA).tuples() if "apple" not in row[1]}
-        assert after == schema
+        assert set(connection.execute(SCHEMA)) == schema
         assert connection.execute(text("SELECT * FROM garmin_raw_records")).all() == before
 
 

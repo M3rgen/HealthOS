@@ -146,7 +146,7 @@ async def test_every_opened_cursor_closes(sessions, monkeypatch, metric, failure
         parse = (
             coverage_raw.payload_for
             if metric.read not in reader.NORMALIZED
-            else reader.current_steps
+            else reader.read_current_steps
         )
 
         async def tracked(*args, **kwargs):
@@ -180,7 +180,7 @@ async def test_every_opened_cursor_closes(sessions, monkeypatch, metric, failure
         monkeypatch.setattr(session, "stream", tracked)
         monkeypatch.setattr(reader, "stream_of", grouped)
         if metric.read in reader.NORMALIZED:
-            monkeypatch.setattr(reader, "current_steps", parsed)
+            monkeypatch.setattr(reader, "read_current_steps", parsed)
         else:
             monkeypatch.setattr(coverage_raw, "payload_for", parsed)
         if failure == "early":

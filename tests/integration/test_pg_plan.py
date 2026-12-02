@@ -6,7 +6,6 @@ import pytest
 from alembic import command
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
-from support.apple_main_line import main_line_migrations  # noqa: F401
 from support.migration_chain import HEAD
 from support.plans import sample
 
@@ -19,9 +18,6 @@ pytestmark = pytest.mark.integration
 PREVIOUS = "20261114_0036"
 
 
-# GitHub-only Apple extension: the main line's chain (support/apple_main_line.py); in this tree
-# "head" also joins the Apple line, whose tables a main-line downgrade keeps.
-@pytest.mark.usefixtures("main_line_migrations")
 def test_plan_migration_forward_backward_and_no_drift(database_url, alembic_config):
     engine = create_engine(database_url.replace("+asyncpg", "+psycopg"))
     try:

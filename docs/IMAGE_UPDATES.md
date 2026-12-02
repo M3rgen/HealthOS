@@ -1,21 +1,22 @@
 # Pinned image update procedure
 
-HealthOS frontend build image, resolved 2026-11-08:
-`node:24.22.2-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9`.
+HealthOS frontend build image, resolved 2026-11-24:
+`node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9`.
 Node is used only during compilation; the production runtime remains Python.
 
-Resolved multi-architecture manifest-list digests recorded on 2026-08-25 (Python: 2026-11-08; uv: 2026-11-12):
+Resolved multi-architecture manifest-list digests recorded on 2026-08-25 (Python: 2026-11-08; uv: 2026-11-24):
 
 | Component | Pinned reference |
 | --- | --- |
 | Python | `python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df` |
-| uv build tool | `ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0` |
+| uv build tool | `ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d` |
 | PostgreSQL/backup | `postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193` |
 | Caddy | `caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648` |
 
 Digests pin bytes while patch tags explain update intent and make reviews understandable. The listed
 digests are manifest lists, so Docker still selects the right architecture (for example amd64 or
-arm64) on any host.
+arm64) on any host. The runtime stage also applies Debian security updates (bookworm-security) at
+build time, so fixes published after the pinned Python image reach the image without a digest bump.
 
 1. **Verification-only command:** inspect the candidate with `docker buildx imagetools inspect
    <patch-tag>`; confirm supported architectures and record the new digest. This does not pull it.

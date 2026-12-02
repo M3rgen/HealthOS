@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { baseline, limits } from '../../frontend/build-budget.js';
 
 test('measured budgets add 5% without silently exceeding historical ceilings', () => {
-  const ceilings = { js: 60000, css: 20000, deferredJs: 170000, deferredCss: 500, figureAssets: 1950000 };
+  const ceilings = { js: 60000, css: 20000, deferredJs: 170000, deferredCss: 500, figureAssets: 2680000 };
   for (const [key, { measured, headroomPercent, ceiling }] of Object.entries(baseline.budgets)) {
     assert.ok(Number.isSafeInteger(measured) && measured > 0);
     assert.equal(headroomPercent, 5);

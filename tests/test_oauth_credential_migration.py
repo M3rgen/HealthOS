@@ -8,6 +8,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 from support import sqlite_guards
+from support.migration_chain import without_raw_seen_views
 
 from app.core.config import get_settings
 from app.models import oauth_credentials
@@ -36,7 +37,7 @@ def test_upgrade_preserves_legacy_row_and_new_versions_block_changes_and_downgra
         command.check(config)
         with engine.connect() as connection:
             assert connection.execute(text("SELECT * FROM oauth_tokens")).all() == before
-            assert schema <= set(
+            assert without_raw_seen_views(schema) <= set(
                 connection.execute(text("SELECT name, sql FROM sqlite_master")).all()
             )
         # Empty version history can be removed without touching legacy credentials.

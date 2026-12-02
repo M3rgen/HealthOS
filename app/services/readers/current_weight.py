@@ -11,10 +11,10 @@ from app.core.records import RecordType
 from app.models.health import Weight
 from app.models.state import RawHealthData
 from app.parsers.common import number, payload_for, temporal
-from app.services.shared.finite_math import finite_scale
+from app.services.shared import finite_scale
 
 
-def current_weight(record: object) -> tuple[datetime, float] | None:
+def read_current_weight(record: object) -> tuple[datetime, float] | None:
     """Use ingestion's payload, value and time parsers, then finite unit conversion.
 
     Invalid corrections can leave a Weight row in the archive. Its kilograms and
@@ -71,7 +71,7 @@ async def latest_weight(
     source = None
     try:
         async for record in candidates:
-            measurement = current_weight(record)
+            measurement = read_current_weight(record)
             if measurement is None or measurement[0] >= stop:
                 continue
             if latest is None:

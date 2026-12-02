@@ -349,7 +349,7 @@ async def test_weight_corrections_select_current_valid_profile(
     ],
 )
 def test_current_weight_uses_finite_conversion_and_supported_times(grams, expected):
-    from app.services.readers.current_weight import current_weight
+    from app.services.readers import read_current_weight
 
     record = weight(grams=grams)
     for temporal in (
@@ -358,7 +358,7 @@ def test_current_weight_uses_finite_conversion_and_supported_times(grams, expect
         {"date": "2026-09-29"},
     ):
         record["weight"] = {"weightGrams": grams, **temporal}
-        measurement = current_weight(record)
+        measurement = read_current_weight(record)
         assert measurement == (None if expected is None else (instant("2026-09-29"), expected))
 
 

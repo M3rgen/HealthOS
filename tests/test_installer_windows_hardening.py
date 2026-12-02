@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from test_installer_windows import (
+    AUTOSTART,
     INSTALLER,
     IS_WINDOWS,
     PWSH,
@@ -24,6 +25,7 @@ from test_installer_windows import (
     code_only,
     dry_run,
     env_values,
+    install_fake,
     mode_of,
     needs_pwsh,
     pwsh,
@@ -221,12 +223,30 @@ def test_ci_masks_a_new_apple_token_when_it_is_created(tmp_path: Path, home: dic
     )
     body = (
         f"$script:RepoDir = '{repo}'\nRead-EnvLines\n$script:AppleReceiverChoice = 'yes'\n"
-        "Initialize-AppleToken\n$script:InstallMode = 'full'\n"
+        "$NoStart = $false\nInitialize-AppleToken\n$script:InstallMode = 'full'\n"
         "Show-Summary -Started $false -Missing @()\n"
     )
-    result = run_strict(tmp_path, dict(home, GITHUB_ACTIONS="true"), body)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    install_fake(
+        bin_dir,
+        "docker",
+        """import sys
+args = sys.argv[1:]
+if args[:2] == ["build", "--quiet"]:
+    print("sha256:" + "0" * 64)
+else:
+    assert args[:5] == ["run", "--network", "none", "--log-driver", "none"]
+    assert "--rm" in args
+    assert "healthos apple-token --file /tmp/apple-receiver-token" in args[-1]
+    print("synthetic-only-token-" + "0" * 22)
+""",
+    )
+    env = dict(home, GITHUB_ACTIONS="true", PATH=f"{bin_dir}{os.pathsep}{home['PATH']}")
+    result = run_strict(tmp_path, env, body)
     assert result.returncode == 0, result.stdout + result.stderr
     token = token_file.read_text(encoding="utf-8").strip()
+    assert token == "synthetic-only-token-" + "0" * 22
     lines = result.stdout.splitlines()
     assert [line for line in lines if token in line] == [f"::add-mask::{token}"]
     mask = lines.index(f"::add-mask::{token}")
@@ -368,6 +388,28 @@ def test_full_mode_without_google_writes_no_google_secrets(checkout: Path, home:
 def test_production_guard_needs_google_only_as_a_source(
     tmp_path: Path, home: dict[str, str], env_text: str, expected: list
 ):
+    assert_missing_settings(
+        tmp_path,
+        home,
+        env_text + "POSTGRES_APP_USER=healthos_app\nPOSTGRES_APP_PASSWORD=" + "e7" * 32 + "\n",
+        expected,
+    )
+
+
+@needs_pwsh
+def test_trial_requires_a_restricted_role_before_migration(tmp_path, home):
+    assert_missing_settings(
+        tmp_path,
+        home,
+        "COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml\nHEALTHOS_SOURCES=none\n",
+        [
+            "POSTGRES_APP_USER is required before migration",
+            "POSTGRES_APP_PASSWORD is required before migration",
+        ],
+    )
+
+
+def assert_missing_settings(tmp_path, home, env_text, expected):
     repo = make_repo(tmp_path, env_text)
     body = (
         f"$script:RepoDir = '{repo}'\nRead-EnvLines\n"
@@ -390,6 +432,76 @@ def test_google_menu_and_mode_menu_texts():
     trial = source.index("'Trial - only to look around and leave: do not keep data in it,")
     assert full < trial  # Full is item 1 (default), Trial item 2
     assert "$list = @('google')" not in source  # Google is never assumed
+
+
+# ---------------------------------------------------------------------------------------------
+# Autostart runs under the installer's StrictMode.
+
+
+@needs_pwsh
+@pytest.mark.parametrize("state", ["missing-key", "missing-value", "configured"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_docker_desktop_autostart_under_strict_mode(tmp_path, home, state, dry_run):
+    program_files = tmp_path / "Program Files"
+    executable = program_files / "Docker/Docker/Docker Desktop.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    harness = tmp_path / "registry-fixture.ps1"
+    harness.write_text(
+        r"""
+param([string]$Script, [string]$State, [switch]$DryRun)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$runPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$registry = @{}
+if ($State -ne 'missing-key') { $registry[$runPath] = @{} }
+if ($State -eq 'configured') { $registry[$runPath]['Docker Desktop'] = '"Docker Desktop.exe"' }
+function Test-Path {
+    param([string]$LiteralPath, [string]$PathType)
+    if ($LiteralPath -eq $runPath) { return $registry.ContainsKey($runPath) }
+    if ($LiteralPath -like 'HKLM:*') { return $false }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType
+}
+function Get-ItemProperty {
+    param([string]$LiteralPath, [string]$Name)
+    $properties = $registry[$LiteralPath]
+    if ($Name -and -not $properties.ContainsKey($Name)) { return }
+    return [pscustomobject]$properties
+}
+function New-Item {
+    param([string]$Path, [switch]$Force)
+    $registry[$Path] = @{}
+    [Console]::WriteLine('fixture: created Run key')
+}
+function New-ItemProperty {
+    param([string]$LiteralPath, [string]$Name, [string]$Value,
+          [string]$PropertyType, [switch]$Force)
+    $registry[$LiteralPath][$Name] = $Value
+    [Console]::WriteLine('fixture: wrote Run value')
+}
+& $Script -DryRun:$DryRun
+exit $LASTEXITCODE
+""",
+        encoding="ascii",
+    )
+    # os.environ keys are upper case on Windows and environment names are case-insensitive: drop
+    # the runner's PROGRAMFILES/PROGRAMW6432 first, or the child sees two entries and may read the
+    # real Program Files instead of the fixture's.
+    redirected = {"PROGRAMFILES", "PROGRAMW6432"}
+    env = {key: value for key, value in home.items() if key.upper() not in redirected}
+    env["ProgramFiles"] = str(program_files)
+    flags = ("-DryRun",) if dry_run else ()
+    result = pwsh("-File", str(harness), str(AUTOSTART), state, *flags, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if state == "configured":
+        assert "startup already configured" in result.stdout
+    elif dry_run:
+        assert "[dry-run] would set" in result.stdout
+    else:
+        assert f'startup configured: "{executable}"' in result.stdout
+    writes_value = not dry_run and state != "configured"
+    assert ("fixture: wrote Run value" in result.stdout) is writes_value
+    assert ("fixture: created Run key" in result.stdout) is (not dry_run and state == "missing-key")
 
 
 # ---------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@ pairing and the HTTP/Umay reads. Synthetic sources only; no account data."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -339,3 +340,49 @@ async def test_umay_devices_action_needs_no_dates_and_reads_the_same_service(ses
     assert card["devices"][0]["previous_names"] == ["Google Fitbit Air"]
     assert "devices lists" in codex_health.HEALTH_TOOL["description"]
     assert "devices" in codex_health.HEALTH_TOOL["inputSchema"]["properties"]["action"]["enum"]
+
+
+async def test_api_devices_adds_groups_and_keeps_the_devices_bytes(sessions, monkeypatch):
+    """``groups`` is added beside ``devices``; the rows are the bytes they were without it."""
+    await archive(sessions)
+
+    async def paired():
+        return []
+
+    settings = Settings(_env_file=None, app_env="test", app_ui_token=AUTH["Authorization"][7:])
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        main, "build_runtime", lambda *_: SimpleNamespace(discovery=SimpleNamespace(devices=paired))
+    )
+    app = main.create_app()
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(devices_service, "datetime", Frozen)
+
+    async def session():
+        async with sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = session
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://localhost", headers=AUTH
+    ) as client:
+        grouped = (await client.get("/api/devices")).json()
+        monkeypatch.setattr(devices_service, "build_device_groups", lambda *_: [])
+        plain = (await client.get("/api/devices")).json()
+    assert json.dumps(grouped["devices"]) == json.dumps(plain["devices"])
+    assert {key: value for key, value in grouped.items() if key != "groups"} == {
+        key: value for key, value in plain.items() if key != "groups"
+    }
+    assert [(g["name"], g["kind"], g["connection"]) for g in grouped["groups"]] == [
+        ("Fitbit Air", "device", "google"),
+        ("com.example.health", "device", "google"),
+        ("Aria Example", "device", "google"),
+    ]
+    assert grouped["groups"][0]["members"] == [grouped["devices"][0]["id"]]
+    # Umay's devices action keeps its row list and carries no cards.
+    assert "groups" not in await read_health(sessions, {"action": "devices"})

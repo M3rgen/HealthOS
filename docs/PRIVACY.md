@@ -25,7 +25,8 @@ that concerns your health.
   hosted service, no account with the project, no application telemetry, and the authors of
   HealthOS receive nothing.
 - **Private interface.** The dashboard and the API listen on `127.0.0.1` behind one access
-  token. A public deployment exposes only the Google webhook route, with size and rate limits.
+  token. The default public ingress admits the Google webhook route. Operators can explicitly
+  enable the Apple phone receiver or grant a plugin receiver at an exact endpoint.
 - **Secrets stay local.** Google refresh tokens are encrypted in the database; the Garmin key is
   read from a file and never stored in `.env`, the database or a log.
 - **Backups** are encrypted (`age` or `gpg`) on your host and kept forever unless you opt into
@@ -49,9 +50,15 @@ that concerns your health.
 | Garmin Connect Personal API | If `HEALTHOS_SOURCES` includes `garmin` | Your Personal API key (to exchange it for a short-lived token) and read requests by data kind and date. Nothing is written back. |
 | OpenAI, through the Umay bridge | Only while you chat with Umay | See below. |
 
-Apple Health import is not in this source tree; in the published GitHub snapshot its data only
-ever arrives, as a file you upload or a request you send. Nothing is fetched from Apple and nothing
-is sent to it.
+HealthOS imports Apple Health files locally. If you enable phone delivery, the sender posts to
+your configured HTTPS endpoint through the ingress you operate. HealthOS archives the exact
+admitted bytes once per SHA-256 digest, including bodies that later fail parsing. It retains
+selected metadata headers up to 255 characters each. The body archive excludes the
+`Authorization` header. The dedicated bearer is read from a local file.
+[Apple phone receiver](reference/apple.md#phone-receiver)
+
+If you use Umay, its existing archive tools can include Apple readings in the data sent to
+OpenAI as described below. [Apple Health](reference/apple.md#apple-health)
 
 ## Umay and OpenAI
 
@@ -68,10 +75,12 @@ For each conversation and turn, the bridge sends to OpenAI:
   connection (topics, explicit preferences, recent requests). It is kept in memory and dropped
   when the connection closes.
 - **Results of the read-only `health_archive` tool**, which the model calls as it needs:
-  - `inventory`: which data types exist, with counts and first and last dates;
-  - `daily`: per civil day steps, sleep, resting heart rate, HRV and SpO₂ (from whichever
-    source the precedence policy selects, Garmin included), the latest body measurements,
-    hourly charts and the source-separated daily streams, at most 366 days per call;
+  - `inventory`: data types in the Google archive, with counts and first and last dates;
+  - `daily`: dashboard values and hourly charts (including Garmin and supported direct
+    Apple values when Apple is enabled), the latest body measurements and a separate
+    `derived` card, at most 366 days per call. Provider evidence in the card comes from
+    the Google raw archive, so the same day can have a dashboard value with no corresponding
+    derived evidence. [Transfer receipts](UMAY_TRANSFER.md)
   - `records`: original Google records with their full payload, including the data source
     (device name and platform), at most 31 days and 200 records per call;
   - `coverage`: which days were retrieved and why a day has no value;

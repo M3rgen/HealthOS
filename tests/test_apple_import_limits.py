@@ -1,230 +1,186 @@
-"""Apple export import under load: the API keeps answering, zip bombs are refused (413).
-
-Synthetic exports only. The responsiveness test uploads one large, well compressed export
-(tens of MB of XML from a few hundred KB of zip) and asks ``GET /health`` meanwhile on the
-same event loop: unzipping and parsing run in a worker thread, so every answer comes back
-in well under 200 ms.
-"""
-
-from __future__ import annotations
+"""Byte, record, cancellation and memory boundaries at the Apple import entry point."""
 
 import asyncio
-import time
-import zipfile
-from datetime import UTC, datetime
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
-import httpx
 import pytest
-from apple_fixtures import export_head, export_zip, record, zip_bytes
-from sqlalchemy import func, select
+from sqlalchemy import select
+from support.apple_import import HEAD, TAIL, chunks, count, record, run, xml, zipped
 
-from app import main
-from app.apple.export_zip import (
-    MAX_RATIO,
-    ExportTooLarge,
-    ZipExportReader,
-    open_export_path,
-)
-from app.apple.upload import ExportUpload
-from app.core.apple_paths import APPLE_IMPORT_PATH
-from app.core.config import Settings
-from app.models.apple import AppleImport, AppleRawRecord
+from app.apple.export_xml import ExportParser
+from app.models.apple import AppleImport, AppleRawRecord, AppleSource
+from app.models.health import Steps
 from app.services.providers import apple_import
-from app.services.synchronization.pipeline_health import PipelineSnapshot, PipelineStatus
-
-ZIP = {"X-HealthOS-Request": "1", "Content-Type": "application/zip"}
-MEMBER = "apple_health_export/export.xml"
-TAIL = b"</HealthData>\n"
 
 
-async def _inspect(**_):
-    return PipelineSnapshot(
-        status=PipelineStatus.healthy,
-        checked_at=datetime.now(UTC),
-        last_webhook_received=None,
-        last_webhook_processed=None,
-        last_sync_success=None,
-        latest_frequent_sync=None,
-        latest_health_write=None,
-        last_reconciliation=None,
-        pending_notifications=0,
-        failed_notifications=0,
-        failed_syncs=0,
-    )
+@pytest.mark.parametrize(
+    "limit, message",
+    [
+        ("upload", "yükleme boyutu"),
+        ("xml", "Açılan dosya boyut"),
+        ("records", "kayıt sayısı"),
+    ],
+)
+async def test_late_limit_keeps_only_committed_batches_and_resume_is_idempotent(
+    sessions, monkeypatch, limit, message
+):
+    monkeypatch.setattr(apple_import, "BATCH_RECORDS", 2)
+    monkeypatch.setattr(apple_import, "MAX_RECORDS", 2 if limit == "records" else 100)
+    accepted = HEAD + record(0) + record(1)
+    kwargs = {
+        "upload": {"max_bytes": len(accepted)},
+        "xml": {"max_uncompressed": len(accepted)},
+        "records": {},
+    }[limit]
+    with pytest.raises(apple_import.ImportTooLarge, match=message):
+        await run(sessions, chunks(accepted, record(2) + TAIL), **kwargs)
 
-
-def _application(monkeypatch, sessions, tmp_path, **overrides):
-    settings = Settings(
-        _env_file=None,
-        app_env="test",
-        app_ui_token="",
-        codex_bridge_token=None,
-        apple_receiver_token_file=tmp_path / "missing-token",
-        **overrides,
-    )
-    runtime = SimpleNamespace(
-        webhook_status=SimpleNamespace(record=AsyncMock()),
-        scheduler_needed=lambda _settings: False,
-        scheduler_running=False,
-        # /health opens its read session from the pipeline's session factory.
-        pipeline_health=SimpleNamespace(inspect=_inspect, sessions=sessions),
-    )
-    monkeypatch.setattr(main, "get_settings", lambda: settings)
-    monkeypatch.setattr(main, "build_runtime", lambda *_: runtime)
-    application = main.create_app()
-    application.state.apple_sessions = sessions
-    return application
-
-
-def _client(application) -> httpx.AsyncClient:
-    transport = httpx.ASGITransport(app=application)
-    return httpx.AsyncClient(transport=transport, base_url="http://localhost", timeout=120)
-
-
-async def _count(sessions, model) -> int:
     async with sessions() as session:
-        return await session.scalar(select(func.count()).select_from(model)) or 0
+        (failed,) = (await session.scalars(select(AppleImport))).all()
+        assert failed.finished_at is not None and failed.status == "failed"
+        assert (failed.records_read, failed.records_new, failed.rows_written) == (2, 2, 2)
+        assert await session.scalar(select(AppleSource.records)) == 2
+    assert await count(sessions, AppleRawRecord) == await count(sessions, Steps) == 2
 
-
-def _big_export(records: int) -> bytes:
-    """An export.xml of ``records`` copies of one step record: heavy to parse, one row to
-    archive (the copies are the same record version)."""
-    line = f" {record()}\n".encode()
-    return export_head().encode() + line * records + TAIL
-
-
-async def _chunks(data: bytes, size: int = 64 * 1024):
-    for offset in range(0, len(data), size):
-        yield data[offset : offset + size]
-
-
-async def test_health_answers_quickly_while_an_export_is_parsed(monkeypatch, sessions, tmp_path):
-    xml = _big_export(120_000)
-    body = export_zip(xml)
-    assert len(xml) > 40 * len(body)  # A few 64 KiB chunks each inflate to megabytes.
-    application = _application(monkeypatch, sessions, tmp_path)
-    async with _client(application) as http:
-        upload = asyncio.create_task(
-            http.post(APPLE_IMPORT_PATH, content=_chunks(body), headers=ZIP)
-        )
-        latencies: list[float] = []
-        during = 0
-        while not upload.done():
-            # A request due 20 ms from now: any time the event loop is blocked past that
-            # (a sleep that oversleeps) is time a real /health request would wait.
-            started = time.perf_counter()
-            await asyncio.sleep(0.02)
-            running = apple_import.running() is not None
-            answer = await http.get("/health")
-            latencies.append(time.perf_counter() - started - 0.02)
-            assert answer.status_code == 200, answer.text
-            during += running
-        response = await upload
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["status"] == "done"
-    assert result["records_read"] == 120_000
-    assert result["records_new"] == 1
-    # Many /health answers arrived while the import ran. A parse that blocked the event loop
-    # would allow only a handful, each as slow as the parse; a shared CI runner may stall one
-    # answer, so the typical answer is held to 0.2 s and the worst to 2 s.
-    assert during >= 5, (during, latencies)
-    assert sorted(latencies)[len(latencies) // 2] < 0.2, sorted(latencies)[-5:]
-    assert max(latencies) < 2, max(latencies)
-
-
-def _bomb(size: int = 80 * 1024**2) -> bytes:
-    """A zip whose export.xml is a valid head followed by ``size`` bytes of spaces (deflate
-    shrinks it about 1000:1)."""
-    xml = export_head().encode() + b" " * size + TAIL
-    return zip_bytes([(MEMBER, xml)])
-
-
-async def test_a_zip_bomb_is_refused_with_413(monkeypatch, sessions, tmp_path):
-    body = _bomb()
-    application = _application(monkeypatch, sessions, tmp_path)
-    async with _client(application) as http:
-        response = await http.post(APPLE_IMPORT_PATH, content=body, headers=ZIP)
-    assert response.status_code == 413, response.text
-    assert "zip bombası" in response.json()["detail"]
+    monkeypatch.setattr(apple_import, "MAX_RECORDS", 100)
+    row = await run(sessions, chunks(xml(3)))
+    assert (row["records_read"], row["records_new"], row["rows_written"]) == (3, 1, 1)
+    assert await count(sessions, AppleRawRecord) == await count(sessions, Steps) == 3
     async with sessions() as session:
-        row = (await session.scalars(select(AppleImport))).one()
-    assert row.status == "failed" and "zip bombası" in (row.error or "")
-    assert await _count(sessions, AppleRawRecord) == 0
+        assert await session.scalar(select(AppleSource.records)) == 3
 
 
-async def test_the_uncompressed_limit_is_a_setting(monkeypatch, sessions, tmp_path):
-    xml = _big_export(20_000)
-    body = export_zip(xml)
-    limit = 1024 * 1024
-    assert len(xml) > limit
-    application = _application(monkeypatch, sessions, tmp_path, apple_import_max_uncompressed=limit)
-    async with _client(application) as http:
-        response = await http.post(APPLE_IMPORT_PATH, content=body, headers=ZIP)
-    assert response.status_code == 413, response.text
-    assert "1 MB sınırını" in response.json()["detail"]
+@pytest.mark.parametrize("archive", [False, True])
+async def test_uploaded_xml_and_zip_obey_the_same_output_budget(sessions, archive):
+    body = HEAD + b" " * 2**20 + TAIL
+    with pytest.raises(apple_import.ImportTooLarge, match="Açılan dosya"):
+        await run(sessions, chunks(zipped(body) if archive else body), max_uncompressed=2**20)
+    assert await count(sessions, AppleRawRecord) == 0
+    async with sessions() as session:
+        assert await session.scalar(select(AppleImport.error)) == "output"
 
 
-def test_the_uncompressed_limit_defaults_to_16_gib():
-    settings = Settings(_env_file=None, app_env="test")
-    assert settings.apple_import_max_uncompressed == 16 * 1024**3
+async def test_ratio_limit_refuses_a_zip_before_any_record(sessions):
+    stream = BytesIO()
+    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
+        with archive.open("fixture-folder/export.xml", "w") as member:
+            member.write(HEAD)
+            block = b" " * 2**20
+            for _ in range(66):
+                member.write(block)
+            member.write(record() + TAIL)
+    with pytest.raises(apple_import.ImportTooLarge, match="zip bombası"):
+        await run(sessions, chunks(stream.getvalue()))
+    assert await count(sessions, AppleRawRecord) == 0
+    async with sessions() as session:
+        assert await session.scalar(select(AppleImport.error)) == "ratio"
 
 
-def test_the_ratio_guard_trips_early_and_lets_regular_exports_pass():
-    reader = ZipExportReader(ratio_grace=1024 * 1024)
-    with pytest.raises(ExportTooLarge) as caught:
-        for offset in range(0, len(body := _bomb(8 * 1024**2)), 64 * 1024):
-            for _ in reader.iter_feed(body[offset : offset + 64 * 1024]):
-                pass
-    assert caught.value.reason == "ratio" and caught.value.limit == MAX_RATIO
-    # Refused within the grace plus one piece, long before the 8 MiB were inflated.
-    assert reader.output_bytes < 2 * 1024 * 1024
-    # A regular export (distinct records) is far below the ratio.
-    xml = (
-        export_head().encode()
-        + b"".join(
-            f" {record(value=str(n), start=f'2026-11-06 10:{n % 60:02d}:00 +0100')}\n".encode()
-            for n in range(5000)
-        )
-        + TAIL
-    )
-    upload = ExportUpload()
-    data = export_zip(xml)
-    records = upload.feed(data) + upload.close()
-    assert len(records) == 5000
+async def test_deep_record_fails_after_a_committed_batch_and_accepts_a_corrected_retry(
+    sessions, monkeypatch
+):
+    monkeypatch.setattr(apple_import, "BATCH_RECORDS", 1)
+    first = HEAD + record()
+    second = record(1).removesuffix(b"/>") + b">"
+    deep = second + b"<f>" * 1200 + b"</f>" * 1200 + b"</Record>"
+    with pytest.raises(apple_import.ImportRejected) as rejected:
+        await run(sessions, chunks(first, deep + TAIL))
+    assert rejected.value.status == 400
+    async with sessions() as session:
+        failed = await session.scalar(select(AppleImport))
+        assert (failed.status, failed.error, failed.records_new) == ("failed", "format", 1)
+        assert failed.finished_at is not None
+    assert await count(sessions, AppleRawRecord) == await count(sessions, Steps) == 1
+
+    normal = second + b'<MetadataEntry key="fixture" value="kept"/></Record>'
+    retry = await run(sessions, chunks(first, normal + TAIL))
+    assert (retry["status"], retry["records_read"], retry["records_new"]) == ("done", 2, 1)
+    assert await count(sessions, AppleRawRecord) == await count(sessions, Steps) == 2
 
 
-def test_streamed_records_are_never_collected_whole():
-    """``iter_feed`` hands over records batch by batch: a single chunk inflating to many MB
-    never yields one list of every record in it."""
-    xml = _big_export(50_000)
-    upload = ExportUpload()
-    largest = 0
-    total = 0
-    for batch in upload.iter_feed(export_zip(xml)):
-        largest = max(largest, len(batch))
-        total += len(batch)
-    for batch in upload.iter_close():
-        largest = max(largest, len(batch))
-        total += len(batch)
-    assert total == 50_000
-    assert largest < 5_000
+async def test_unexpected_parser_failure_finalizes_receipt_and_propagates(sessions, monkeypatch):
+    monkeypatch.setattr(apple_import, "BATCH_RECORDS", 1)
+    first, second = HEAD + record(), record(1) + TAIL
+    original = ExportParser.feed
+
+    def fail_on_second_piece(parser, data):
+        if bytes(data) == second:
+            raise RecursionError("fixture parser detail")
+        return original(parser, data)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(ExportParser, "feed", fail_on_second_piece)
+        with pytest.raises(RecursionError, match="fixture parser detail"):
+            await run(sessions, chunks(first, second))
+
+    async with sessions() as session:
+        failed = await session.scalar(select(AppleImport))
+        assert (failed.status, failed.error, failed.records_new) == ("failed", "unexpected", 1)
+        assert failed.finished_at is not None
+    assert await count(sessions, AppleRawRecord) == await count(sessions, Steps) == 1
+    retry = await run(sessions, chunks(first, second))
+    assert (retry["status"], retry["records_new"]) == ("done", 1)
 
 
-def test_the_cli_reader_holds_the_same_limits(tmp_path: Path):
-    path = tmp_path / "export.zip"
-    path.write_bytes(_bomb(70 * 1024**2))
-    with pytest.raises(ExportTooLarge) as caught:
-        for _ in open_export_path(path):
-            pass
-    assert caught.value.reason == "ratio"
-    path.write_bytes(export_zip(_big_export(20_000)))
-    with pytest.raises(ExportTooLarge) as caught:
-        for _ in open_export_path(path, max_output=1024 * 1024):
-            pass
-    assert caught.value.reason == "output"
-    with zipfile.ZipFile(path) as archive:
-        assert archive.getinfo(MEMBER).file_size > 1024 * 1024
+async def test_cancelled_owner_finalizes_before_next_import(sessions, monkeypatch):
+    monkeypatch.setattr(apple_import, "BATCH_RECORDS", 1)
+    committed = asyncio.Event()
+
+    async def upload():
+        yield HEAD + record()
+        committed.set()
+        await asyncio.Future()
+
+    task = asyncio.create_task(run(sessions, upload()))
+    try:
+        await asyncio.wait_for(committed.wait(), 5)
+        await apple_import.recover_interrupted(sessions)
+        async with sessions() as session:
+            assert await session.scalar(select(AppleImport.status)) == "running"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async with sessions() as session:
+        failed = await session.scalar(select(AppleImport).where(AppleImport.status == "failed"))
+        assert failed.error == "interrupted" and failed.finished_at is not None
+        assert (failed.records_read, failed.records_new, failed.rows_written) == (1, 1, 1)
+    row = await run(sessions, chunks(xml(2)))
+    assert (row["records_read"], row["records_new"], row["rows_written"]) == (2, 1, 1)
+    async with sessions() as session:
+        assert await session.scalar(select(AppleSource.records)) == 2
+
+
+async def test_large_zip_parses_off_loop_and_archives_with_bounded_batches(sessions, monkeypatch):
+    import threading
+
+    from app.apple.upload import ExportUpload
+
+    repetitions = 50_000
+    body = zipped(HEAD + record() * repetitions + TAIL)
+    loop_thread = threading.get_ident()
+    batch_sizes = []
+    parse_sizes = []
+    write_records = apple_import.apple_archive.write_records
+    xml_piece = ExportUpload._xml
+
+    def observe_parse(reader, data):
+        assert threading.get_ident() != loop_thread
+        parsed = xml_piece(reader, data)
+        parse_sizes.append(len(parsed))
+        return parsed
+
+    async def observe_write(session, records, **kwargs):
+        batch_sizes.append(len(records))
+        return await write_records(session, records, **kwargs)
+
+    monkeypatch.setattr(apple_import.apple_archive, "write_records", observe_write)
+    monkeypatch.setattr(ExportUpload, "_xml", observe_parse)
+    outcome = await run(sessions, chunks(body))
+    assert outcome["records_read"] == sum(batch_sizes) == repetitions
+    assert 0 < max(parse_sizes) < 5000
+    assert max(batch_sizes) == apple_import.BATCH_RECORDS
+    assert outcome["records_new"] == outcome["rows_written"] == 1
+    assert await count(sessions, AppleRawRecord) == 1

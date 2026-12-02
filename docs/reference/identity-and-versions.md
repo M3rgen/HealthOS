@@ -180,10 +180,20 @@ targets of their links, any state, transitively: a marked one may be revived mea
 rows it links - is locked (`FOR UPDATE`, key order) and checked against what the resolution read
 (payload, deletion mark, quarantine and links), and new rows are
 inserted with `ON CONFLICT DO NOTHING`; when another writer changed, revived, linked or created one
-meanwhile, the page is resolved again inside a savepoint (`RECORD_BATCH_RESOLVED_AGAIN`). The time written to
-`last_seen_at` is read after the data type's lock was granted, and `last_seen_at` never moves
-backwards (`GREATEST`), so a writer that waited cannot make a record look unseen to a fetch that
-started meanwhile. The page's sightings (the one row per source that every writer of the data
+meanwhile, the page is resolved again inside a savepoint (`RECORD_BATCH_RESOLVED_AGAIN`). Every
+returned record is sighted: a row that changes (payload, source times, a cleared deletion mark) is
+rewritten with `last_seen_at`; a record returned unchanged leaves its row as it was and its
+sighting goes to `raw_health_data_seen` (migration `20261128_0051`, `app/models/raw_seen.py`),
+under the same row lock. A key the page found no row for must come back from its insert as
+inserted or rewritten; when another writer created that row meanwhile with the same payload (a
+record with a Google name takes no data-type lock), the page is resolved again and then sights
+it. A rewrite first copies the row's later sighting onto it (chosen by the same change test), so
+the version it keeps carries the replaced payload's last sighting. A record's last sighting is
+the later of the two values, and every
+reader (deletion marking, identity resolution and backfill, the daily summary order) takes that.
+The time is read after the data type's lock and the row locks were granted, and a sighting never
+moves backwards (`GREATEST`), so a writer that waited cannot make a record look unseen to a fetch
+that started meanwhile. The page's sightings (the one row per source that every writer of the data
 type shares) and its evidence of two devices are written last, so that row lock is held for as
 short as possible.
 
@@ -460,9 +470,48 @@ The Garmin source is one more entry (`id: garmin`, `provider: GARMIN`, named by
 `GARMIN_DEVICE_NAME`) when `garmin_raw_records` holds a record: its `data_types` are the pulled
 kinds, `last_seen` the last successful pull (`garmin_last_pull`), `last_data` the newest
 normalized Garmin row and `status` follows the same thresholds. Every entry carries `precedence`
-([Source precedence](source-precedence.md#source-precedence)); the response says `garmin: ok|off`. Apple Health
-sources imported directly are entries too, merged into a Google `HEALTH_KIT` device of the same
-name ([Apple Health](apple.md#apple-health-github-version)); the response says `apple: ok|off`.
+([Source precedence](source-precedence.md#source-precedence)); the response says `garmin: ok|off`.
+
+Cihazlarım also lists Apple devices from `apple_sources`, even when `apple` is deselected.
+Each entry uses a source-name-based ID, provider `APPLE` and source code `HEALTH_KIT`. The
+Apple provider report includes first and last import times and channels. If a normalized
+name matches exactly one Google-relayed `HEALTH_KIT` device, Cihazlarım keeps the Google
+row and includes both providers and their reports, using the latest data time of the group.
+The top-level `apple` field is `ok` when Apple sources exist and is otherwise omitted.
+[Source precedence](source-precedence.md#apple-health)
+
+The interface draws one card per physical device from `groups`
+(`app/services/dashboard_views/device_groups.py`); `devices` keeps its rows unchanged and Umay's
+`devices` action does not carry `groups`. The groups are built from the final rows, after the
+plugin merges: the Garmin entry is its own card, a row with an Apple import (`APPLE` among its
+providers) is its own card, Google rows made by Apple (manufacturer Apple, a `com.apple.` name
+or package, or named only by the `HEALTH_KIT` platform code) form one Apple Health card, and the
+other Google rows join by normalized name (case, spacing, a leading "Google " and `previous_names`
+do not separate them). Google rows that no device or application names (no `dataSource`, or
+named only by their platform code) join the one Google card whose name holds "fitbit"; with
+none or several they form a Google Health account card. Per group: `id` (a hash of the members'
+provider and id, independent of order), `name` (the freshest named member's name), `name_key`
+(`apple_health`, `google_account` or null; the interface translates it), `kind`
+(`device|platform|account`), `connection` (`google|garmin|apple_import`, null for a plugin's own
+device), `members` (row ids), the union of `data_types`, `previous_names` and `fingerprints`,
+the earliest `first_seen`, the latest `last_seen` and `last_data`, `status` (the same thresholds
+on that `last_data`) and `precedence` (per category the strongest rank among the members, null
+when none has one).
+
+## Apple record identity and versions
+
+Apple's raw key is `(channel, kind, key)`. The body hash completes the version identity.
+For most XML records, the key is the hash of the parsed body. An edited body then has a
+different key. Activity summaries key on `dateComponents`, so a revised summary keeps
+its identity and appends another version. The archive retains both. File imports write the
+`export` channel. Phone deliveries write `hae`. A metric key includes the metric name,
+aggregation header and point identity fields. A revised quantity can append a version with
+the same key. Workouts use their supplied ID or the name and time bounds.
+
+Apple projections use `provider = 'APPLE'`. The shared `google_data_point_id` column stores
+`apple:<channel>:<kind>:<key>[:<part>…]`, and `source_record_id` carries
+`<channel>:<type>:<key>[:<part>…]`. Replaying the archive uses the highest raw row ID for
+each identity. Projection updates are scoped to Apple. [Apple Health](apple.md#apple-health)
 
 ## Raw record versions
 
@@ -558,7 +607,8 @@ healthos history --data-type resting-heart-rate --id 'users/me/dataTypes/…' --
 Before migration `20261020_0011` a changed payload overwrote the stored one; those versions only
 survive in older backups. `healthos import-versions --from-db <database>` reads a restored
 dump (any revision, including `json`-typed `raw_json` from before `20261020_0010`) and merges each
-record's dump rows into its timeline by `last_seen_at`:
+record's dump rows into its timeline by `last_seen_at` (for a dump from `20261128_0051` on, the
+later of a row's own value and its `raw_health_data_seen` row):
 
 - A dump payload is *already present* only when it lands next to the same payload in that
   timeline. A payload that left and came back (A → B → A) therefore stays three versions; it is

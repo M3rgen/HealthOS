@@ -20,7 +20,7 @@ do not reach it. Restoring a backup remains the way to go back on a live archive
   `alembic downgrade base` changes nothing. Tested on PostgreSQL in
   `tests/integration/test_pg_downgrade_refusal.py`.
 - Dropped even with rows, because they are rebuilt or are bookkeeping: `derived_days`,
-  `reliability_state`, `garmin_pull_state`, `display_preferences`, `google_heart_hours`, `google_heart_projection_state`, `garmin_tracks` and `garmin_track_sessions`.
+  `reliability_state`, `garmin_pull_state`, `display_preferences`, `google_heart_hours`, `google_heart_projection_state`, `google_step_hours`, `google_step_projection_state`, `coverage_hours`, `coverage_sources`, `coverage_dirty`, `coverage_projection_state`, `garmin_tracks`, `garmin_track_sessions` and `raw_health_data_seen` (its downgrade first copies the sightings back onto the raw rows).
 - The older per-revision consent flags still work, for their own tables only, and should follow a
   backup: `-x allow-version-loss=1` (`raw_api_responses`, `raw_health_data_events`,
   `raw_health_data_versions`), `-x allow-identity-loss=1` (the identity tables of `20261021_0012`) and
@@ -176,10 +176,10 @@ source-deleted rows). It replaces the `analytics_*` views so they count what the
 The partial index of source-deleted rows is built first, `CONCURRENTLY` and outside any
 transaction: writers are never blocked by it, however large the table. A concurrent build that
 fails (a timeout, a cancel) leaves an invalid index behind, so the upgrade starts it only while no
-other session of the database holds a transaction or snapshot open (however briefly: a `pg_dump`
-just begun counts) or a lock on `raw_health_data` beyond reading it, and gives it no timeout (no
-lock or statement timeout, whatever the role or database sets: a dump started during the build is
-waited for; writers are not). Otherwise it prints
+other client session of the database (autovacuum does not count) holds a transaction or snapshot
+open (however briefly: a `pg_dump` just begun counts) or a lock on `raw_health_data` beyond reading
+it, and gives it no timeout (no lock or statement timeout, whatever the role or database sets: a
+dump started during the build is waited for; writers are not). Otherwise it prints
 `ix_raw_health_data_source_deleted is left for later` with the statement that builds it, and goes
 on without it (the `analytics_*` views are only slower); `healthos verify` notes it until you
 run that statement (`CREATE INDEX CONCURRENTLY IF NOT EXISTS ...`, also with the app running, when
@@ -496,12 +496,11 @@ lost; otherwise it drops the two columns.
 ## Placeholder for v0.2.2 — 20261109_p001
 
 An empty bridge with its own identity, separate from the Apple extension's `20261107_a001`.
-When that real revision is absent, the migration environment translates its old stored stamp to
-`20261109_p001` before planning the migration; only Alembic bookkeeping changes. When the real
-revision is installed, it takes precedence and is never translated or skipped. The bridge changes
-no schema or records in either direction: existing `apple_*` tables, rows and guards stay in place,
-and new databases get no Apple tables. It branches from `20261107_0025` and joins the main line at
-`20261109_0029`. The path is in [Upgrade from v0.2.2](RUNBOOK.md#upgrade-from-v022).
+Older core releases translated a stored `20261107_a001` stamp to `20261109_p001` when the
+Apple revision was absent. The current online upgrade translates an eligible `20261107_a001`
+stamp to its core parent `20261107_0025` and runs the empty bridge normally. The bridge changes
+no schema or records and joins the main line at `20261109_0029`.
+See [Upgrade from v0.2.2](RUNBOOK.md#upgrade-from-v022).
 
 ## Append-only OAuth credentials — 20261108_0026
 
@@ -539,7 +538,7 @@ fails with nothing changed. Duration does not depend on the size of the archive.
 A merge revision with parents `20261108_0028` (installs of `main`) and `20261109_p001` (the bridge for
 v0.2.2 stamps). Its own identity is unchanged. It runs no SQL in either direction.
 `alembic upgrade head` from either line passes through it, and
-`alembic current` then prints `20261116_0041 (head)` ([reader indexes](#reader-indexes--20261116_0041)); [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
+`alembic current` then prints `20261128_0053_pending_misses (head)` ([Pending source misses](#pending-source-misses--20261128_0053_pending_misses)). [Coverage hour cells](#coverage-hour-cells--20261128_0052_coverage_cells) were added in `0052`. [Raw record sightings](#raw-record-sightings--20261128_0051_raw_seen) were added in `0051`. [Google step packets](#google-step-packets--20261128_0050_step_projection) were added in `0050`. [Plugin metric history](#plugin-metric-history--20261126_0049_metric_history) was added in `0049`. [Apple archive](#apple-archive--20261125_0048_apple_core) was added in `0048`. [Plugin sending](#plugin-sending--20261122_0047) was added in `0047`. [Managed plugin work](#managed-plugin-work--20261122_0046) was added in `0046`. Earlier revisions widen [projection providers](#plugin-provider-width--20261121_0045) and record [receiver grant evidence](#receiver-grant-evidence--20261121_0044). Earlier revisions add [plugin state and archive](#plugin-state-and-archive--20261121_0043) and the [user profile](#user-profile--20261120_0042); [reader indexes](#reader-indexes--20261116_0041) documents `20261116_0041`; [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
 
 
 ## Garmin record observations — 20261111_0030
@@ -677,8 +676,10 @@ index under its name. The upgrade keeps a valid index, drops an invalid one with
 `DROP INDEX CONCURRENTLY` (an index holds no data, as `20261017_0007` drops its ad-hoc index)
 and builds it again; a failed build is retried twice, and after the last failure its leftover is
 dropped and the upgrade stops with `20261116_0041: <index> could not be built ... Run the
-upgrade again`. Nothing else changed then; `docker compose up -d` again (outside the backup)
-starts that index anew. To see whether one is missing or invalid, `healthos verify`, or:
+upgrade again`. Entering the concurrent build commits earlier migrations, including any
+historical Apple stamp translation in that transaction. Index builds that have already
+succeeded also remain in place. Run `docker compose up -d` again (outside the backup) to
+retry the failed build. To see whether one is missing or invalid, `healthos verify`, or:
 
 ```sh
 docker compose exec postgres psql -U health -d health -c \
@@ -699,12 +700,314 @@ parts, for instance), run `ANALYZE raw_health_data` once.
 keeps them). SQLite (tests only) builds them as plain indexes; the long-step predicate there
 covers every step row.
 
-## Apple extension merges — 20261111_a002, 20261112_a003, 20261112_a004, 20261114_a005, 20261115_a006, 20261115_a007, 20261116_a008
+## User profile — 20261120_0042
 
-Published release only (the GitHub-only Apple extension). Merge revisions that run no SQL: they
-join the extension's real `20261107_a001` (Apple raw tables, [Apple Health](reference/apple.md))
-to the main line, `20261111_a002` at `20261109_0029`, `20261112_a003` at `20261111_0033`, `20261112_a004` at
-`20261112_0034`, `20261114_a005` at `20261114_0036`, `20261115_a006` at `20261115_0039`,
-`20261115_a007` at `20261115_0040` and `20261116_a008` at `20261116_0041`, so
-Alembic has one head. No parent's `down_revision` is edited; a later main-line revision gets
-another merge revision like these.
+Adds the single-row `user_profile` table (`id = 1`, a nullable `sex` limited to `male` or
+`female` by a check, and the usual timestamps): the person's own profile answers, shared by every
+device, read and written through `/api/profile`. A new table only, plain types and checks that
+PostgreSQL and SQLite both run; no existing table is locked or read, and no row is written.
+After the upgrade the profile reads as not set until it is answered in the dashboard, or at the
+next start when `HEALTHOS_PROFILE_SEX` is set ([configuration](reference/config.md)); that seed
+writes only while the table has no row. Downgrade drops the table only while it is empty: once
+the person has answered, `alembic downgrade 20261116_0041` is refused like any table holding data
+someone entered ([refused downgrades](#downgrades-that-would-lose-data-are-refused)).
+
+## Plugin state and archive — 20261121_0043
+
+Adds tables for plugin installation state, versions, audit history and archived evidence.
+Plugins start disabled. Database triggers protect the append-only evidence tables and enforce
+stream ownership when payload chunks are written or finalized. Existing core tables and rows
+are preserved.
+
+Downgrade to `20261120_0042` requires an online database. It takes a write lock and checks
+every plugin table for rows before dropping any of them. PostgreSQL requires a READ COMMITTED
+transaction for this check. If any table holds data, the downgrade refuses and names the table.
+
+## Receiver grant evidence — 20261121_0044
+
+Adds a nullable SHA-256 digest to the append-only plugin audit table. A new receiver consent
+records the digest of the exact grant and its activation epoch. Existing audit rows keep their
+original values. A receiver whose latest grant has no digest needs fresh operator consent.
+Revocations continue to apply. Downgrade to `20261121_0043` requires an online check and
+refuses if any recorded digest would be lost.
+
+## Plugin provider width — 20261121_0045
+
+PostgreSQL's fifteen normalized tables accept provider identifiers of up to 40 characters.
+The migration preserves existing rows and the shipped indexes, views and trigger definitions.
+It adds `plugin_projection_outputs` to bind normalized rows and supplemental fields to their
+raw input and plugin owner. SQLite
+already stores these values in its variable-length text columns. On either database, the
+online downgrade refuses while a provider identifier exceeds the previous 16-character width or
+the projection table contains provenance.
+
+
+## Managed plugin work — 20261122_0046
+
+Adds per-subscriber skip cursors, bounded job receipts and a shared intake reservation.
+The migration accounts for existing outbox and delivery rows. It reads those two tables once and indexes pending work by subscriber and by job.
+Downgrade takes writer locks and refuses to discard subscriber cursors or job receipts.
+
+## Plugin sending — 20261122_0047
+
+This revision adds operator grants for sender destinations and a delivery ledger for
+idempotent requests. Existing installations start with no sender grant. Delivery evidence
+is retained across process restarts so the host can distinguish a completed attempt
+from one whose remote outcome is unknown.
+
+## Apple archive — 20261125_0048_apple_core
+
+Adds the four tables from the historical Apple archive. A database without any of these
+tables gets the original columns, keys, indexes and guards. The guards refuse UPDATE and
+DELETE on the two evidence tables and also refuse TRUNCATE on PostgreSQL. PostgreSQL
+runs these guards even in replica sessions.
+
+When an online upgrade plan includes `0048`, the upgrade checks the Apple archive before
+its first write or commit. It locks and validates a complete archive, and refuses a partial
+or changed archive without changing the starting revision, schema or rows. An absent
+archive passes this check. On PostgreSQL, the three owned Apple ID sequences must be logged.
+Revision `0048` checks again before adopting the archive in place or creates it if absent.
+
+This preflight applies to online upgrade plans that run `0048`. Downgrades, read-only
+commands, offline SQL and upgrades to an earlier target skip it. Historical stamps have
+their own check before translation, described below. Offline upgrade SQL creates the
+archive and is intended for databases where it is absent.
+
+Downgrade requires all four tables to be empty and refuses `--sql`. The online
+downgrade checks all four tables before dropping any of them.
+
+### Historical Apple stamps
+
+Before Alembic plans an online upgrade, a historical Apple stamp can be translated if it is
+the sole version-table row and its revision is absent from the active graph. All four archive
+tables must pass the same definition and guard checks as revision `0048`. The empty
+`a001` placeholder is also accepted with all four tables absent. An unknown stamp, a
+historical stamp alongside another version row, or an incomplete or mismatched archive
+stops the upgrade before any writes.
+
+The single-row requirement applies to retired stamps. If the table contains the two
+known heads `20261108_0028` and `20261109_p001`, Alembic joins them at `20261109_0029`,
+whose migration body is empty. This is a normal intermediate state of the v0.2.2
+upgrade path, so an interrupted upgrade can resume from both heads.
+
+Translation changes only the version row and logs the old and new revision. Alembic then
+runs its regular upgrade in the same invocation. The mapping follows the original core
+`down_revision` in each Apple migration. The first revision created the archive and the
+eight later merge revisions performed no SQL.
+
+| Historical Apple stamp | Core revision |
+| --- | --- |
+| `20261107_a001` | `20261107_0025` |
+| `20261111_a002` | `20261109_0029` |
+| `20261112_a003` | `20261111_0033` |
+| `20261112_a004` | `20261112_0034` |
+| `20261114_a005` | `20261114_0036` |
+| `20261115_a006` | `20261115_0039` |
+| `20261115_a007` | `20261115_0040` |
+| `20261116_a008` | `20261116_0041` |
+| `20261120_a009` | `20261120_0042` |
+
+[Upgrade from v0.2.2–v0.2.5](RUNBOOK.md#upgrade-from-v022v025)
+
+### SQLite archive definition checks
+
+The validator compares the stored SQL text for the Apple tables, indexes and triggers
+in `sqlite_schema` with the frozen definitions, ignoring only leading and trailing
+whitespace. Renaming a table away and back can change how SQLite quotes its name and
+cause a refusal even when the columns and records are the same.
+
+The check covers definitions. It does not inspect record contents, recompute payload
+hashes or check whether existing rows satisfy their foreign keys. At stamp `a001`,
+an archive with all four tables absent is indistinguishable from the empty placeholder.
+
+Open the database read-only with `sqlite3 -readonly <database-file>`. Run
+`SELECT type, name, sql FROM sqlite_schema WHERE tbl_name = 'apple_sources';`
+with the affected table name to inspect its stored definitions. Use
+`PRAGMA integrity_check;` for database consistency and `PRAGMA foreign_key_check;`
+for existing foreign-key violations. If the upgrade refuses the archive, restore a
+known-good backup and retry from its recorded revision. Keep the rejected database
+for inspection and avoid manually restamping it.
+
+### Historical Apple graph and the current core
+
+The historical core revision `20261120_0042` creates 78 tables in offline SQL, including
+Alembic's version table. Its paired Apple graph at `a009` creates 82. Their SQLite trigger
+counts are 102 and 106 respectively. The Apple branch adds four PostgreSQL triggers.
+The Apple archive revision `20261125_0048_apple_core` creates 106 tables, including Alembic's
+version table, and has 127 SQLite triggers. The plugin and Apple declarations add 18
+and four PostgreSQL triggers respectively.
+
+
+## Plugin metric history — 20261126_0049_metric_history
+
+Revision `0049` follows `20261125_0048_apple_core`. It creates an empty
+`plugin_metric_results` table with a generated identity, per-owner and per-window keys,
+an owner/metric history index and append-only guards. It does not scan or rewrite existing
+health records. The previous in-memory metric cache supplies no historical rows.
+
+The current head creates 107 tables, including Alembic's version table. The new table adds
+two PostgreSQL ALWAYS triggers (row UPDATE/DELETE and statement TRUNCATE) and three
+SQLite triggers (UPDATE, DELETE and replacement through INSERT), for 130 SQLite triggers
+at the current head.
+
+Online downgrade to `0048` takes a write lock and drops the table only when empty.
+With rows present, the downgrade refuses before changing the table or revision stamp.
+In SQLite a longer downgrade can complete the empty `0049` step before a later revision's
+independent loss guard refuses. Use a compatible backup when rolling back a populated archive.
+
+## Google step packets — 20261128_0050_step_projection
+
+Revision `0050` follows `20261126_0049_metric_history`. It adds three disposable tables and
+their PostgreSQL trigger functions, and changes no existing row:
+
+- `google_step_hours` (UTC hour, revision, built revision, method, packet, SHA-256): each
+  packet copies the current raw document of every eligible Google step row that touches the
+  hour (see [Google step packets](reference/heart-projection.md#google-step-packets)).
+- `google_step_projection_state` (one row: the fill cursor `filled_from` and `ready`).
+- `google_step_pending` (transaction id, hour): empty outside a writing transaction.
+
+The 27 triggers are the heart packets' pattern for steps: before-row fences and after-row
+triggers on `raw_health_data` (step rows only), `steps` (non-Garmin rows),
+`raw_health_data_supersessions` and `raw_source_devices` (step links and devices), a statement
+trigger on `steps` truncation, the deferred drain of the pending table, and a statement trigger
+that forgets the fill when packets are deleted or truncated by hand. A raw-row UPDATE bumps hours only when `data_type`,
+`raw_json`, `source_start_time`, `source_end_time`, `source_deleted_at` or `is_quarantined`
+changes, so the `last_seen_at`/`updated_at` refresh of every sync bumps nothing. The
+before-row fence is an advisory lock that writers take shared (unlike `0036`'s exclusive one,
+writers never wait for each other on it) and a build takes exclusively, tried and never queued
+for, only for its short packet write: without it a writer bumping hours in its rows' order and
+a build writing them in its own could deadlock and abort the writer. Builds read a snapshot
+without it and record that snapshot's revisions.
+All triggers are `ENABLE ALWAYS` (they also fire in replica sessions). SQLite gets the tables
+only, as for `0036`; packets are built and read on PostgreSQL only.
+
+**Locks and duration.** Creating the triggers takes `SHARE ROW EXCLUSIVE` on
+`raw_health_data`, `steps`, `raw_health_data_supersessions`, `raw_source_devices` and the new
+packet table (writers wait, readers and `pg_dump` do not), with `lock_timeout = 5s`: behind an
+open sync transaction the upgrade fails with nothing changed; run it again. Its duration does
+not depend on the archive size. The packets are filled afterwards by the `derived-refresh` job
+(every five minutes, newest hours first, about 20 seconds of reading per run); until an hour is
+filled and current, its reads use the raw archive exactly as before. No manual step.
+
+**Downgrade.** Removes the triggers, their functions and the three tables, also when the
+packets hold rows (`app/db/downgrade_guard.py` lists them as disposable); it takes the same
+five-second lock limit. Every raw, normalized and history row stays. Upgrading again refills
+the packets from the archive.
+
+With `0050` the schema has 110 tables on PostgreSQL, including Alembic's version table, and
+no new SQLite trigger (130).
+
+## Raw record sightings — 20261128_0051_raw_seen
+
+Revision `0051` follows `20261128_0050_step_projection`. A sync used to rewrite every raw row it
+received, changed or not, only to move `last_seen_at` (and `updated_at`). With `updated_at`
+indexed no such update stayed on its page, so every sync moved the rows of recent days to
+random places in the heap and cold reads of a week of data touched thousands of pages. From
+this revision on `store_records` rewrites a raw row only when it changes (a new payload or
+source times, a cleared deletion mark) and notes the sighting of a record returned unchanged in
+a new narrow table:
+
+- `raw_health_data_seen` (`raw_id` → `raw_health_data.id`, `last_seen_at`), `fillfactor = 70`
+  on PostgreSQL and no index on `last_seen_at`, so its updates stay on their page. It is empty
+  after the upgrade (no backfill): a record without a row here was last seen at the raw row's
+  own `last_seen_at`. A record's last sighting is the later of the two values.
+- The `raw_health_data_history` view shows that later value as a current row's `last_seen_at`
+  (`CREATE OR REPLACE VIEW` on PostgreSQL, the same columns; SQLite recreates the view).
+
+Every reader of a last sighting takes the later value (`app/models/raw_seen.py`): source-deletion
+marking and its holders, identity presence and resolution, the identity backfill and its
+verification, the daily summary order, FIT uploads, archive imports and dump reads.
+`tests/test_raw_seen_readers.py` fails when other code reads the raw column alone, which would
+mark a record Google still returns as deleted. No raw payload, deletion mark or version changes
+meaning; a replaced payload's version still carries its last sighting. The connection panel's
+latest write (`latest_health_write`) is the later of the newest raw write and the newest
+retrieval page event that returned records (`retrieval_events`, written with every Google page
+in its transaction and read backwards along its primary key): unchanged pages still count, also
+for records with a Google name (sleep, exercise) that have no source sightings.
+
+**Locks and duration.** The foreign key takes `SHARE ROW EXCLUSIVE` on `raw_health_data` and the
+view an exclusive lock on itself, with `lock_timeout = 5s`: behind an open sync transaction the
+upgrade fails with nothing changed; run it again. Its duration does not depend on the archive
+size. The rows already scattered stay where they are until a one-time
+[reorganization](RUNBOOK.md#reorganize-the-raw-archive-once), which should follow this revision,
+not precede it.
+
+**Downgrade.** Restores the previous view, copies every later sighting onto its raw row and drops
+the table, also when it holds rows (`app/db/downgrade_guard.py` lists it as disposable), with the
+same five-second lock limit. The copy rewrites every sighted raw row once (and scatters them
+again); restoring the backup taken before the upgrade is the cheaper way back.
+
+With `0051` the schema has 111 tables on PostgreSQL, including Alembic's version table,
+and no new SQLite trigger (130).
+
+## Coverage hour cells — 20261128_0052_coverage_cells
+
+Revision `0052` follows `20261128_0051_raw_seen`. It adds four
+disposable tables and their PostgreSQL trigger functions, and changes no existing row:
+
+- `coverage_hours` (data type, UTC hour of the raw start, source digest; the earliest counted
+  start and the rows counted, quarantined, marked deleted at the source and superseded): the
+  coverage report's per-row facts for every data type without a metric adapter (see
+  [Coverage hour cells](reference/heart-projection.md#coverage-hour-cells)).
+- `coverage_sources` (digest, the `dataSource` jsonb exactly as stored).
+- `coverage_dirty` (transaction id, data type, hour): the hours a committed write changed since
+  their cells were built; emptied by the builder.
+- `coverage_projection_state` (one row per data type: the fill cursor `filled_from` and `ready`).
+
+The 54 triggers are after-row triggers on `raw_health_data`, `raw_health_data_supersessions`,
+`raw_source_devices` and the ten normalized tables whose quarantine can hide a projected
+row, a statement trigger on each of their truncations, and statement triggers that forget the
+fill when cells or sources are deleted or truncated by hand. Each appends the affected (type,
+hour)s to `coverage_dirty` under the writing transaction's id: no trigger locks or updates a
+shared row, so writers never wait for each other or for a build. Their `WHEN` clause keeps
+every event out of the queue that cannot matter: a raw-row UPDATE that changes none of
+`data_type`, `google_data_point_id`, `source_start_time`, `source_deleted_at`,
+`is_quarantined` or the `dataSource` member (a sighting folded onto a raw row changes only
+`last_seen_at` and appends nothing; since `0051` an unchanged record is not rewritten at all), an unprojected data type (`steps`, `sleep`, `heart-rate`, the daily summaries
+with a metric, `weight`, `height`, `body-fat`, `respiratory-rate-sleep-summary`), a normalized row
+that is not and was not quarantined. All triggers are `ENABLE ALWAYS`. SQLite gets the tables
+only; cells are built and read on PostgreSQL only.
+
+**Locks and duration.** Creating the triggers takes `SHARE ROW EXCLUSIVE` on those tables and
+the new ones (writers wait, readers and `pg_dump` do not), with `lock_timeout = 5s`: behind an
+open sync transaction the upgrade fails with nothing changed; run it again. Its duration does
+not depend on the archive size. The cells are filled afterwards by the `derived-refresh` job
+(every five minutes, per data type, newest hours first, about 20 seconds of reading per run);
+until a window's hours are filled and current, the coverage report reads the raw archive
+exactly as before. No manual step.
+
+**Downgrade.** Removes the triggers, their functions and the four tables, also when they hold
+rows (`app/db/downgrade_guard.py` lists them as disposable); it takes the same five-second lock
+limit. Every raw, normalized and history row stays. Upgrading again refills the cells.
+
+With `0052` the schema has 115 tables on PostgreSQL, including Alembic's version table, and no
+new SQLite trigger (130).
+
+## Pending source misses — 20261128_0053_pending_misses
+
+Revision `0053` follows `20261128_0052_coverage_cells`. Google leaves records it still holds out
+of complete answers (a complete, paginated answer sometimes omits minute records that a later fetch
+returns), so a record without its own Google id is now marked deleted at the source only on its
+second complete miss, at least 24 hours after the first, with nothing returning it in between
+([source deletions](reference/sync.md#source-deletions)). The first miss is noted in a new narrow
+table:
+
+- `raw_health_data_pending_misses` (`raw_id` → `raw_health_data.id`, `data_type`,
+  `first_missed_at`: the start of the complete fetch that missed the record) and an index on
+  (`data_type`, `first_missed_at`), which drops notes older than 15 days.
+
+Only the deletion marker writes it; storing a page writes nothing here and rewrites no raw row.
+It is empty after the upgrade (no backfill): a record missed after the upgrade is noted first and
+marked by a complete fetch a day later, so for the first day no record without a Google id is
+marked. Records already marked stay marked until Google returns them, as before.
+
+**Locks and duration.** The foreign key takes `SHARE ROW EXCLUSIVE` on `raw_health_data`, with
+`lock_timeout = 5s`: behind an open sync transaction the upgrade fails with nothing changed; run it
+again. Its duration does not depend on the archive size.
+
+**Downgrade.** Drops the table, also when it holds rows (`app/db/downgrade_guard.py` lists it as
+disposable), with the same five-second lock limit. No raw row changes; the previous revision
+marks on the first complete miss again.
+
+The current head creates 116 tables on PostgreSQL, including Alembic's version table, and adds
+no SQLite trigger (130 at the current head).

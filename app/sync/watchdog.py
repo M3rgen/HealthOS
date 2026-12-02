@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.core.logging import event
 from app.core.timeutil import as_utc
 from app.db.dialect import database_operation
+from app.db.ownership import ownership_connection
 from app.db.postgres import WATCHDOG_LOCK_ID, WATCHDOG_NAMESPACE
 from app.models.state import JobStatus, ReliabilityState, SyncState
 from app.services.synchronization.pipeline_health import (
@@ -25,7 +26,6 @@ from app.services.synchronization.pipeline_health import (
 )
 from app.services.synchronization.reconciliation_reports import recovery_errors
 from app.sync.incremental import stale_running_cutoff
-from app.sync.ownership import ownership_connection
 from app.sync.reconciliation import ReconciliationService
 
 logger = logging.getLogger(__name__)

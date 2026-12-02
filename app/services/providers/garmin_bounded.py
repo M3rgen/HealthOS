@@ -89,7 +89,7 @@ async def normalize_activities_page(
     )
     bodies: dict[str, Any] = {}
     record_ids = {}
-    for key, body, identifier in selected.tuples():
+    for key, body, identifier in selected:
         key = activity_key(body) or key
         bodies[key] = body
         record_ids["activities", key] = identifier

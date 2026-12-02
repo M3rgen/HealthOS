@@ -18,6 +18,7 @@ def test_postgres_reexports_the_core_sqlstate_primitives():
 def test_sqlstate_constants_keep_the_postgres_driver_codes():
     assert core_sqlstate.DEADLOCK_DETECTED == "40P01"
     assert core_sqlstate.SERIALIZATION_FAILURE == "40001"
+    assert core_sqlstate.UNIQUE_VIOLATION == "23505"
     assert core_sqlstate.LOCK_NOT_AVAILABLE == "55P03"
 
 
@@ -42,11 +43,15 @@ def test_reservations_keep_existing_process_and_trigger_identities():
         "sync_run": 0x48455331,
         "notification": 0x48455731,
         "garmin": 0x47524D31,
+        "metric_history": 0x484D4831,
+        "apple": 0x41505031,
     }
     assert dict(postgres.BIGINT_LOCKS) == {
         "derived_build": 72184518,
         "watchdog": 7104201986,
         "heart_projection": 72184536,
+        "step_projection": 72184537,
+        "coverage_projection": 72184538,
     }
     assert postgres.BACKFILL_LOCK == (0x48454932, 1)
     assert postgres.CREDENTIAL_LOCK_KEY == 0

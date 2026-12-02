@@ -26,7 +26,7 @@ run(async () => {
       await mock(page);
       for (const [view, ready] of [
         ['overview', '#history-rows tr'], ['measurements', '#measurement-rows tr'],
-        ['sports', '.workout-entry'], ['system', '#sync-rows tr'],
+        ['sports', '.workout-entry'], ['system', '#devices-list .device-row'],
       ]) {
         await page.goto(`${BASE}/#/${view}`);
         await page.locator(`#${view}`).waitFor({ state: 'visible' });

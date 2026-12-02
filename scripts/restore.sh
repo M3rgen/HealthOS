@@ -3,8 +3,10 @@
 #
 #   scripts/restore.sh backups/health-YYYYmmddTHHMMSSZ.dump.age [target_db]
 #
-# The target (default health_restore) is dropped and recreated; the live `health`
-# database is never touched. Decryption keys:
+# The target (default health_restore) is dropped and recreated. The script reads the
+# live database for comparison. Use only backups you made: the archive's SQL runs
+# in the live PostgreSQL service as the database owner, a superuser in the bundled
+# setup. Do not restore archives of unknown origin. Decryption keys:
 #   *.age  BACKUP_AGE_IDENTITY, else BACKUP_KEY_FILE (default /etc/healthos/backup.key)
 #   *.gpg  BACKUP_KEY_FILE passphrase file
 #   *.dump legacy plaintext dump

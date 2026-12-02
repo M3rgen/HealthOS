@@ -30,7 +30,7 @@ from app.google_health.data_types import (
     DataTypeSpec,
     RecordKind,
 )
-from app.models.eligibility import raw_counted
+from app.models.eligibility import raw_counted_of_type
 from app.models.identity_queries import plan_each_query
 from app.models.retrieval import RetrievalEvent as Event
 from app.models.retrieval import RetrievalReceipt as Receipt
@@ -38,9 +38,10 @@ from app.models.state import RawHealthData as Raw
 from app.models.state import RawJSON
 from app.parsers.common import parse_datetime
 from app.schemas.status import Coverage
-from app.services.readers.current_sleep import sleep_wake_window
-from app.services.shared.query_ranges import CivilDateRange
+from app.services.readers import sleep_wake_window
+from app.services.shared import CivilDateRange
 
+from .coverage_projected import projected_presence
 from .coverage_reading import (
     COVERAGE_BUDGET_BYTES,
     METRICS,
@@ -50,6 +51,7 @@ from .coverage_reading import (
     google_streams,
     metric_exclusions,
     source_regime,
+    step_rows,
 )
 from .coverage_sleep import sleep_value_days
 from .coverage_sources import source_streams
@@ -179,7 +181,7 @@ async def _evidence_times(session: AsyncSession, events: list[Event], window: Wi
                 await session.execute(
                     select(Event.id, Event.returned_times).where(Event.id.in_(relevant))
                 )
-            ).tuples()
+            )
         }
     return times
 
@@ -403,20 +405,18 @@ async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
     column = Raw.source_end_time if spec.name in WAKE_DATED_TYPES else Raw.source_start_time
     condition = (Raw.data_type == spec.name, column >= lower, column < upper)
     metric = next((metric for metric in METRICS if metric.data_type == spec.name), None)
+    if not metric and (cells := await projected_presence(session, spec, window, lower, upper)):
+        if cells.records > MAX_RECORDS:  # the same rows, counted from their hour cells
+            raise CoverageLimit("coverage_record_limit")
+        return cells.presence(window)
     model = NORMALIZED.get(metric.read) if metric else None
-    if model is not None and metric is not None:
-        if metric.read == "steps":
-            # Step readers now select current raw intervals. Bound that same candidate
-            # set, including corrections whose retained normalized interval moved away.
-            model = Raw
-            bounds = (
-                Raw.data_type == spec.name,
-                Raw.source_end_time > lower,
-                Raw.source_start_time < upper,
-            )
-        elif metric.read == "sleep":
+    if model is not None and metric is not None and metric.read == "steps":
+        # Step readers now select current raw intervals. Bound that same candidate
+        # set, including corrections whose retained normalized interval moved away.
+        count = await step_rows(session, lower, upper)
+    elif model is not None and metric is not None:
+        if metric.read == "sleep":
             # Current wake dates, including missing starts; never retained old dates.
-            model = Raw
             bounds = (
                 Raw.data_type == spec.name,
                 *sleep_wake_window(Raw.source_end_time, lower, upper),
@@ -424,9 +424,8 @@ async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
         else:
             # Weight presence reads current source timestamps, including invalid
             # corrections moved away from their preserved normalized timestamp.
-            model = Raw
             bounds = condition
-        count = await session.scalar(select(func.count()).select_from(model).where(*bounds))
+        count = await session.scalar(select(func.count()).select_from(Raw).where(*bounds))
     else:
         count = await session.scalar(select(func.count()).select_from(Raw).where(*condition))
     if (count or 0) > MAX_RECORDS:
@@ -447,10 +446,12 @@ async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
         if spec.time_filtered:
             # Only the source member. JSON `->` returns JSON,
             # so a boolean source keeps its own hash; scalar extraction would make it 0/1.
+            # `condition` keeps the type, so the supersessions are probed by key on that type's
+            # small index, not by row id among every type's links (heart rate keeps the id).
             source = Raw.raw_json.op("->", return_type=RawJSON)("dataSource")
             streams = await source_streams(
                 session,
-                select(source, column).where(*condition, raw_counted(data_types=(spec.name,))),
+                select(source, column).where(*condition, raw_counted_of_type(Raw, spec.name)),
                 spec,
                 window,
             )

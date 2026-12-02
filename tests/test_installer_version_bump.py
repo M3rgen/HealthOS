@@ -1,4 +1,4 @@
-"""`make bump-interim` / `bump-target` carry the installer extension's version along.
+"""`make bump-interim` / `bump-target` carry the installer's version along.
 
 The installers clone their own release tag, and their documents pin install URLs to it
 (tests/test_install_docs.py). A release bump therefore moves the two version markers and every
@@ -18,7 +18,9 @@ RAW = re.compile(r"raw\.githubusercontent\.com/M3rgen/HealthOS/([^/\s]+)/")
 
 
 def installer_copy(tmp_path):
-    current = tomllib.loads((bump.ROOT / "pyproject.toml").read_text())["project"]["version"]
+    current = tomllib.loads((bump.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
     root = prepare_copy(tmp_path, current, status="2026-11-12")
     for name in bump.INSTALLER_FILES:
         destination = root / name
@@ -42,9 +44,9 @@ def test_a_bump_moves_the_installer_version_and_its_tags(tmp_path, args):
     }
     result = run_bump(root, *args)
     assert result.returncode == 0, result.stderr
-    new = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    new = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert new != current
-    assert "installer extension" in result.stdout
+    assert "installer: version markers and release-tag URLs follow" in result.stdout
     after = snapshot(root)
     changed = {name for name in before if before[name] != after[name]}
     assert changed == {*bump.FILES, "install.sh", "install.ps1"} | {
@@ -81,11 +83,13 @@ def test_a_stale_installer_marker_stops_the_bump_before_any_write(tmp_path):
 
 
 def test_a_tree_without_the_installers_changes_only_the_release_files(tmp_path):
-    current = tomllib.loads((bump.ROOT / "pyproject.toml").read_text())["project"]["version"]
+    current = tomllib.loads((bump.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
     root = prepare_copy(tmp_path, current, status="2026-11-12")
     before = snapshot(root)
     result = run_bump(root, "interim")
     assert result.returncode == 0, result.stderr
-    assert "installer extension" not in result.stdout
+    assert "installer: version markers and release-tag URLs follow" not in result.stdout
     after = snapshot(root)
     assert {name for name in before if before[name] != after[name]} == set(bump.FILES)

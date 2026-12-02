@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.compose_probes import verify_completed_migration
+from scripts.compose_probes import MANAGED_MIGRATION_COMMAND, verify_completed_migration
 from scripts.verify_configuration import check_compose_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,7 @@ def test_backup_unit_limits_writes_and_preserves_docker_and_gpg_access():
     assert service["RuntimeDirectory"] == "healthos-backup-gnupg"
     assert service["RuntimeDirectoryMode"] == "0700"
     assert (
-        "Environment=GNUPGHOME=/run/healthos-backup-gnupg"
+        "Environment=GNUPGHOME=%t/healthos-backup-gnupg"
         in (ROOT / "deploy/systemd/healthos-backup.service").read_text()
     )
 
@@ -153,27 +153,42 @@ def test_compose_gates_app_on_one_shot_migration_in_production_and_development()
     dev = yaml.safe_load((ROOT / "docker-compose.dev.yml").read_text())
     assert check_compose_runtime(base, dev) == []
     migration = base["services"]["migrate"]
-    # Migrations run as the schema owner; everything else is the application's environment.
+    # Migrations use the schema owner's URL and also receive the inputs for the role check.
     application = base["services"]["app"]["environment"]
+    role_inputs = {"POSTGRES_APP_USER", "POSTGRES_APP_PASSWORD"}
     assert {
-        key: value for key, value in migration["environment"].items() if key != "DATABASE_URL"
+        key: value
+        for key, value in migration["environment"].items()
+        if key not in role_inputs | {"DATABASE_URL"}
     } == {key: value for key, value in application.items() if key != "DATABASE_URL"}
+    provision = base["services"]["provision-app-role"]["environment"]
+    assert {key: migration["environment"][key] for key in role_inputs} == {
+        key: provision[key] for key in role_inputs
+    }
     assert "://health:${POSTGRES_PASSWORD:?" in migration["environment"]["DATABASE_URL"]
-    assert "${POSTGRES_APP_USER:-health}" in application["DATABASE_URL"]
+    assert "${POSTGRES_APP_USER:-healthos_app}" in application["DATABASE_URL"]
+    assert "POSTGRES_PASSWORD" not in application["DATABASE_URL"]
     assert migration["networks"] == ["database"] and "ports" not in migration
-    assert migration["volumes"] == base["services"]["app"]["volumes"]
+    # The owner migration sees backup metadata only. Plugin state and credentials
+    # remain in the separately mounted runtime and helper services.
+    assert len(migration["volumes"]) == 1
+    status = migration["volumes"][0]
+    assert status in base["services"]["app"]["volumes"]
+    assert status["target"] == "/run/healthos-backup" and status["read_only"]
     broken = deepcopy(base)
     broken["services"]["app"]["depends_on"]["migrate"]["condition"] = "service_started"
     assert "app must depend on successful migrate completion" in check_compose_runtime(broken, dev)
     broken = deepcopy(base)
-    broken["services"]["migrate"]["command"] = ["true"]
-    assert "migrate must run alembic upgrade head" in check_compose_runtime(broken, dev)
+    broken["services"]["migrate"]["command"] = ["alembic", "upgrade", "head"]
+    assert "migrate must check the application role before alembic upgrade head" in (
+        check_compose_runtime(broken, dev)
+    )
 
 
 def test_compose_drill_rejects_failed_running_or_implicit_migrations():
     inspection = {
         "State": {"Status": "exited", "ExitCode": 0},
-        "Config": {"Cmd": ["alembic", "upgrade", "head"], "Env": ["HEALTHOS_MIGRATE_ON_START=0"]},
+        "Config": {"Cmd": MANAGED_MIGRATION_COMMAND, "Env": ["HEALTHOS_MIGRATE_ON_START=0"]},
     }
     verify_completed_migration(inspection)
     for state in ({"Status": "running", "ExitCode": 0}, {"Status": "exited", "ExitCode": 1}):

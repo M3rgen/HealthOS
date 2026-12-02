@@ -158,7 +158,7 @@ class Front:
         # In arrival order, with the timer that ends each one's time to show the bearer.
         self._waiting: dict[ServerConnection, asyncio.TimerHandle] = {}
         # Taken once: a chat from another version is refused by the policy fingerprint first.
-        self.thread_params = chat_thread_params()
+        self.thread_params = chat_thread_params(config.get("plugin_capabilities"))
 
     @property
     def waiting(self) -> int:

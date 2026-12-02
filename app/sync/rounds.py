@@ -20,3 +20,6 @@ class SyncRun:
 class FetchTiming:
     round_started: datetime
     fetched_since: datetime | None
+    # The attempt's last page held Google's response maximum without a continuation
+    # (app.google_health.pagination.may_be_cut_short): it cannot show deletions.
+    cut_short: bool = False

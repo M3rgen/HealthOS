@@ -11,9 +11,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime
 
-from app.apple.export_xml import ExportFormatError, ExportParser
-from app.apple.export_zip import DEFAULT_MAX_OUTPUT, LOCAL_HEADER, PIECE, ZipExportReader
-from app.apple.records import AppleRecord
+from .export_xml import ExportFormatError, ExportParser
+from .export_zip import DEFAULT_MAX_OUTPUT, LOCAL_HEADER, PIECE, ExportTooLarge, ZipExportReader
+from .records import AppleRecord
 
 ZIP, XML = "zip", "xml"
 _BOM = b"\xef\xbb\xbf"
@@ -26,7 +26,7 @@ def detect_format(head: bytes) -> str | None:
     """``"zip"``, ``"xml"`` or None (neither) from a file's first bytes."""
     if head.startswith(LOCAL_HEADER):
         return ZIP
-    text = head[len(_BOM) :] if head.startswith(_BOM) else head
+    text = head.removeprefix(_BOM)
     text = text.lstrip(b" \t\r\n")
     if text.startswith(_XML_STARTS):
         return XML
@@ -87,12 +87,27 @@ class ExportUpload:
 
     def iter_feed(self, chunk: bytes) -> Iterator[list[AppleRecord]]:
         self.bytes_in += len(chunk)
-        if self._format is None:
-            self._head += chunk
-            if len(self._head.lstrip(b" \t\r\n" + _BOM)) < _DETECT_BYTES:
+        if self._format is not None:
+            yield from self._pass(chunk)
+            return
+        view = memoryview(chunk)
+        for offset in range(0, len(view), PIECE):
+            self._head.extend(view[offset : offset + PIECE])
+            if len(self._head) < _DETECT_BYTES:
                 return
-            chunk = self._start()
-        yield from self._pass(chunk)
+            # Only XML can have a BOM or leading whitespace. Give that prefix to Expat
+            # as it arrives, keeping its line positions and a bounded detection buffer.
+            head = bytes(self._head)
+            token = head.removeprefix(_BOM) if not self.xml_bytes else head
+            token = token.lstrip(b" \t\r\n")
+            prefix_length = len(head) - len(token)
+            if prefix_length:
+                self._xml(head[:prefix_length])
+                self._head = bytearray(token)
+            if len(self._head) >= _DETECT_BYTES:
+                yield from self._pass(self._start())
+                yield from self._pass(view[offset + PIECE :])
+                return
 
     def iter_close(self) -> Iterator[list[AppleRecord]]:
         if self._format is None:
@@ -106,13 +121,13 @@ class ExportUpload:
         head = bytes(self._head)
         self._head = bytearray()
         self._format = detect_format(head)
-        if self._format is None:
+        if self._format is None or (self.xml_bytes and self._format != XML):
             raise ExportFormatError("not an Apple Health export (.zip or .xml)")
         if self._format == ZIP:
             self._zip = ZipExportReader(max_output=self._max_output)
         return head
 
-    def _pass(self, chunk: bytes) -> Iterator[list[AppleRecord]]:
+    def _pass(self, chunk: bytes | memoryview) -> Iterator[list[AppleRecord]]:
         if not chunk:
             return
         if self._zip is not None:
@@ -122,6 +137,10 @@ class ExportUpload:
         for offset in range(0, len(chunk), PIECE):
             yield self._xml(chunk[offset : offset + PIECE])
 
-    def _xml(self, piece: bytes) -> list[AppleRecord]:
+    def _xml(self, piece: bytes | memoryview) -> list[AppleRecord]:
         self.xml_bytes += len(piece)
+        if self.xml_bytes > self._max_output:
+            raise ExportTooLarge(
+                "export.xml exceeds the output limit", reason="output", limit=self._max_output
+            )
         return self._parser.feed(piece)

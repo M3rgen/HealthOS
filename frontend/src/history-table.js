@@ -20,7 +20,7 @@ const sourceMetrics = {
   spo2: [t.history.metrics.spo2, value => percent(value)],
 };
 /** @typedef {import('./state.js').DayRow} DayRow */
-/** @param {DayRow} row @param {string} metric @returns {{source: string, label?: string, value: number | null}[]} */
+/** @param {DayRow} row @param {string} metric */
 const alternativesOf = (row, metric) => row.sources?.[metric]?.alternatives ?? [];
 /** A text badge (never colour alone) naming the shown source, only when another source disagrees. @param {DayRow} row @param {string} metric */
 function sourceBadge(row, metric) {
@@ -28,11 +28,17 @@ function sourceBadge(row, metric) {
   if (!shown || !alternativesOf(row, metric).length) return '';
   return ` <span class="source-badge">${escape(sourceLabel(shown.source, shown.label))}</span>`;
 }
+/** @param {number | null | undefined} value @param {import('./state.js').HrvDefinition} [definition] */
+function hrvBadge(value, definition) {
+  if (value == null || definition !== 'SDNN') return '';
+  return ` <span class="source-badge hrv-definition" role="img" tabindex="0" aria-label="${escape(t.history.sdnn)}" title="${escape(t.history.sdnn)}">SDNN</span>`;
+}
 /** @param {DayRow} row */
 function alternativesText(row) {
   return Object.entries(sourceMetrics)
     .flatMap(([metric, [label, format]]) =>
-      alternativesOf(row, metric).map(alt => `${label}: ${escape(sourceLabel(alt.source, alt.label))} ${format(alt.value)}`),
+      alternativesOf(row, metric).map(alt => `${label}: ${escape(sourceLabel(alt.source, alt.label))} ${format(alt.value)}` +
+        (metric === 'hrv_ms' ? hrvBadge(alt.value, alt.hrv_definition) : '')),
     )
     .join(' · ');
 }
@@ -57,7 +63,8 @@ function dayRow(row) {
     <td>${num(row.steps)}${sourceBadge(row, 'steps')}</td>
     <td>${duration(row.sleep_seconds)}${sourceBadge(row, 'sleep_seconds')}</td>
     <td>${escape(measured(row.resting_bpm, value => bpm(num(value))))}${sourceBadge(row, 'resting_bpm')}</td>
-    <td>${escape(measured(row.hrv_ms, value => ms(num(value, 1))))}${sourceBadge(row, 'hrv_ms')}</td>
+    <td>${escape(measured(row.hrv_ms, value => ms(num(value, 1))))}${sourceBadge(row, 'hrv_ms')}` +
+    hrvBadge(row.hrv_ms, row.hrv_definition) + `</td>
     <td>${escape(measured(row.spo2, value => percent(value)))}${sourceBadge(row, 'spo2')}</td>
     <td><span class="dot ${escape(statusTone(row))}">${escape(states[row.status ?? ''] ?? t.history.unknownStatus)}</span>${toggle}</td>
   </tr>${subRow}`;

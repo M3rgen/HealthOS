@@ -1,15 +1,8 @@
-"""The common shape of an Apple Health record, whichever way it came in.
+"""Common raw record identity and canonical content hashes for Apple export and HAE.
 
-Both ways in produce ``AppleRecord`` values: the streaming ``export.xml`` parser
-(app/apple/export_xml.py, channel ``export``) and the Health Auto Export payload parser
-(app/apple/hae.py, channel ``hae``). The archive (app/services/apple_archive.py) stores each
-one in ``apple_raw_records`` and normalization (app/services/apple_normalize.py) turns it into
-rows of the shared normalized tables with ``provider = 'APPLE'``.
-
-``key`` is the record's identity inside its channel and kind; ``body`` is the record as
-received (attributes of an XML element, or a JSON data point), JSON-safe. A record received
-again with the same body is the same version (``body_sha256``); the same key with another body
-is a newer version (Health Auto Export re-sends a running day total with a larger value).
+An unchanged body has the same version hash. A resent HAE daily total can keep its
+identity while its content changes. The normalized projections keep these identities
+as provenance.
 """
 
 from __future__ import annotations
@@ -34,7 +27,7 @@ HAE_METRIC = "hae-metric"  # Health Auto Export data.metrics[].data[] point
 HAE_WORKOUT = "hae-workout"  # Health Auto Export data.workouts[] item
 KINDS = (QUANTITY, CATEGORY, RECORD, WORKOUT, ACTIVITY_SUMMARY, HAE_METRIC, HAE_WORKOUT)
 
-# Field limits of apple_raw_records (app/models/apple.py).
+# Field limits of the historical Apple raw record columns.
 TYPE_LENGTH = 128
 TEXT_LENGTH = 255
 
@@ -86,9 +79,9 @@ def parse_apple_date(value: object) -> datetime | None:
         zone = f"{zone[:3]}:{zone[3:]}"
     try:
         parsed = datetime.fromisoformat(f"{match.group('date')}T{match.group('time')}{zone}")
-    except ValueError:
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    return parsed.astimezone(UTC)
 
 
 _DEVICE_FIELD = re.compile(r"(?:^|,)\s*(name|model|manufacturer|hardware|software):([^,>]*)")

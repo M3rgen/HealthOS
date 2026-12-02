@@ -16,7 +16,7 @@ from app.models.health import OxygenSaturation
 from app.models.raw_versions import RawHealthDataVersion
 from app.models.state import RawHealthData
 from app.parsers.google_daily import daily_spo2
-from app.services.interpretation import canonical_daily, google_daily_readers
+from app.services.interpretation import canonical_daily, google_summary_values
 from app.services.synchronization import coverage_raw
 
 KIND = "daily-oxygen-saturation"
@@ -59,7 +59,7 @@ async def test_daily_spo2_precedence_in_every_reader(
     sessions, monkeypatch, fields, selected, expected, reverse
 ):
     observed = {
-        module: [] for module in (parser, google_daily_readers, coverage_raw, canonical_daily)
+        module: [] for module in (parser, google_summary_values, coverage_raw, canonical_daily)
     }
 
     def traced(module):

@@ -32,8 +32,12 @@ STUB = """#!/bin/sh
 echo "{name} $*" >> "$STUB_LOG"
 case "{name} $*" in
   "docker compose version --short") echo 2.30.0 ;;
+  "docker compose"*" config --format json") echo '{"services":{"app":{}}}' ;;
   "docker info --format"*) echo 27.3.1 ;;
   "docker context show") echo default ;;
+  "docker build --quiet ."*) printf 'sha256:%064d\\n' 0 ;;
+  "docker run --rm --network none --log-driver none"*"healthos apple-token --file "*)
+    printf 'synthetic-only-token-%022d\\n' 0 ;;
   "git --version") echo "git version 2.45.0" ;;
   "git clone"*|"git -C"*) exit 1 ;;
   "age-keygen -o"*) printf 'AGE-SECRET-KEY-1SYNTHETIC\\n' > "$2" ;;
@@ -83,6 +87,7 @@ MANAGED = {
     "APPLE_RECEIVER_TOKEN_HOST_GID",
     "APPLE_RECEIVER_ENDPOINT_URI",
     "CODEX_BRIDGE_TOKEN",
+    "HEALTHOS_PROFILE_SEX",
 }
 
 
@@ -107,7 +112,13 @@ class Sandbox:
             shutil.copy2(path, self.repo / path.name)
         shutil.copytree(ROOT / "deploy", self.repo / "deploy")
         (self.repo / "scripts").mkdir()
-        for name in ("backup.sh", "restore.sh"):
+        for name in (
+            "backup.sh",
+            "backup_env.sh",
+            "backup_files.py",
+            "restore.sh",
+            "write_backup_status.py",
+        ):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         self.home = tmp_path / "home"
         self.home.mkdir()
@@ -179,7 +190,7 @@ def box(tmp_path: Path) -> Sandbox:
 
 def assert_secrets(values: dict[str, str]) -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", values["POSTGRES_PASSWORD"])
-    # The app role's password: without it provision-app-role stops and the app never starts.
+    # Managed migrations require the restricted role's password.
     assert re.fullmatch(r"[0-9a-f]{64}", values["POSTGRES_APP_PASSWORD"])
     assert values["POSTGRES_APP_PASSWORD"] != values["POSTGRES_PASSWORD"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{43,}", values["APP_UI_TOKEN"])
@@ -427,7 +438,7 @@ def test_real_run_creates_env_and_rerun_keeps_secrets_but_follows_mode(box):
     assert third.returncode == 0 and len(box.backups()) == 1 and "not modified" in third.stdout
 
 
-PREVIEW_MARKER = "# install.sh --dry-run: the .env it would write. Not used by Docker.\n"
+PREVIEW_MARKER = "# install.sh --dry-run: the .env it would write. For installer preview only.\n"
 
 
 def test_dry_run_preview_matches_a_complete_env(box):
@@ -617,6 +628,15 @@ def test_compose_overrides_mount_secrets_read_only():
         assert app["environment"][f"{variable}_FILE"] == target
         assert app["group_add"] == [f"${{{variable}_HOST_GID:-10001}}"]
         assert "ports" not in app
+        if "apple" in name:
+            assert mount["bind"]["create_host_path"] is False
+            assert (
+                app["environment"]["APPLE_RECEIVER_ENABLED"] == "${APPLE_RECEIVER_ENABLED:-false}"
+            )
+            assert (
+                app["environment"]["APPLE_RECEIVER_ENDPOINT_URI"]
+                == "${APPLE_RECEIVER_ENDPOINT_URI:-}"
+            )
 
 
 @pytest.mark.skipif(not IS_MAC, reason="launchd agents are installed on macOS only")
@@ -715,7 +735,7 @@ def test_backup_script_prefers_a_python_that_can_publish_metadata(tmp_path):
     calls = log.read_text().splitlines()
     assert not [call for call in calls if call.startswith("old ")]
     assert any("write_backup_status.py" in call for call in calls)
-    assert any("backup_files publish" in call for call in calls)
+    assert any("backup_files.py publish" in call for call in calls)
     assert (tmp_path / "metadata" / "status.json").is_file()
     assert Path(result.stdout.strip()).read_bytes() == b"PGDMP-synthetic\n"
 
@@ -1337,11 +1357,13 @@ def test_backup_script_falls_back_to_the_old_key_path(tmp_path):
 
 
 def test_an_older_env_without_the_app_role_gets_no_app_password(box):
-    # Such an install keeps connecting as the owner; a password for a role it does not use
-    # would only make DATABASE_URL wrong.
+    # The installer preserves the owner's settings and waits for an explicit restricted role.
     (box.repo / ".env").write_text("POSTGRES_PASSWORD=" + "a" * 64 + "\n")
     result = box.run(*DRY, "--platform", HOST_PLATFORM, "--sources", "none")
     assert result.returncode == 0, result.stdout + result.stderr
     values = parse_env(box.repo / ".env.dry-run")
     assert "POSTGRES_APP_PASSWORD" not in values
     assert values["POSTGRES_PASSWORD"] == "a" * 64
+    assert "POSTGRES_APP_USER is required before migration" in result.stdout
+    assert "POSTGRES_APP_PASSWORD is required before migration" in result.stdout
+    assert "$ docker compose up -d --build" not in result.stdout

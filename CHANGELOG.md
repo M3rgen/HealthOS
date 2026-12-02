@@ -6,8 +6,250 @@ in this file when they were made; the 0.2 entry was written afterwards from the 
 
 > **Version numbers were reset once.** From October 3, 2026 the project's early snapshots were
 > labelled 0.5.0. On October 23, 2026 the numbering was restarted at 0.2 and 0.5.0 was retired.
-> There is no 0.3, 0.4 or 0.5 release: 0.2 is newer than every snapshot labelled 0.5.0, and the
-> releases since are 0.2.1, 0.2.2 and so on.
+> There is no 0.4 or 0.5 release: 0.2 is newer than every snapshot labelled 0.5.0, and the
+> releases since are 0.2.1, 0.2.2 and so on up to 0.2.5, followed by 0.3.0.
+
+## [0.3.0] - 2026-11-29
+
+Faster cold starts, one card per physical device, steadier Google deletion marks, Apple Health
+as a built-in source and guided installers. Daily steps, the month table and the step history
+read from hour packets of the raw step documents; the Overview's reads are warmed at start-up;
+a sync notes unchanged records in a separate sightings table instead of rewriting their raw rows;
+and the coverage report reads hour cells. **Cihazlarım** shows one card per physical device, and
+the "Data types" panel left System › **Eşitleme**. A Google list cut at the response maximum no
+longer marks records deleted and its window is fetched again in halves, a source stream that a
+complete fetch left out entirely is held back, and a minute or sample record is marked deleted
+only on its second complete miss a day later. Everything here was merged after v0.2.5 was
+published; 0.2.5.1 was an unpublished interim number and its changes are listed here.
+
+- A minute or sample record (activity level, steps, distance, heart rate) is marked deleted at
+  the source only when two complete fetches at least 24 hours apart both left it out and nothing
+  returned it in between. Google leaves records it still holds out of complete answers: a
+  complete, paginated answer sometimes omits minute records that a later fetch returns, and each
+  such answer marked them deleted until then. Migration
+  `20261128_0053_pending_misses` adds `raw_health_data_pending_misses`, where the deletion check
+  notes a first miss; storing a page writes nothing there. A real deletion of such a record now
+  shows a day later; sleep and exercise records, which carry their own Google id, are still
+  marked at once. The migration waits at most five seconds for an open sync and its downgrade
+  drops only the notes ([source deletions](docs/reference/sync.md#source-deletions)).
+- A Google list answer cut at the response maximum without a continuation no longer marks
+  records deleted: Google returns at most 5,000 records per answer, and a last page of exactly
+  that size may lack a continuation and leave older records out, which were then marked deleted
+  although Google still held them. Such a window is now fetched again in halves, older first, down to one hour and at most
+  32 extra requests per round; a half that comes back whole marks and unmarks in its own range,
+  and the cut round's receipt ends failed (`ResponseCutShort`), so it never counts as coverage
+  or catch-up evidence ([source deletions](docs/reference/sync.md#source-deletions)).
+- A complete fetch that left out a whole source stream (a watch's records missing for hours,
+  then back) no longer marks that stream's rows deleted while the stream was returned anywhere
+  within three days (`SOURCE_DELETIONS_SOURCE_SILENT`); a stream silent for longer is marked by
+  the next complete fetch. Records that carry a Google id are unaffected. No migration.
+- At start-up and every `OVERVIEW_WARM_INTERVAL_MINUTES` (default 10, `0` turns it off) the app
+  reads what the Overview asks for first and rolls the reads back, so the first visit after a
+  restart or the nightly backup finds those pages warm. The first dashboard load waits up to
+  75 s instead of failing at 20 s; the API read limit stays 60 s
+  ([configuration](docs/reference/config.md)).
+- **Cihazlarım** shows one card per physical device: the source records of one watch, of Apple
+  Health relayed by Google and of the Google account join one card that names its connection
+  and lists the records it holds. `GET /api/devices` adds `groups`; `devices` is unchanged.
+- Removed the "Data types" table from System › **Eşitleme**, together with its tab; the sync
+  endpoints are unchanged.
+- Read the dashboard's daily steps, the month table and the step history from disposable UTC
+  hour packets of the current raw step documents instead of one random archive page per
+  record, the cause of slow cold starts on rotating disks. Migration
+  `20261128_0050_step_projection` adds `google_step_hours`, its fill state and invalidation
+  triggers; it changes no existing row, waits at most five seconds for an open sync and its
+  downgrade drops only the packets. The `derived-refresh` job fills the packets newest hours
+  first, about 20 seconds per run, and repairs hours that writes have changed; until an hour is
+  filled and current, reads use the raw archive as before and return the same values. A record
+  returned unchanged does not invalidate packets. The effect on the production disk has not
+  been measured yet ([step packets](docs/reference/heart-projection.md#google-step-packets)).
+- A sync no longer rewrites the raw rows of records Google returns unchanged. Each such rewrite
+  only moved `last_seen_at` and `updated_at`, yet moved the row to a random place in
+  `raw_health_data`, which scattered recent rows over the whole table (the main cost of cold
+  reads) and wrote far more WAL. Migration `20261128_0051_raw_seen` adds `raw_health_data_seen`,
+  where the writer notes such sightings; every reader of a last sighting (deletion marking,
+  identity resolution and backfill, the daily summary order, FIT uploads, the history view,
+  archive imports) takes the later of the two values, so what is marked deleted and which
+  record counts as returned last do not change. The connection panel's latest write also counts
+  pages returned unchanged. The migration waits at most five seconds for an open sync; a
+  one-time `CLUSTER` in a maintenance window, after at least one night with this release, puts
+  the existing rows in order ([runbook](docs/RUNBOOK.md#reorganize-the-raw-archive-once)).
+- The coverage report (`GET /api/sync/coverage`, System › Kapsama) reads the data types without a
+  metric adapter from disposable UTC-hour cells instead of one random archive page per record:
+  a cold 7-day page fell from 110 to 12 seconds and a 31-day page from 288 to 11 seconds on a
+  copy of the archive with a simulated rotating disk, with the same responses. Migration
+  `20261128_0052_coverage_cells` adds `coverage_hours`, `coverage_sources`, `coverage_dirty`,
+  their fill state and invalidation triggers that lock nothing; it changes no existing row,
+  waits at most five seconds for an open sync and its downgrade drops only the cells. The
+  `derived-refresh` job fills them newest hours first and rebuilds hours that writes changed;
+  until a window is filled and current, and for zones whose day does not start on a whole UTC
+  hour, the report reads the raw archive as before. Steps, sleep, heart rate and the metric
+  types stay on the raw reader; the step coverage now reads only the step intervals that meet
+  the window (127 to 58 seconds cold). Source regimes are listed by their earliest record, then
+  by fingerprint ([coverage cells](docs/reference/heart-projection.md#coverage-hour-cells)).
+- Documented where direct Apple Health data appears in the dashboard and Umay and which
+  analytics and evidence queries use the Google archive.
+- Updated the plugin standard to describe the SDK, commands and local API in this tree.
+- Show the full-access warning before plugin installation and update approvals in Turkish
+  and English, including for plugins that declare no access.
+- Require a nonempty evidence list for numeric plugin metric results.
+- Show what changes between the installed and candidate plugin declarations before update approval.
+- Added SDK reads for selected resting heart rate, HRV and sleep sessions, with append-only
+  metric versions readable through the SDK and local CLI after the plugin is removed.
+- Added SDK reads for daily `steps` and `spo2` using the dashboard's selected values.
+  SpO₂ distinguishes a reported daily average from the direct Apple mean at distinct times.
+  Apple step evidence includes all records accepted into the selection. A projection
+  witness identifies a normalized input when its physical raw version cannot be proven.
+- Daily plugin readers can declare their measures. Combined health reads issue receipts
+  for core winners and for supported plugin winners, with the reader's release origin
+  and a witness for its declared value. An unlabelled HRV or SpO₂ winner, a plugin sleep
+  total in a session read, an unavailable required reader or a required reader owned by
+  the caller returns an error for the entire window.
+- Run each enabled plugin in a child process for fault containment. The worker runs as the
+  same user with full access. A terminal serving-worker fault withdraws the plugin and writes
+  a marker for recovery on the next managed startup. Re-enabling a failed plugin requires
+  operator approval. Orderly stops and planned restarts keep healthy plugins enabled.
+  `healthos plugin status` reads recorded state without running plugin Python. Local `import`
+  and `replay` use short-lived workers alongside the web app and return `safe_mode_active`
+  in safe mode. Status and core repair remain available.
+- Recheck the installed reader's recorded eligibility and release on each request. The
+  measured warm history request used 9 database reads, up from 6.
+- Return bounded SQL results through the plugin SDK. Oversized results roll back their transaction.
+- Added `healthos plugin outcome-unknown` and `healthos plugin reopen-outcome` for retained
+  receipts. Local imports report fixed worker diagnostics and the receipt ID when available.
+- Show unavailable plugin readers in the dashboard and devices screens. Their API responses
+  can include `unavailable_readers` with the affected plugin IDs and reason codes.
+- Report terminal worker faults and unconfirmed stops with fixed codes. The installed view
+  shows failed plugins and how to enable them again. A candidate that fails both `START`
+  and `STOP` has a `stop_failed` audit warning under the same operation ID.
+- Use the reviewed registry and publisher when binding receiver ownership after re-enrollment.
+
+- Apple Health weight can fill the dashboard profile when it is newer than existing
+  measurements. Apple steps and sleep can combine proven disjoint coverage across devices
+  or delivery channels, while competing coverage is counted once.
+  [Apple Health](docs/reference/apple.md#apple-health)
+- The history table marks SDNN values in the HRV column and in the list of other sources.
+
+- Added guided English and Turkish installers for Linux, Raspberry Pi, NAS, cloud VPS, macOS
+  and Windows PowerShell 5.1 or 7. They set up Compose, select built-in sources with
+  `HEALTHOS_SOURCES`, generate missing secrets and offer encrypted backups, autostart and
+  the Umay bridge. They ask for the profile's sex, with skip as the default.
+  [Installation](docs/INSTALL.md) · [Türkçe](docs/INSTALL.tr.md) · [Agent guide](docs/AI_INSTALL.md)
+
+- Re-running either installer keeps existing secrets and saves an owner-only copy of a changed
+  `.env`. Host jobs use systemd, launchd or Windows Task Scheduler. Earlier installations can
+  keep their checkout and data while the installer copies legacy settings and keys and updates
+  the host jobs. [Legacy installer paths](docs/INSTALL.md#updating-an-install-from-022-or-earlier-the-old-name-healtos)
+
+- Installer CI checks Unix and PowerShell scripts, exercises macOS and Windows, and adds
+  Linux Docker trial and full-mode checks and Windows PowerShell 5.1 dry runs.
+
+- Both installers flag unverified sources in the source plan, including existing checkouts
+  with a non-default or missing Git origin. On Windows the installer tightens an existing
+  `.env` file's access list before replacing its contents.
+
+- Commit and tag verification require a clean worktree, including for an existing checkout
+  in a dry run. The Compose check also flags unsupported network modes and non-bridge,
+  external or host-named networks. The installation guides explain how to rotate an Apple
+  receiver token captured in a terminal recording.
+
+- The systemd backup unit points GPG to the service runtime directory in system and user modes.
+  The installer also rejects unsupported checkout paths when rendering units.
+  Restore drill instructions cover the privileges used to run backup SQL and limit the drill to
+  backups you made.
+
+- System backups check every checkout script they execute and require a trusted
+  system Python 3.11+ in `/usr/bin`. On upgrade, reinstall the system units and reload
+  systemd. An existing installation with writable or non-root scripts, symlinks on
+  the checked paths, or only a checkout Python can now be refused. Use a trusted
+  root-owned installation with system Python, or use the user units.
+  Both Unix status writers refuse unsafe lock files and preserve their contents.
+  [Deployment](docs/DEPLOYMENT.md#8-encrypted-backups)
+
+- Added Apple Health as a built-in source. With `HEALTHOS_SOURCES=apple`, import Health app
+  ZIP or XML exports from My devices or the CLI. Reimporting preserves existing versions and
+  adds missing records. An interrupted import keeps committed batches, and concurrent Apple
+  imports and replay are serialized by a shared lock, with a busy upload returning HTTP 409.
+  [Apple Health](docs/reference/apple.md#apple-health)
+
+- Added an opt-in Apple Health phone receiver with a dedicated bearer file, exact HTTPS
+  endpoint and per-worker limits. It archives the original body once and shares the Apple
+  writer lock with file imports and replay. The receiver has yet to be tested with a physical
+  phone or a live tunnel. [Apple phone receiver](docs/reference/apple.md#phone-receiver)
+
+- Direct Apple Health readings share the `HEALTH_KIT` source code with the Google relay. The
+  relay has priority within that source, and direct readings fill gaps. Sleep fragments from
+  one Apple source and channel less than one hour apart form one session assigned to its
+  local ending day. [Source precedence](docs/reference/source-precedence.md#apple-health)
+
+- Heart charts keep every sample from the winning reader, including simultaneous observations
+  from different devices. The configured source precedence applies with Apple enabled or
+  disabled. Apple sleep summaries without an asleep quantity contribute no daily total.
+
+- Apple replay and delivery reconcile obsolete projections after corrections. Daily phone
+  step buckets use the source's civil day and replace overlapping timed readings from the
+  same device. Revised sleep summaries with the same end count once. Apple SDNN uses
+  milliseconds and is identified separately from RMSSD in dashboard responses. Workout
+  alternatives require direct overlap with their primary.
+  [Apple Health](docs/reference/apple.md#apple-health)
+
+- Apple phone deliveries have separate authorized and unauthorized quotas. Private Apple
+  status shows safe delivery counters. File imports reject excessively deep XML records
+  and finalize failed receipts while preserving committed batches.
+
+- Apple phone body reception times out after 120 seconds and releases its delivery slot.
+  Private Apple status counts stored bodies awaiting processing. The local
+  `healthos apple-replay-pending` command processes them using their original headers.
+  [Apple phone receiver](docs/reference/apple.md#phone-receiver)
+
+- Online upgrades from v0.2.2 through v0.2.5 translate recognized historical Apple stamps,
+  including on installations without Apple Health data. The upgrade preserves intact archives
+  in place and stops before writing if the historical stamp or archive fails validation.
+  [Upgrade from v0.2.2–v0.2.5](docs/RUNBOOK.md#upgrade-from-v022v025)
+
+- Online SQLite upgrades roll back schema and revision changes together on failure.
+  PostgreSQL migration writers take a database-scoped session lock that survives
+  concurrent index builds. Managed Compose now checks the restricted application role
+  settings before running Alembic. SQLite archive refusals point to the stored definitions
+  and the [migration guide](docs/MIGRATIONS.md#sqlite-archive-definition-checks).
+
+- Online upgrades that run revision `0048` from a core or bridge stamp now refuse partial or
+  changed Apple archives before writing. Historical translation and archive adoption on
+  PostgreSQL now require all three Apple ID sequences to be logged.
+
+- Cleaned up SQLAlchemy 2.1 usage in the Apple archive and readers. They use result rows
+  directly, and archive writes prepare required fields before queries that may autoflush.
+
+- Explicitly disabled FastAPI's built-in OpenTelemetry, including automatic exporter setup.
+
+- Updated FastAPI 0.141.1 → 0.163.1, asyncpg 0.31.0 → 0.32.0, pytest-asyncio 0.26.0 → 1.5.0,
+  ESLint 10.13.0 → 10.15.0, Playwright 1.64.1 → 1.65.1, Marked 18.0.14 → 18.2.1 and
+  DOMPurify 3.4.17 → 3.4.18. The frontend build image and CI pin Node.js 24.22.2 → 26.13.1.
+  The uv image and CI pin uv 0.13.6 → 0.13.9. Dependabot ignores Python image major and minor updates.
+
+- The 3D body on the overview page is now one of two new realistic figures, male or female, in
+  place of the MakeHuman figure; only the shown figure is downloaded (about 0.93 MB or 1.15 MB
+  instead of 1.43 MB). Each figure maps height, weight, body fat and muscle onto its own basis, with
+  each shape's weight taken from its measured volume; the mapping is approximate and keeps the
+  lean-and-untrained corner and the woman's most muscular shape within believable limits. The
+  figure casts a floor shadow but no shadow onto itself. The figure asset budget now counts both
+  files (ceiling raised to 2,680,000 B). Both figures and their textures are covered by the
+  project's MIT licence, including for commercial use ([licence note](frontend/public/models/LICENSE.md)).
+
+- The profile has a sex field: `Kadın`, `Erkek` or `Belirtilmedi` (not set), under the body figure
+  on the overview, stored on the server and shared by every device (`GET`/`PUT /api/profile`). A
+  fresh installation has no answer and nothing guesses one. It picks the body figure (male while
+  not set). `HEALTHOS_PROFILE_SEX=male|female` answers it at deployment, for an installer; it is
+  applied at start-up only while the profile has never been answered, so a choice made in the
+  dashboard is never replaced ([configuration](docs/reference/config.md)).
+
+Upgrade notes:
+
+- Migration `20261120_0042` adds the single-row `user_profile` table and nothing else: no
+  existing table is read or locked, so it takes moments. Downgrading past it is refused once the
+  profile has been answered ([notes](docs/MIGRATIONS.md#user-profile--20261120_0042)). The
+  migration, its tests and the integration suite ran on PostgreSQL 17; the full unit suite did not
+  run there.
 
 ## [0.2.5] - 2026-11-17
 
@@ -554,9 +796,8 @@ Upgrade notes:
   rebuild the image as usual; a native install picks up the new name with `uv sync`.
 - Names a running installation depends on are unchanged: the container user, the default
   webhook subscriber id (`GOOGLE_HEALTH_WEBHOOK_SUBSCRIBER_ID`), the `service` field of
-  `/health`, and the systemd unit names in `deploy/systemd/` (always `healthos-*`). launchd
-  agents exist only in the guided installer of the published release, which is not part of this
-  source tree; it replaces its old `org.healtos.*` agents (below).
+  `/health`, and the systemd unit names in `deploy/systemd/` (always `healthos-*`). the guided
+  installer replaces its old `org.healtos.*` launchd agents (below).
 
 Changed:
 
@@ -564,7 +805,7 @@ Changed:
   `M3rgen/HealthOS`; the old URLs redirect). Browser preferences and uploaded appearance images
   stored under the old `healtos` names are carried over automatically on first load; the old
   copies are left in place.
-- Installations made with the guided installer (GitHub release; not in this source tree) are
+- Installations made with the guided installer are
   carried over by running the installer again: settings and key directories under the old name
   are copied to the new one and the originals kept, and the old `org.healtos.*` launchd agents are replaced, their plists
   kept as `.bak-<UTC stamp>` files.
@@ -581,78 +822,6 @@ Added:
   README's privacy section carries the short version.
 
 ## [0.2.2] - 2026-11-07
-
-### Changed
-
-- The product name, misspelled "HealtOS" up to 0.2.2, is spelled **HealthOS** everywhere: in the
-  application, the dashboard, the installers, their scripts and the documentation. The repository
-  is `M3rgen/HealthOS` (old GitHub links redirect). Browser preferences and uploaded appearance
-  images stored under the old `healtos` names are carried over automatically on first load; the
-  old copies are left in place.
-- Installed machines keep working when the installer is run again; no data, key or backup is
-  moved or deleted
-  ([details](docs/INSTALL.md#updating-an-install-from-022-or-earlier-the-old-name-healtos)):
-  an existing `~/healtos` checkout stays the default while there is no `~/healthos`; files in
-  `~/.config/healtos`, `~/Library/Application Support/HealtOS` and `%APPDATA%\HealtOS` are copied
-  (mode 600 / owner-only ACL) to the `healthos` / `HealthOS` directories and the originals kept;
-  `backup.sh` and `backup.ps1` fall back to the old key path while the new one is missing; the
-  launchd agents `org.healtos.*` are replaced by `org.healthos.*` (old plists kept as
-  `.bak-<UTC stamp>`); the Windows tasks `\HealtOS\HealtOS …` are replaced by
-  `\HealthOS\HealthOS …`; `HEALTOS_REPO_URL` still works, with a note, next to the new
-  `HEALTHOS_REPO_URL`. The installer version marker is now `HEALTHOS_INSTALLER_VERSION`.
-
-## [0.2.2] - 2026-11-07
-
-### Installation
-
-Added: a guided, bilingual (English / Türkçe) installer for every platform
-([docs/INSTALL.md](docs/INSTALL.md), Turkish: [docs/INSTALL.tr.md](docs/INSTALL.tr.md)).
-
-- `install.sh` (Linux, Raspberry Pi, NAS, cloud VPS, macOS; also macOS's bash 3.2) and
-  `install.ps1` (Windows PowerShell 5.1 and PowerShell 7) take the same options (`--platform`,
-  `--mode trial|full`, `--sources google,garmin,apple|none`, `--dir`, `--ref`, `--backups`,
-  `--autostart`, `--umay`, `--yes`, `--dry-run`, `--no-start`, …) and the same exit codes (0 ok,
-  1 failed step, 2 bad arguments or unsupported environment). One-line bootstrap with
-  `curl … | bash` or `irm … | iex`; outside a checkout the installer clones the repository at
-  `--ref` (default `main`).
-- The wizard lists every platform with a note each: Linux server / VM (default and preselected),
-  Raspberry Pi / ARM64 (64-bit OS only), NAS (Synology, QNAP, Unraid, TrueNAS SCALE), macOS
-  (Docker Desktop, OrbStack or Colima), Windows 10/11 (Docker Desktop with WSL 2) and cloud VPS.
-  On macOS and Windows it preselects the detected host.
-- Data sources are configured in the same run: Google Health API v4 (client ID and secret, a
-  generated Fernet key, the redirect URI printed), Garmin Connect Personal API (`GARMIN_ENABLED`,
-  key file mounted read-only through the new `docker-compose.garmin.yml`), Apple Health
-  (`export.zip` upload needs nothing; the Health Auto Export receiver stays off unless chosen,
-  and then gets its token file and the new `docker-compose.apple.yml` mount), or none.
-- `trial` mode adds the development override; `full` mode lists the production values that are
-  still missing before anything starts. The Compose files are selected through `COMPOSE_FILE` in
-  `.env`, so plain `docker compose …` uses the same files afterwards.
-- `.env` is copied to `.env.bak-<UTC stamp>` before every change; then missing or empty keys are
-  filled, `COMPOSE_FILE` follows the current choices and a chosen source's `GARMIN_ENABLED` /
-  `APPLE_RECEIVER_ENABLED` is turned from `false` to `true`. An existing secret is never replaced
-  and only the few values listed in [docs/INSTALL.md](docs/INSTALL.md#what-the-installer-changes-and-what-it-never-does) can change. A re-run keeps the previous mode unless `--mode` is given, and an explicit `--garmin-key-file` that does not exist fails with exit code 2. Secrets are generated
-  without Python on the host. The installers never run `docker compose down -v`, never remove a
-  volume and never delete a backup or any other file; running them again is safe.
-- Host jobs on every OS: the daily encrypted backup (systemd timer on Linux, launchd agent on
-  macOS, Task Scheduler task with the new `scripts/backup.ps1` and `scripts/restore.ps1` on
-  Windows; same semantics as `scripts/backup.sh`: kept forever, free-space guard,
-  `last-backup-status.json`), autostart after a reboot, and the optional Umay bridge as a
-  service (systemd unit, launchd agent or scheduled task). The installer offers to create an age
-  identity outside the checkout and `.env` (`/etc/healthos/backup.key` or
-  `~/.config/healtos/backup.key` on Linux, `~/Library/Application Support/HealtOS/backup.key`
-  on macOS, `%APPDATA%\HealtOS\backup.key` on Windows; these were the names before the rename
-  to HealthOS, see Unreleased) and warns to keep a copy off the host.
-- The systemd units are rendered with the checkout directory chosen by the installer instead of
-  a fixed `/opt/healthos`; their behaviour is unchanged. Without root the installer installs them
-  as user units (`systemctl --user`, lingering on); new launchd templates are in
-  `deploy/launchd/`, Task Scheduler helpers in `deploy/windows/`.
-- `scripts/backup.sh` also runs on macOS (bash 3.2, BSD tools) and uses the first Python 3.11+
-  it finds (`BACKUP_PYTHON` overrides); its behaviour is otherwise unchanged.
-- All pinned images run on amd64 and arm64. 32-bit ARM (armv7) is not supported.
-- CI runs the installers' dry-run tests on Ubuntu, macOS and Windows, and one real trial
-  installation with Docker on Ubuntu.
-- The README starts with the installer, a platform table and a data-source table, and explains
-  how to let a coding agent run the installation ([docs/AI_INSTALL.md](docs/AI_INSTALL.md)).
 
 ### Upgrade notes
 
@@ -679,12 +848,6 @@ Added: a guided, bilingual (English / Türkçe) installer for every platform
   `SOURCE_PRECEDENCE_ACTIVITY` and `SOURCE_PRECEDENCE_HEALTH` have defaults; nothing changes for
   a deployment without Garmin data except the new `sources`, `precedence`, `priority` and
   `alternatives` fields in the dashboard, workouts and devices responses.
-
-- `20261107_a001` (GitHub version only: the Apple Health extension) adds four tables
-  (`apple_payloads` and `apple_raw_records`, append-only; `apple_imports` and `apple_sources`,
-  bookkeeping) after `20261107_0025`; only new tables and their guards, no existing table is
-  altered or referenced. Its downgrade refuses while either archive table holds a row. Nothing
-  changes for a deployment that never imports Apple data: the receiver is off by default.
 
 ### Fixed
 
@@ -745,19 +908,6 @@ Added: a guided, bilingual (English / Türkçe) installer for every platform
   date picker and the appearance dialog.
 
 ### Added
-
-- **Apple Watch / Apple Health, two gates (GitHub version only).** Upload the Health app's
-  `export.zip` (or `export.xml`) on the System page ("Apple Sağlık içe aktar") or with
-  `health-mirror apple-import PATH`: streamed, constant memory, multi-gigabyte files work, a
-  re-upload adds only what is missing. Or let the Health Auto Export iOS app post to
-  `POST /webhooks/apple-health`: off by default (`APPLE_RECEIVER_ENABLED`), bearer token from a
-  file (`health-mirror apple-token`), optional https host admitted for that path only
-  (`APPLE_RECEIVER_ENDPOINT_URI`), body and request limits. Records are archived first
-  (append-only), then normalized with `provider = 'APPLE'` and source code `HEALTH_KIT`, so the
-  precedence policy, the dashboard, the workout list, **Cihazlarım** and Umay see them; Watch and
-  iPhone samples and the two gates are never added together. HRV from Apple is SDNN and is kept
-  apart from RMSSD. The receiver follows the app's published format; its fixtures are synthetic
-  ([docs/REFERENCE.md](docs/REFERENCE.md#apple-health-github-version)).
 
 - Source precedence (the maintainer's decision of 7 November 2026): when several devices report
   the same data, sport activities show Garmin first and every other health metric shows the

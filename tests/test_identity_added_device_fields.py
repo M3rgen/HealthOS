@@ -39,7 +39,7 @@ from support.identity_forms import (
 from app.models.identity_tables import RawSourceDevice
 from app.models.state import RawHealthData
 from app.parsers.identity import record_identity
-from app.services.archive.source_deletions import deferred_deletions
+from app.services.identities import read_deferred_deletions
 from app.services.identities.identity_backfill import identity_backfill
 from app.services.identities.identity_decisions import DecisionRefused, decide_sources
 from app.services.identities.identity_options import SourceDecision
@@ -77,7 +77,7 @@ async def test_a_field_added_by_google_marks_nothing_and_is_chained(
     await mark(sessions, HEART, T0 - HOUR, T0 + 2 * HOUR, since)
     assert await marked(sessions) == []
     async with sessions() as session:
-        listed = await deferred_deletions(session)
+        listed = await read_deferred_deletions(session)
     assert [entry["deferred"] for entry in listed] == [4]
     assert values(await counted_rows(sessions)) == sorted(VALUES * 2)  # until reconciled
 
@@ -95,7 +95,7 @@ async def test_a_field_added_by_google_marks_nothing_and_is_chained(
     assert values(counted) == sorted(VALUES)
     assert {fp(row.raw_json["dataSource"]) for row in counted} == {fp(new_source)}
     async with sessions() as session:
-        assert await deferred_deletions(session) == []
+        assert await read_deferred_deletions(session) == []
         devices = (await session.scalars(select(RawSourceDevice.fingerprint))).all()
     assert set(devices) == {fp(old), fp(new_source)}
 
@@ -146,7 +146,7 @@ async def test_the_field_dropped_again_before_any_reconciler_run_marks_nothing(
         await mark(sessions, HEART, T0 - HOUR, T0 + 2 * HOUR, since)
         assert await marked(sessions) == [], form
         async with sessions() as session:
-            assert sum(entry["deferred"] for entry in await deferred_deletions(session)) == 4
+            assert sum(entry["deferred"] for entry in await read_deferred_deletions(session)) == 4
     clock.now = T0 + 13 * HOUR
     stats = (await identity_backfill(sessions))[HEART.name]
     # The two forms alternated: the sightings cannot tell a rename, so the owner is asked.
@@ -353,7 +353,7 @@ async def test_every_deferral_of_a_renamed_band_can_be_decided(sessions, clock) 
     await mark(sessions, HEART, T0 - HOUR, T0 + HOUR + 30 * MINUTE, since)
     assert await marked(sessions) == []
     async with sessions() as session:
-        listed = await deferred_deletions(session)
+        listed = await read_deferred_deletions(session)
     assert listed and {tuple(entry["fingerprints"]) for entry in listed} <= {
         (fp(first)[:12], fp(new)[:12]),
         (fp(old)[:12], fp(new)[:12]),
@@ -369,5 +369,5 @@ async def test_every_deferral_of_a_renamed_band_can_be_decided(sessions, clock) 
     await store(sessions, HEART, *readings(new), sample(67, T0 + 8 * HOUR, old))
     await mark(sessions, HEART, T0 - HOUR, T0 + HOUR + 30 * MINUTE, since)
     async with sessions() as session:
-        assert await deferred_deletions(session) == []
+        assert await read_deferred_deletions(session) == []
     assert values(await marked(sessions)) == sorted(VALUES)
