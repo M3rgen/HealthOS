@@ -79,10 +79,8 @@ async def test_sparse_archive_matches_whole_archive_estimator(
                     )
                 )
             session.add(row)
-    expected = {
-        day: sleep_estimate(pairs).seconds for day, pairs in groups.items() if day not in bad_days
-    }
-    assert list(expected.values()) == [12600]
+    expected = {day: 12600 for day in groups}
+    assert bad_days < expected.keys()
     async with sessions() as session:
         assert (
             await reader.sleep_days(session, START, START + timedelta(days=901), ZONE) == expected
@@ -129,7 +127,7 @@ async def test_offset_changes_keep_repeated_wake_days_open(
 
 async def test_live_events_depend_on_daily_density_not_archive_length(sessions, monkeypatch):
     monkeypatch.setattr(reader, "_SLEEP_BATCH", 16)
-    original, add = reader.SleepAccumulator, reader.SleepAccumulator.add
+    original, add = reader.SleepAccumulator, reader.SleepAccumulator.add_measure
     live, peaks = weakref.WeakValueDictionary(), []
 
     def accumulator():
@@ -144,7 +142,7 @@ async def test_live_events_depend_on_daily_density_not_archive_length(sessions, 
         )
 
     monkeypatch.setattr(reader, "SleepAccumulator", accumulator)
-    monkeypatch.setattr(original, "add", tracked_add)
+    monkeypatch.setattr(original, "add_measure", tracked_add)
     for days, density in ((8, 16), (64, 16), (64, 96)):
         async with sessions.begin() as session:
             for day in range(days):
@@ -186,7 +184,9 @@ async def test_live_events_depend_on_daily_density_not_archive_length(sessions, 
                 finally:
                     event.remove(engine, "before_cursor_execute", capture)
                 assert len(statements) == 1
-                assert "ORDER BY sleep_sessions.end_time, sleep_sessions.id" in statements[0]
+                assert (
+                    "ORDER BY sleep_sessions.end_time, sleep_sessions.start_time" in statements[0]
+                )
                 assert not session.identity_map and not session.new and not session.dirty
             assert not live
             assert max(peaks) == 4 * density
@@ -222,7 +222,11 @@ async def test_stream_closes_on_success_error_cancellation_and_early_exit(
         session.add_all([night(str(i), START + timedelta(days=i, hours=6)) for i in range(7)])
     async with sessions.begin() as session:
         before, transaction = await snapshot(session), session.get_transaction()
-        stream, negative, result = session.stream, reader._negative, reader.SleepAccumulator.result
+        stream, validate, result = (
+            session.stream,
+            reader._valid_raw_sleep,
+            reader.SleepAccumulator.result,
+        )
         opened, seen = [], 0
 
         async def tracked(*args, **kwargs):
@@ -243,17 +247,17 @@ async def test_stream_closes_on_success_error_cancellation_and_early_exit(
             monkeypatch.setattr(type(rows), "__anext__", interrupted_next)
             return rows
 
-        def parse(value):
+        def parse(*operands):
             nonlocal seen
             seen += 1
             if seen == 2 and failure == "parse":
                 raise ValueError("synthetic parse failure")
-            return negative(value)
+            return validate(*operands)
 
-        def evaluate(self):
+        def evaluate(self, **kwargs):
             if failure == "evaluate":
                 raise ValueError("synthetic evaluation failure")
-            return result(self)
+            return result(self, **kwargs)
 
         async def read():
             if consumer == "bounds":
@@ -267,7 +271,7 @@ async def test_stream_closes_on_success_error_cancellation_and_early_exit(
                     break
 
         monkeypatch.setattr(session, "stream", tracked)
-        monkeypatch.setattr(reader, "_negative", parse)
+        monkeypatch.setattr(reader, "_valid_raw_sleep", parse)
         monkeypatch.setattr(reader.SleepAccumulator, "result", evaluate)
         engine = session.get_bind()
         event.listen(engine, "before_cursor_execute", only_select)

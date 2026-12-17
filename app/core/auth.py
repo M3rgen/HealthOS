@@ -171,12 +171,29 @@ def request_authenticated(
     """Bearer APP_UI_TOKEN, or a login cookie naming a live session in ``sessions``."""
     if not token:
         return True
+    return _authenticated_bearer(token, headers) or (
+        sessions is not None and any(sessions.valid(value) for value in session_cookies(headers))
+    )
+
+
+def _authenticated_bearer(token: str, headers: Headers) -> bool:
     authorization = headers.getlist("authorization")
-    if len(authorization) == 1:
-        scheme, _, credentials = authorization[0].partition(" ")
-        if scheme.lower() == "bearer" and token_matches(token, credentials.strip()):
-            return True
-    return sessions is not None and any(sessions.valid(value) for value in session_cookies(headers))
+    if len(authorization) != 1:
+        return False
+    scheme, _, credentials = authorization[0].partition(" ")
+    return scheme.lower() == "bearer" and token_matches(token, credentials.strip())
+
+
+def authenticated_ui_binding(
+    token: str | None, headers: Headers, sessions: SessionStore | None, scope: Scope
+) -> str | None:
+    """Identify the admitted UI mode without retaining a bearer or cookie."""
+    if not token:
+        peer = scope.get("client")
+        return f"loopback:{peer[0]}" if peer and _loopback(peer) else None
+    if _authenticated_bearer(token, headers):
+        return "bearer"
+    return authenticated_session_digest(headers, sessions)
 
 
 def safe_next(value: str | None) -> str:

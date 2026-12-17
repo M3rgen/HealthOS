@@ -9,8 +9,11 @@ entries are not changed; only the existing, disposable daily cache is written.
   least 14 eligible days and 50% calendar support. Under 7 days is `cold_start`. The evaluated day
   and later days are not part of the baseline. Returns median, unscaled MAD, min/max, linear p10/p90
   and mid-rank percentile. Z = (value − median)/(1.4826 × MAD); with a zero MAD there is no z.
+  The dashboard can read the same baseline for its shown day without Umay or the evidence list.
 - Gaps, uncertain sleep, conflicts, partial days and missing step intervals do not count as
-  comparison support. A measured zero stays. Missing days do not become zero. No source ranking is
+  comparison support. A measured zero can support steps or a positive-length sleep session when
+  the other eligibility checks pass. Missing data adds no support; missing days do not become zero.
+  Restart a daily comparison if its cursor has expired (`stale_cursor`). No source ranking is
   applied. A rename is linked only with existing `raw_source_devices` membership evidence; recording
   method and measurement definition stay separate. Sources without evidence are not merged.
 - `analyze.candidates`: at most five observation candidates from eligible summaries at least 40
@@ -54,3 +57,12 @@ The input budget applies to the types an action uses; for example, a minute-leve
 archive does not block a personal daily baseline. In actions using the cache, the inputs of the five
 daily adapters are counted. On a dense archive `lookback_days` can be narrowed as well; a refusal is
 not a missing-data finding.
+
+Known limitation (0.3.1): these reads are much slower than before the daily validity change when a
+question covers many days, and a repeated read costs nearly as much as the first. Measured on the
+maintainer's development machine with other work running (upper bounds), a 366-day read of a
+three-year invented archive took 286 s first and 201 s repeated (before: 114 s and 2.3 s), and a
+90-day read of an archive with about 1,440 step rows a day 483 s and 471 s (before: 33 s and
+3.1 s). The chat gives up after 600 s without a message during a turn
+(`ACTIVE_TURN_TIMEOUT_SECONDS` in `app/services/umay/chat_relay.py`), and such a read sends none:
+on a slower machine with dense data, ask about shorter periods. An optimisation is planned.

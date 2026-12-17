@@ -3,12 +3,15 @@
 import json
 from datetime import date
 from decimal import Decimal
+from sys import int_info
 from typing import Any
 
-from sqlalchemy import JSON, String, case, func, select
+from sqlalchemy import String, case, func, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.daily_operands import OperandIssue
+from app.db.dialect import PostgreSQL, database
 from app.models.garmin import GarminRawRecord
 
 from .garmin_current import current_record_ids
@@ -44,7 +47,7 @@ PATHS = tuple(dict.fromkeys(path for paths in FIELDS.values() for path in paths)
 _NUMERIC_STARTS = tuple("-0123456789")
 
 
-def summary_query(first: date, last: date):
+def summary_query(first: date, last: date, *, adapter: PostgreSQL | None = None):
     """One row per current kind/key, only numeric leaves and whole-record truthiness.
 
     JSON text keeps integer/float tokens distinct, including large integers. A JSON
@@ -53,12 +56,7 @@ def summary_query(first: date, last: date):
     The only root scalar returned is a number used for Python's record truthiness.
     """
     raw = GarminRawRecord
-    text = sql_cast(raw.body, String)
-    present = case(
-        (raw.body.in_([JSON.NULL, {}, [], "", False]), "false"),
-        (func.substr(text, 1, 1).in_(_NUMERIC_STARTS), text),
-        else_="true",
-    )
+    present = (adapter or database(None)).json_root_truth(raw.body)
     columns = []
     for path in PATHS:
         member = raw.body
@@ -79,10 +77,20 @@ def summary_query(first: date, last: date):
     )
 
 
+def _summary_integer(spelling: str) -> int | OperandIssue:
+    # The raw API returns exact JSON integers up to the normal serialization limit.
+    if len(spelling.removeprefix("-")) <= int_info.default_max_str_digits:
+        try:
+            return int(spelling)
+        except ValueError:
+            pass
+    return OperandIssue.TOO_LONG
+
+
 def _record(kind: str, present: str, values: tuple) -> dict[str, Any]:
     # Keep nonempty primaries nonempty even when all of their summary fields are absent.
     # That preserves sleep/HRV whole-record fallback without fetching their metadata.
-    if not json.loads(present):
+    if not json.loads(present, parse_int=_summary_integer):
         return {}
     record: dict[str, Any] = {}
     for path, value in zip(PATHS, values, strict=True):
@@ -93,7 +101,11 @@ def _record(kind: str, present: str, values: tuple) -> dict[str, Any]:
             target = target.setdefault(name, {})
         # SQL returns the original numeric token. Keep fractional signs until the
         # chosen field's validity check; JSON integers retain their exact int type.
-        target[path[-1]] = json.loads(value, parse_float=Decimal) if value is not None else None
+        target[path[-1]] = (
+            json.loads(value, parse_int=_summary_integer, parse_float=Decimal)
+            if value is not None
+            else None
+        )
     return record
 
 
@@ -103,7 +115,9 @@ async def daily_summaries(session: AsyncSession, first: date, last: date) -> lis
     Current observations are visible immediately, even before normalization publishes
     them. The shared version selector retains observation ties and legacy max-id keys.
     """
-    rows = await session.stream(summary_query(first, last).execution_options(yield_per=100))
+    rows = await session.stream(
+        summary_query(first, last, adapter=database(session)).execution_options(yield_per=100)
+    )
     days: list[dict[str, Any]] = []
     day, records = None, {}
     try:
@@ -145,6 +159,13 @@ def _nonnegative(value: Any) -> int | float | None:
     return parsed if parsed is not None and parsed >= 0 else None
 
 
+def _positive(value: Any) -> int | float | None:
+    if isinstance(value, Decimal) and (not value.is_finite() or value <= 0):
+        return None
+    parsed = _number(value)
+    return parsed if parsed is not None and parsed > 0 else None
+
+
 def _get(record: Any, *path: str) -> Any:
     value = record
     for name in path:
@@ -157,12 +178,9 @@ def day_summary(day: str, records: dict[str, Any]) -> dict[str, Any]:
     # Sleep and HRV fall back by whole record, even when a present primary has no value.
     sleep = records.get("sleep") or records.get("sleep-summaries")
     hrv = records.get("hrv-summaries") or _get(records.get("hrv"), "hrvSummary")
-    # Select by the existing numeric policy, but retain the source value for its
-    # later sign check. A negative primary must block a valid alternate, whereas
-    # a missing, nonnumeric or nonfinite primary still permits that fallback.
-    resting = _get(summary, "heartRate", "restingValue")
-    if _number(resting) is None:
-        resting = _get(records.get("heart-rate"), "restingHeartRate")
+    resting = _positive(_get(summary, "heartRate", "restingValue"))
+    if resting is None:
+        resting = _positive(_get(records.get("heart-rate"), "restingHeartRate"))
     stress = _number(_get(records.get("stress"), "values", "overallStressLevel"))
     if stress is None:
         stress = _number(_get(summary, "stress", "avgLevel"))
@@ -174,7 +192,7 @@ def day_summary(day: str, records: dict[str, Any]) -> dict[str, Any]:
             else _number(_get(steps, "totalSteps"))
         ),
         "distance_m": _number(_get(steps, "totalDistance")),
-        "resting_heart_rate": _nonnegative(resting),
+        "resting_heart_rate": resting,
         "sleep_seconds": _nonnegative(_get(sleep, "sleepTimeSeconds")),
         "sleep_stages_seconds": {
             "deep": _nonnegative(_get(sleep, "deepSleepSeconds")),
@@ -191,6 +209,6 @@ def day_summary(day: str, records: dict[str, Any]) -> dict[str, Any]:
             "drained": _number(_get(summary, "bodyBattery", "drainedValue")),
         },
         "stress_average": stress,
-        "hrv_last_night_average": _nonnegative(_get(hrv, "lastNightAvg")),
-        "spo2_average": _nonnegative(_get(spo2, "averageSpO2")),
+        "hrv_last_night_average": _positive(_get(hrv, "lastNightAvg")),
+        "spo2_average": _positive(_get(spo2, "averageSpO2")),
     }

@@ -6,7 +6,7 @@
 #   make test-backup-unit        (Linux with systemd and sudo, or macOS through Colima)
 #
 # Needs: systemd as PID 1, a non-root deploy user with passwordless sudo,
-# Docker with Compose, system Python 3.11+, age, age-keygen.
+# Docker with Compose, system Python 3.11+, age, age-keygen, gpg and gpgconf.
 # Everything it creates is synthetic and removed afterwards: its own Compose project and
 # volumes, the transient unit and one directory under /opt (or /srv, /var/lib; see below).
 # Exit 0: passed. Exit 1: a check failed. Exit 2: this host cannot run the test.
@@ -28,7 +28,7 @@ die() {
   exit 2
 }
 
-for tool in systemd-run systemctl sudo docker python3 age age-keygen; do
+for tool in systemd-run systemctl sudo docker python3 age age-keygen gpg gpgconf; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 [ "$(ps -o comm= 1)" = systemd ] || die "systemd is not PID 1 on this host"
@@ -36,6 +36,12 @@ done
 sudo -n true 2>/dev/null || die "passwordless sudo is required"
 docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is required"
 
+# A current-only run cannot qualify as an upgrade-compatibility result. The older producer is a
+# frozen copy in the checkout, so neither git history nor a full clone is needed.
+BASELINE="$ROOT/tests/fixtures/pre_inventory_producer"
+for file in backup.sh backup_env.sh backup_files.py write_backup_status.py; do
+  [ -f "$BASELINE/$file" ] || die "the pre-inventory producer fixture is missing $BASELINE/$file"
+done
 id="$$-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 project="healthos-unit-$id"
 unit="healthos-backup-test-$id"
@@ -81,6 +87,9 @@ cleanup() {
   if [ -f "$app/docker-compose.yml" ]; then
     compose down -v --remove-orphans --timeout 1 >/dev/null 2>&1 || true
   fi
+  if sudo test -d "$etc/gpg-probe"; then
+    sudo gpgconf --homedir "$etc/gpg-probe" --kill gpg-agent >/dev/null 2>&1 || true
+  fi
   sudo rm -rf "$base"
   exit "$rc"
 }
@@ -97,6 +106,9 @@ note "stage: repository files, .env and backup-status as the deploy user (DEPLOY
 mkdir -p "$app"
 tar -C "$ROOT" -cf - --exclude='__pycache__' app scripts docker-compose.yml docker-compose.garmin.yml \
   | tar -C "$app" -xf -
+for file in backup.sh backup_env.sh backup_files.py write_backup_status.py; do
+  cp -- "$BASELINE/$file" "$app/scripts/$file"
+done
 secret() { python3 -c 'import secrets; print(secrets.token_hex(32))'; }
 cat >"$app/.env" <<EOF
 COMPOSE_PROJECT_NAME=$project
@@ -123,6 +135,7 @@ note "stage: disposable PostgreSQL with one synthetic row"
 compose up -d --wait postgres
 compose exec -T postgres psql -U health -d health -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE unit_probe (id integer PRIMARY KEY)" -c "INSERT INTO unit_probe VALUES (1)" \
+  -c "CREATE TABLE manual_measurements (id integer PRIMARY KEY)" \
   -c "CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)" \
   -c "INSERT INTO alembic_version VALUES ('unit-test')"
 
@@ -209,6 +222,76 @@ print(status)
   fi
 }
 
+check_unit_restore() {
+  local dump="$1" restored
+  if restored="$(
+    exec 2>&1
+    cd "$app"
+    case "$dump" in
+      *.gpg) sudo env GNUPGHOME="$etc/gpg-probe" BACKUP_ENV_FILE="$etc/backup.env" \
+        bash scripts/restore.sh "$dump" unit_restore ;;
+      *) BACKUP_AGE_IDENTITY="$base/identity.age" BACKUP_ENV_FILE="$etc/backup.env" \
+        bash scripts/restore.sh "$dump" unit_restore ;;
+    esac
+  )"; then
+    printf '%s\n' "$restored" | grep -Eq '^unit_probe[[:space:]]+1[[:space:]]+1[[:space:]]+equal' \
+      && ok "restored row count matches" || bad "restored data does not match: $restored"
+  else
+    bad "restore failed: $restored"
+  fi
+}
+
+check_inventory_pair() {
+  local dump="$1" companion dir basename identity
+  case "$dump" in /*) ;; *) dump="$app/$dump" ;; esac
+  basename="${dump##*/}"
+  dir="${dump%/*}"
+  companion="$dir/inventory-$basename.json.${dump##*.}"
+  identity="$(compose exec -T postgres psql -U health -d health -XAt \
+    -c 'SELECT system_identifier::text FROM pg_catalog.pg_control_system()')"
+  if ! sudo python3 -I -B -S - "$app" "$base/identity.age" "$dump" "$companion" "$identity" "$etc" <<'PY'
+import hashlib
+import os
+import runpy
+import stat
+import subprocess
+import sys
+from io import BytesIO
+from pathlib import Path
+
+app, key, dump, companion, identity, etc = sys.argv[1:]
+read_inventory = runpy.run_path(os.path.join(app, "scripts", "backup_files.py"))["read_inventory"]
+
+if dump.endswith(".age"):
+    decrypt = ["age", "--decrypt", "--identity", key]
+else:
+    decrypt = [
+        "gpg", "--homedir", os.path.join(etc, "gpg-probe"), "--batch", "--quiet",
+        "--pinentry-mode", "loopback", "--passphrase-file", os.path.join(etc, "symmetric.key"),
+        "--decrypt",
+    ]
+plaintext = subprocess.check_output([*decrypt, dump])
+document = read_inventory(BytesIO(subprocess.check_output([*decrypt, companion])))
+assert plaintext.startswith(b"PGDMP")
+assert document["dump_bytes"] == len(plaintext)
+assert document["dump_sha256"] == hashlib.sha256(plaintext).hexdigest()
+assert document["source_system_identifier"] == identity
+assert document["source_database_name"] == "health"
+assert document["alembic_heads"] == ["unit-test"]
+assert {(row["schema"], row["name"]): row["rows"] for row in document["tables"]} == {
+    ("public", "alembic_version"): 1, ("public", "manual_measurements"): 0,
+    ("public", "unit_probe"): 1,
+}
+assert all(stat.S_IMODE(os.stat(path).st_mode) == 0o600 for path in (dump, companion))
+assert not list(Path(dump).parent.glob("*.partial"))
+PY
+  then
+    bad "could not validate the encrypted dump and its inventory"
+  else
+    ok "same-snapshot pair decrypts and matches the disposable source"
+  fi
+}
+
 note "run 1: first scheduled run, nothing but what the documentation prepared"
 if run_unit runtime-directory /bin/sh -c '[ "$GNUPGHOME" = "$RUNTIME_DIRECTORY" ] && [ -d "$GNUPGHOME" ]'; then
   ok "GNUPGHOME matches the runtime directory"
@@ -216,7 +299,8 @@ else
   bad "GNUPGHOME does not match the runtime directory"
   journal_of runtime-directory >&2
 fi
-if run_unit first "${exec_start[@]}"; then
+first_dump=""
+if first_dump="$(run_unit first "${exec_start[@]}")"; then
   ok "unit exited 0"
 else
   bad "unit failed"
@@ -232,6 +316,31 @@ mode="$(stat -c '%a' "$app/backup-status/status.json" 2>/dev/null || echo unread
 [ -n "$(stat -c '%U' "$app/.env" | grep -v '^root$')" ] && ok ".env stayed with the deploy user" \
   || bad ".env was given to root"
 [ "$(stat -c '%a' "$app/.env")" = 600 ] && ok ".env is still mode 600" || bad ".env mode changed"
+
+note "restore the first unit's dump with the existing scratch reader"
+if [ -n "$first_dump" ]; then
+  check_unit_restore "$first_dump"
+else
+  bad "the first unit did not print a dump path"
+fi
+dumps_expected=1
+if [ -n "$first_dump" ]; then
+  case "$first_dump" in /*) baseline_dump="$first_dump" ;; *) baseline_dump="$app/$first_dump" ;; esac
+  first_companion="${baseline_dump%/*}/inventory-${baseline_dump##*/}.json.age"
+  if sudo test -e "$first_companion"; then bad "the older producer emitted an inventory"; fi
+fi
+note "upgrade only the two checked scripts and run under the same unit properties"
+sudo install -o root -g root -m 755 "$ROOT/scripts/backup.sh" "$app/scripts/backup.sh"
+sudo install -o root -g root -m 644 "$ROOT/scripts/backup_files.py" "$app/scripts/backup_files.py"
+if upgraded_dump="$(run_unit upgraded "${exec_start[@]}")"; then
+  check_inventory_pair "$upgraded_dump"
+  check_unit_restore "$upgraded_dump"
+  check_status_published
+  dumps_expected=2
+else
+  bad "the two-script upgrade failed under the original unit"
+  journal_of upgraded >&2
+fi
 
 note "guard: root must refuse a group-writable or deploy-owned Python helper"
 helper="$app/scripts/backup_files.py"
@@ -260,18 +369,76 @@ for problem in group-writable deploy-owned; do
   sudo chmod go-w "$helper"
 done
 dumps="$(sudo find "$app/backups" -maxdepth 1 -name 'health-*.dump.age' | wc -l | tr -d ' ')"
-[ "$dumps" = 1 ] && ok "neither rejected run wrote a dump" || bad "expected one dump, found $dumps"
+[ "$dumps" = "$dumps_expected" ] && ok "neither rejected run wrote a dump" || bad "unexpected dump count: $dumps"
 
-note "the dump restores through the documented script"
-newest="$(sudo find "$app/backups" -maxdepth 1 -name 'health-*.dump.age' 2>/dev/null | sort | tail -n 1)"
-if [ -n "$newest" ] && restored="$(cd "$app" && BACKUP_AGE_IDENTITY="$base/identity.age" BACKUP_ENV_FILE="$etc/backup.env" \
-  bash scripts/restore.sh "$newest" unit_restore 2>&1)"; then
-  printf '%s\n' "$restored" | grep -E '^unit_probe' || true
-  printf '%s\n' "$restored" | grep -Eq '^unit_probe[[:space:]]+1[[:space:]]+1[[:space:]]+equal' \
-    && ok "restored row count matches" || bad "restored data does not match: $restored"
+check_bare_unit_backup() {
+  local fault="$1" report dump
+  if report="$(run_unit "$fault" "${exec_start[@]}" 2>&1)"; then
+    dump="$(printf '%s\n' "$report" | grep -Ex '(\./)?backups/health-[[:alnum:]-]+\.dump\.age' || true)"
+    if [ -n "$dump" ] && printf '%s\n' "$report" | grep -F 'inventory unavailable' >/dev/null \
+      && ! sudo test -e "$app/${dump%/*}/inventory-${dump##*/}.json.age"; then
+      ok "inventory failure was reported and a standalone dump was published ($fault)"
+    else
+      bad "unexpected evidence after inventory failure ($fault)"
+    fi
+    [ -z "$dump" ] || check_unit_restore "$dump"
+    check_status_published
+  else
+    bad "inventory failure prevented the ordinary dump ($fault)"
+    printf '%s\n' "$report" >&2
+  fi
+}
+
+note "evidence failures before and after the dump under the same unit"
+sudo tee "$app/unit-standalone.yml" >/dev/null <<'YAML'
+services:
+  backup:
+    command: ["unit-fallback-probe"]
+YAML
+printf 'COMPOSE_FILE=docker-compose.yml:unit-standalone.yml\n' | sudo tee -a "$etc/backup.env" >/dev/null
+check_bare_unit_backup unsupported
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_MIN_FREE_MB=1\n' "$recipient" \
+  | sudo tee "$etc/backup.env" >/dev/null
+
+compose exec -T postgres psql -U health -d health -Xq -v ON_ERROR_STOP=1 \
+  -c "ALTER SYSTEM SET log_statement = 'all'" -c 'SELECT pg_reload_conf()'
+for ((attempt=0; attempt<50; attempt++)); do
+  logging="$(compose exec -T postgres psql -U health -d health -XAt -c 'SHOW log_statement')"
+  [ "$logging" != all ] || break
+  sleep 0.1
+done
+[ "$logging" = all ] || die "disposable PostgreSQL did not enable statement logging"
+query_count() {
+  compose logs --no-color postgres | awk -v query="$1" 'index($0, query) { n++ } END { print n+0 }'
+}
+imports_before="$(query_count 'statement: SET TRANSACTION SNAPSHOT')"
+reads_before="$(query_count 'statement: SELECT coalesce(json_agg(version_num)')"
+compose exec -T postgres psql -U health -d health -Xq -v ON_ERROR_STOP=1 \
+  -c "UPDATE alembic_version SET version_num = 'unit test!'"
+check_bare_unit_backup invalid-inventory-revision
+[ "$(query_count 'statement: SET TRANSACTION SNAPSHOT')" = "$((imports_before + 1))" ] \
+  || bad "the post-dump fault did not import the snapshot with pg_dump"
+[ "$(query_count 'statement: SELECT coalesce(json_agg(version_num)')" = "$((reads_before + 1))" ] \
+  || bad "the post-dump fault did not reach the revision query"
+compose exec -T postgres psql -U health -d health -Xq -v ON_ERROR_STOP=1 \
+  -c "UPDATE alembic_version SET version_num = 'unit-test'"
+
+note "repeat the upgraded unit backup and scratch restore with symmetric GPG"
+sudo install -d -m 700 "$etc/gpg-probe"
+sudo install -m 600 /dev/null "$etc/symmetric.key"
+secret | sudo tee "$etc/symmetric.key" >/dev/null
+printf 'BACKUP_KEY_FILE=%s\nBACKUP_MIN_FREE_MB=1\n' "$etc/symmetric.key" \
+  | sudo tee "$etc/backup.env" >/dev/null
+if gpg_dump="$(run_unit gpg "${exec_start[@]}")" && [[ "$gpg_dump" == *.dump.gpg ]]; then
+  check_inventory_pair "$gpg_dump"
+  check_unit_restore "$gpg_dump"
+  check_status_published
 else
-  bad "restore failed: ${restored:-no dump}"
+  bad "the upgraded unit did not publish a symmetric GPG dump"
+  journal_of gpg >&2
 fi
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_MIN_FREE_MB=1\n' "$recipient" \
+  | sudo tee "$etc/backup.env" >/dev/null
 
 note "run 2: earlier backup made by the deploy user with make backup, then the timer"
 sudo rm -rf "$app/backups" "$app/backup-status"

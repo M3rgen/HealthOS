@@ -1,0 +1,38 @@
+@layer components {
+  #sleep-sessions {
+    flex: none;
+    overflow-wrap: anywhere;
+  }
+  #sleep-sessions h3 {
+    font-size: 1.125rem;
+  }
+  #sleep-sessions ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .sleep-day {
+    margin-top: 12px;
+    padding: 12px;
+    border: 1px solid var(--edge);
+    border-radius: 9px;
+  }
+  .sleep-day p:not(:empty) {
+    margin: 4px 0;
+    font-size: 0.875rem;
+  }
+  .sleep-session {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    align-items: center;
+    justify-items: start;
+    gap: 6px 12px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line-soft);
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .sleep-other {
+    color: var(--muted);
+  }
+}

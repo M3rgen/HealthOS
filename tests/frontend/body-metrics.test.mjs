@@ -131,10 +131,10 @@ test('model metadata accepts object/JSON and defaults without evaluating formula
   assert.deepEqual(reliefParams({ suggestedNormalScale: { formula: 'throw new Error("must not execute")' } }), DEFAULT_NORMAL_RELIEF);
 });
 
-test('numeric metadata overrides formula fields, invalid fields use formula then defaults', () => {
+test('numeric metadata fields apply one by one; a formula string and invalid fields fall back to the defaults', () => {
   const formula = 'min( 1.6, max( 0.1, pow(1 - fat_high, 2) ) * (1 + 0.4 * fat_low))';
-  assert.deepEqual(reliefParams({ suggestedNormalScale: { formula } }), { max: 1.6, min: .1, exponent: 2, fatLowGain: .4 });
+  assert.deepEqual(reliefParams({ suggestedNormalScale: { formula } }), DEFAULT_NORMAL_RELIEF);
   assert.deepEqual(reliefParams({ suggestedNormalScale: { formula, max: '1.8', min: '', exponent: Infinity, fatLowGain: 'bad' } }),
-    { max: 1.8, min: .1, exponent: 2, fatLowGain: .4 });
+    { ...DEFAULT_NORMAL_RELIEF, max: 1.8 });
   assert.deepEqual(reliefParams({ suggestedNormalScale: { max: '', min: null, exponent: NaN, fatLowGain: 'bad' } }), DEFAULT_NORMAL_RELIEF);
 });

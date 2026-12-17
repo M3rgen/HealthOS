@@ -56,6 +56,39 @@ async function login(page) {
 
 const panelLoaded = page => page.waitForFunction(() => document.querySelectorAll('#history-rows tr').length === 7);
 
+async function csvDownload(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.locator('#export-button').click(),
+  ]);
+  const body = fs.readFileSync(await download.path(), 'utf8');
+  const prefix = 'date,steps,sleep_seconds,resting_bpm,hrv_ms,spo2,status,timezone,source,provider';
+  const marker = `${archive.latest_day},${archive.marker_steps},`;
+  const markerRow = csv => csv.split('\r\n').find(row => row.startsWith(marker));
+  assert.ok(body.startsWith(`\ufeff${prefix}\r\n`));
+  const row = markerRow(body);
+  assert.ok(row, 'the downloaded CSV contains the synthetic marker');
+  const url = new URL(download.url());
+  assert.equal(url.searchParams.get('provenance'), '1');
+  const [plain, traced] = await page.evaluate(async path => {
+    const url = new URL(path, location.origin);
+    url.searchParams.delete('provenance');
+    const plain = await fetch(url);
+    url.searchParams.set('evidence', '1');
+    const traced = await fetch(url);
+    if (!plain.ok || !traced.ok) throw new Error(`CSV status ${plain.status}/${traced.status}`);
+    return Promise.all([plain.text(), traced.text()]);
+  }, url.pathname + url.search);
+  assert.ok(plain.replace(/^\ufeff/, '').startsWith(`${prefix.replace(/,source,provider$/, '')}\r\n`));
+  assert.ok(traced.replace(/^\ufeff/, '').startsWith(`${prefix},evidence_digest\r\n`));
+  const evidenceRow = markerRow(traced);
+  assert.ok(evidenceRow?.startsWith(`${row},`), 'tracing preserves the downloaded row');
+  const [source, provider, evidence] = evidenceRow.slice(row.indexOf(',"')).matchAll(/"((?:[^"]|"")*)"/g);
+  const unpack = field => JSON.parse(field[1].replaceAll('""', '"'));
+  assert.equal(unpack(source).steps, 'GOOGLE');
+  assert.equal(unpack(provider).steps, 'GOOGLE');
+  assert.match(unpack(evidence).steps, /^[a-f0-9]{64}$/);
+}
+
 function fitsOnOneScreen(page, label) {
   return page.evaluate(() => {
     const root = document.scrollingElement;
@@ -104,6 +137,7 @@ run(async () => {
     assert.ok(shown.includes(String(archive.marker_steps)), `the panel does not show the archive's ${archive.marker_steps} steps`);
     console.log('PASS login and panel on the real archive');
 
+    await csvDownload(page);
     await addMeasurement(page);
     await measurementIsListed(page);
     console.log('PASS measurement saved through the real API');

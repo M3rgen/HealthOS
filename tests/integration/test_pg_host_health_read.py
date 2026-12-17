@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from apple_norm_records import quantity
-from derived_records import steps, store, summary
-from sqlalchemy import event, text
+from derived_records import sleep, steps, store, summary
+from sqlalchemy import event, insert, text
 from test_apple_readers import ingest
 from test_host_health_read import DAY, NOW, RESTING, at, request, settings
 from test_host_health_steps_spo2 import METRICS, OXYGEN, broken_step_metadata, projection, published
@@ -16,18 +16,25 @@ from app.core.normalization import payload_hash
 from app.core.providers import DEMO, GARMIN, GOOGLE, HEALTH_KIT, garmin_record_key
 from app.models.garmin import GarminDailyProjection, GarminRawRecord
 from app.models.health import RestingHeartRate
+from app.models.sleep_choices import AUTO, CHOICE_TABLE, MAIN, SleepMainChoiceEvent
+from app.services.archive import SleepChoice, record_choice
 from app.services.dashboard_views.active_readers import CORE, ArchiveSelection
 from app.services.dashboard_views.host_health_read import HealthTrace, read_host_health
+from app.services.dashboard_views.sleep_sessions import sleep_view
 from app.services.identities import Policy
 from app.services.providers import active_archives
+from app.services.readers import DashboardQuery
 
 pytestmark = pytest.mark.integration
 
 
-async def _read(session, trace, *, metric="resting_bpm", **kwargs):
+async def _read(session, trace, *, metric="resting_bpm", include_roles=False, **kwargs):
+    spec = request(metric, **kwargs)
+    if include_roles:
+        spec["include_roles"] = True
     return await read_host_health(
         session,
-        request(metric, **kwargs),
+        spec,
         selection=ArchiveSelection(active_archives(settings()), CORE),
         policy=Policy(),
         trace=trace,
@@ -46,6 +53,102 @@ async def _google_value(sessions, metric, key, value):
         await store(sessions, OXYGEN, summary(OXYGEN, key, DAY, source, average=value))
     else:
         await store(sessions, RESTING, summary(RESTING, key, DAY, source, beatsPerMinute=value))
+
+
+async def test_sleep_roles_match_dashboard_in_the_same_read_only_snapshot(pg_sessions):
+    await store(pg_sessions, "sleep", sleep("long", at(8), at(14)), sleep("short", at(16), at(17)))
+    query = DashboardQuery(DAY, 1, "Europe/Paris")
+
+    async def compare(reader):
+        board = await sleep_view(reader, query=query, settings=settings(), policy=Policy())
+        sdk = await _read(
+            reader, HealthTrace(), metric="sleep_sessions", zone=query.timezone, include_roles=True
+        )
+        [day] = board["days"]
+        assert sorted(
+            (row["start"], row["end"], row["value"], row["role"], row["main_by"])
+            for row in sdk["rows"]
+        ) == sorted(
+            (row["start"], row["end"], row["asleep_seconds"], row["role"], day["main_by"])
+            for row in day["sessions"]
+        )
+        return day["main_by"], day["sessions"][0]["start_local"][11:16]
+
+    async with pg_sessions.begin() as reader:
+        await _readonly(reader)
+        rule = await compare(reader)
+        async with pg_sessions.begin() as writer:
+            await record_choice(
+                writer,
+                choice=SleepChoice(
+                    GOOGLE, "FITBIT", "google/sleep/estimate/1", at(16), at(17), "main"
+                ),
+            )
+        assert await compare(reader) == rule == ("rule", "10:00")
+    async with pg_sessions.begin() as reader:
+        await _readonly(reader)
+        assert await compare(reader) == ("user", "18:00")
+
+
+async def test_sleep_roles_choice_statement_returns_only_latest_per_selected_day(pg_sessions):
+    prior = timedelta(days=1)
+    await store(
+        pg_sessions,
+        "sleep",
+        sleep("previous", at(8) - prior, at(14) - prior),
+        sleep("current", at(8), at(14)),
+        sleep("short", at(16), at(17)),
+    )
+    async with pg_sessions.begin() as writer:
+        await writer.execute(
+            insert(SleepMainChoiceEvent),
+            [
+                {
+                    "provider": GOOGLE,
+                    "source": "FITBIT",
+                    "method": "google/sleep/estimate/1",
+                    "start_time": at(8) - prior if i % 2 else at(16),
+                    "end_time": at(14) - prior if i % 2 else at(17),
+                    "action": AUTO if i % 4 < 2 else MAIN,
+                }
+                for i in range(512)
+            ],
+        )
+        await record_choice(
+            writer,
+            choice=SleepChoice(GOOGLE, "FITBIT", "google/sleep/estimate/1", at(16), at(18), MAIN),
+        )
+
+    engine = pg_sessions.kw["bind"].sync_engine
+    choices = []
+
+    def capture(_conn, _cursor, sql, params, _context, _many):
+        if CHOICE_TABLE in sql:
+            choices.append((sql, params))
+
+    async with pg_sessions.begin() as reader:
+        await _readonly(reader)
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            page = await _read(
+                reader,
+                HealthTrace(),
+                metric="sleep_sessions",
+                first=DAY - prior,
+                until=DAY + prior,
+                include_roles=True,
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert [(row["role"], row["main_by"]) for row in page["rows"]] == [
+            ("main", "user"),
+            ("main", "rule"),
+            ("additional", "rule"),
+        ]
+        [(sql, params)] = choices
+        connection = await reader.connection()
+        plan = await connection.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params)
+        assert plan.scalar_one()[0]["Plan"]["Actual Rows"] == 2
 
 
 @pytest.mark.parametrize("coverage", [False, True])

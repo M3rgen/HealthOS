@@ -21,6 +21,8 @@ from .coverage_reading import (
     MetricCoverage,
     Retrieval,
     Sampling,
+    SourceKey,
+    SourceRegime,
     Stream,
     google_streams,
     manual_stream,
@@ -40,6 +42,8 @@ class _CoverageContext:
     horizon: datetime | None
     single_metric: bool
     closed_days: int
+    # Umay (P12a round 13): each Google source's full fingerprint keyed before it is shortened.
+    source_key: SourceKey | None = None
 
 
 async def _metric_coverage(
@@ -50,7 +54,7 @@ async def _metric_coverage(
     manual_dropped = 0
     codes = ["presence_only"]
     if metric.data_type is not None:
-        streams, invalid = await google_streams(session, metric, window)
+        streams, invalid = await google_streams(session, metric, window, context.source_key)
     if metric.manual is not None:
         stream, dropped = await manual_stream(session, metric, window)
         streams["manuel"] = stream
@@ -68,7 +72,7 @@ async def _metric_coverage(
         for regime in (source_regime(stream, window) for stream in streams.values())
         if regime is not None
     ]
-    regimes.sort(key=lambda regime: (regime.first_date, regime.source))
+    regimes.sort(key=_umay_order if context.source_key is not None else _plain_order)
     value_days = sum(day < window.today for day in days)
     partial_today = window.today in days
     retrieval, retrieval_codes = await metric_retrieval(
@@ -97,12 +101,47 @@ async def _metric_coverage(
     )
 
 
+def _plain_order(regime: SourceRegime) -> tuple:
+    return (regime.first_date, regime.source)
+
+
+def _umay_order(regime: SourceRegime) -> tuple:
+    """Umay's order (P12a rounds 13 and 14): every field the row shows first (a null apart from
+    an empty text), the keyed source label last, so the order of the rows does not change with
+    the key; only rows that show exactly the same are ordered by their keyed labels."""
+    texts = (regime.origin, regime.device, regime.form_factor, regime.platform)
+    return (
+        regime.first_date,
+        regime.last_date,
+        regime.value_days,
+        regime.partial_today,
+        regime.record_count,
+        *((value is not None, value or "") for value in texts),
+        regime.source,
+    )
+
+
+def coverage_reads(data_type: str | None) -> frozenset[str]:
+    reads = set()
+    for metric in METRICS:
+        if data_type is not None and data_type not in (metric.key, metric.data_type, metric.manual):
+            continue
+        if metric.data_type is not None:
+            reads.add("google")
+        if metric.manual is not None:
+            reads.add("manual")
+        if metric.read in {"steps", "sleep"}:
+            reads.add("dashboard")
+    return frozenset(reads)
+
+
 async def coverage_card(
     session: AsyncSession,
     start_date: date,
     end_date: date,
     timezone: str,
     data_type: str | None = None,
+    source_key: SourceKey | None = None,
 ) -> CoverageCard:
     zone = ZoneInfo(timezone)
     window = Window(start_date, end_date, datetime.now(zone).date(), zone)
@@ -117,10 +156,10 @@ async def coverage_card(
     requested = (end_date - start_date).days + 1
     closed = sum(start_date + timedelta(days=i) < window.today for i in range(requested))
     dashboard_days: dict[date, DashboardDay] = {}
-    if any(metric.read in {"steps", "sleep"} for metric in metrics):
+    if "dashboard" in coverage_reads(data_type):
         data = await dashboard_data(session, query=DashboardQuery(end_date, requested, timezone))
         dashboard_days = {date.fromisoformat(row["date"]): row for row in data["days"]}
-    context = _CoverageContext(dashboard_days, horizon, len(metrics) == 1, closed)
+    context = _CoverageContext(dashboard_days, horizon, len(metrics) == 1, closed, source_key)
     cards = [await _metric_coverage(session, metric, window, context) for metric in metrics]
     codes = ["daily_status_not_coverage"]
     if horizon is None:
@@ -148,9 +187,11 @@ async def coverage_response(
     end_date: date,
     timezone: str,
     data_type: str | None = None,
+    source_key: SourceKey | None = None,
 ) -> dict:
     """The card as JSON, or a structured error: an unknown ``data_type`` or a card over the
-    budget (never a clipped card)."""
+    budget (never a clipped card). ``source_key``: see ``coverage_card`` (Umay keys sources;
+    the dashboard passes none)."""
     accepted = sorted({name for m in METRICS for name in (m.key, m.data_type, m.manual) if name})
     if data_type is not None and data_type not in accepted:
         return {
@@ -160,7 +201,7 @@ async def coverage_response(
             "data_type": data_type,
             "accepted_data_types": accepted,
         }
-    card = await coverage_card(session, start_date, end_date, timezone, data_type)
+    card = await coverage_card(session, start_date, end_date, timezone, data_type, source_key)
     result = card.model_dump(mode="json")
     size = len(json.dumps(result, ensure_ascii=False).encode())
     if size <= COVERAGE_BUDGET_BYTES:

@@ -3,6 +3,39 @@
 from typing import TypedDict
 
 
+class ApplePreviousUpload(TypedDict):
+    import_id: int
+    started_at: str | None
+    count: int
+
+
+class ApplePackage(TypedDict):
+    sha256: str
+    byte_size: int
+    format: str
+    member_list: str
+    member_count: int | None
+    members_listed: int
+    skipped_members: dict[str, int]
+    previous: ApplePreviousUpload | None
+
+
+class ApplePackageMember(TypedDict):
+    name: str
+    kind: str
+    compressed_size: int
+    uncompressed_size: int
+
+
+class ApplePackagePage(TypedDict):
+    import_id: int
+    status: str
+    package: ApplePackage
+    members: list[ApplePackageMember]
+    offset: int
+    limit: int
+
+
 class AppleImportRow(TypedDict):
     id: int
     channel: str
@@ -18,6 +51,7 @@ class AppleImportRow(TypedDict):
     export_date: str | None
     error: str | None
     summary: dict
+    package: ApplePackage | None
 
 
 class AppleProgress(TypedDict):

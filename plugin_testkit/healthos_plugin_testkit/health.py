@@ -1,6 +1,6 @@
 """Synthetic unified reads backed by the same wire and receipt validators as the host."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from app.core import plugin_sdk as sdk
@@ -65,26 +65,30 @@ class SyntheticHealth:
             "0" * 32,
         )
 
-    def bind(self, invocation: Invocation, permission: str, *, budget=None):
-        return BoundHealth(self, ReceiptLedger(invocation), permission, budget)
+    def bind(self, invocation: Invocation, permission: str, *, budget=None, issued=None):
+        return BoundHealth(self, ReceiptLedger(invocation), permission, budget, issued)
 
 
 class BoundHealth:
-    def __init__(self, data, ledger, permission, budget):
+    def __init__(self, data, ledger, permission, budget, issued=None):
         self.data, self.ledger, self.permission, self.budget = data, ledger, permission, budget
+        # A read tool's call: what each read issued, checked against its result as the host does.
+        self.issued = issued
 
     async def daily(self, metric, *, window, contract_version=1):
         if metric not in DAILY_METRICS:
             raise sdk.HealthReadError("unsupported_metric")
         return self.read(metric, window, contract_version)
 
-    async def sleep_sessions(self, *, window, contract_version=1):
-        return self.read("sleep_sessions", window, contract_version)
+    async def sleep_sessions(self, *, window, contract_version=1, include_roles=False):
+        if type(include_roles) is not bool:
+            raise sdk.HealthReadError("unsupported_contract")
+        return self.read("sleep_sessions", window, contract_version, include_roles=include_roles)
 
     async def coverage(self, metric, *, window, contract_version=1):
         return self.read(metric, window, contract_version, coverage=True)
 
-    def read(self, metric, window, contract_version, *, coverage=False):
+    def read(self, metric, window, contract_version, *, coverage=False, include_roles=False):
         if self.permission not in ("read", "write"):
             raise sdk.HealthReadError("health_declaration_required")
         window_bounds(window)
@@ -95,10 +99,25 @@ class BoundHealth:
         )
         if fixture is None:
             raise ValueError("no_health_fixture")
+        response = fixture.response
+        rows = fixture.rows
+        if metric == "sleep_sessions" and isinstance(response, sdk.Page):
+            if include_roles and any(row.role is None for row in response.rows):
+                raise ValueError("no_health_fixture")
+            if not include_roles:
+                response = replace(
+                    response,
+                    rows=tuple(replace(row, role=None, main_by=None) for row in response.rows),
+                )
+        elif coverage and metric == "sleep_sessions" and rows is not None:
+            rows = tuple(
+                replace(row, role=None, main_by=None) if isinstance(row, sdk.Sleep) else row
+                for row in rows
+            )
         response = self.ledger.issue(
-            fixture.response,
+            response,
             reserved=True,
-            rows=fixture.rows,
+            rows=rows,
             evidence_ids=fixture.evidence_ids,
             validation_branches=fixture.validation_branches,
         )
@@ -109,6 +128,8 @@ class BoundHealth:
                 )
             except PluginMetricError:
                 raise sdk.HealthReadError("metric_input_budget") from None
+        if self.issued is not None:
+            self.issued.add(response)
         return response
 
 

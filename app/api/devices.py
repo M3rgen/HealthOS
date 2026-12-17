@@ -9,8 +9,9 @@ from app.api.deps import settings as settings_dep
 from app.core.config import Settings
 from app.db.session import get_session
 from app.runtime import Runtime
-from app.schemas.status import DeviceReport
+from app.schemas.status import DeviceReport, IdentityRuleReport
 from app.services.dashboard_views.devices import Thresholds, device_report
+from app.services.dashboard_views.identity_rules import identity_rule_report
 from app.services.identities.source_precedence import Policy
 
 router = APIRouter(tags=["devices"])
@@ -33,3 +34,13 @@ async def devices(
         policy=Policy.from_settings(settings),
         garmin_name=settings.garmin_device_name,
     )
+
+
+@router.get("/api/identity/rules", response_model=IdentityRuleReport)
+async def identity_rules(
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+) -> IdentityRuleReport:
+    """Count the outcomes of the archive's identity rules on request."""
+    response.headers["Cache-Control"] = "no-store"
+    return await identity_rule_report(session)

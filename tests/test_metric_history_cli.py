@@ -373,8 +373,9 @@ async def test_selected_daily_witness_survives_publication_sdk_and_ndjson(
     assert platform.upper() not in cli_output.stdout + caplog.text
 
 
+@pytest.mark.parametrize(("tail", "representable"), [(1, False), (2, True)])
 async def test_selected_steps_outside_safe_integer_range_fail_in_daily_and_coverage(
-    sessions, tmp_path
+    sessions, tmp_path, tail, representable
 ):
     from derived_records import steps, store
     from numeric_records import store_read_correction
@@ -388,15 +389,15 @@ async def test_selected_steps_outside_safe_integer_range_fail_in_daily_and_cover
     host = make_host(sessions, tmp_path / "publisher")
     await store(sessions, "steps", steps("overflow-a", 1, at(1)), steps("overflow-b", 1, at(2)))
     await store_read_correction(
-        sessions, "steps", steps("overflow-a", 2**53 + 2, at(1)), steps("overflow-b", 1, at(2))
+        sessions, "steps", steps("overflow-a", 2**53 + 2, at(1)), steps("overflow-b", tail, at(2))
     )
     async with sessions() as session:
         board = await dashboard_data(
             session, query=DashboardQuery(DAY, 1, "UTC"), settings=settings(False)
         )
     value = board["days"][0]["steps"]
-    assert type(value) is int and value == 2**53 + 4
-    assert int(float(value)) == value
+    assert type(value) is int and value == 2**53 + 2 + tail
+    assert (int(float(value)) == value) is representable
     register(host, compute)
     async with host.runtime.admit(OWNER):
         call = host.contexts.job(OWNER)

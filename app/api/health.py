@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -12,8 +13,9 @@ from app.core.logging import event
 from app.core.sources import garmin_key_mode, permissive_key_mode
 from app.runtime import Runtime
 from app.schemas.status import Health, Live
-from app.services.operations.backup_status import backup_reasons
+from app.services.operations import backup_status
 from app.services.providers import apple_import_status
+from scripts.recovery_drill_status import drill_status_path, read_recovery_drill
 from scripts.write_backup_status import BackupStatus, read_backup_status
 
 router = APIRouter(tags=["health"])
@@ -113,12 +115,18 @@ async def report(request: Request, *, timeout_unavailable: bool) -> Health | JSO
             # Running only because HEALTHOS_ALLOW_SUPERUSER_UNTIL still covers today.
             payload["reasons"].append(f"database_role_{role_risk}_grace")
     backup_state = await asyncio.to_thread(read_backup_status, settings.backup_status_file)
+    drill_state = await asyncio.to_thread(
+        read_recovery_drill, drill_status_path(settings.backup_status_file)
+    )
+    now = datetime.now(UTC)
     # Reasons only, like the role risk above: a new install has no backup yet, and monitors and
     # the interface read `status`, which must keep meaning that the service itself is working.
-    payload["reasons"].extend(backup_reasons(backup_state))
+    payload["reasons"].extend(backup_status.backup_reasons(backup_state, now=now))
+    payload["reasons"].extend(backup_status.recovery_drill_reasons(drill_state, backup_state, now))
     result: Health = {
         **payload,
         "last_backup_success": backup_state["last_success_at"],
+        "recovery_drill": drill_state,
         "active_sources": sources,
         "service": "healthos",
         "ui_login_disabled": not bool(settings.app_ui_token),

@@ -56,6 +56,7 @@ with the installed HealthOS CLI. Creating and sharing projects use local Git. Se
 | `plugin token PLUGIN SECRET` | Generates a token and prints it once. Use `--file PATH` to adopt a private source file and `--rotate` to rotate. |
 | `plugin import PLUGIN HANDLER PATH` | Streams a local file to its registered importer, with progress on stderr and a JSON summary on stdout. |
 | `plugin status PLUGIN` and `plugin replay PLUGIN --since YYYY-MM-DD` | Shows receiver and import status, or rebuilds projections from archived records starting at the given UTC date. |
+| `plugin umay-catalog` | Prints the exact Umay tool catalog of the active plugin releases on stdout and its `sha256=` on stderr, for `HEALTHOS_UMAY_PLUGIN_CATALOG` and its pin ([deployment](../DEPLOYMENT.md#9-optional-the-umay-bridge)). Refused in safe mode. |
 | `plugin safe-mode`, `plugin disable PLUGIN` and `plugin remove PLUGIN` | Selects safe boot or requests recovery through the core lifecycle. |
 | `plugin serve` and `plugin dev PATH` | Requests a loopback server from the supervisor. Development mode accepts a trusted local project. |
 

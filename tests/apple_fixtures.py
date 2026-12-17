@@ -432,6 +432,62 @@ def streamed_zip(name: str, chunks: Iterable[bytes], level: int = 1) -> Iterator
     )
 
 
+def streamed_zip_with_routes(name: str, chunks: Iterable[bytes], routes: int) -> Iterator[bytes]:
+    """Stream the ZIP64 main entry, stored routes, then all central directory entries."""
+    # Keep the last two pieces of the single-entry ZIP so the routes can precede them.
+    main = streamed_zip(name, chunks)
+    directory, end = next(main), next(main)
+    offset = 0
+    for piece in main:
+        yield directory
+        offset += len(directory)
+        directory, end = end, piece
+
+    route_body = b"<gpx>" + b" " * 512 + b"</gpx>"
+    size = len(route_body)
+    crc = zlib.crc32(route_body)
+    route_start = offset
+    for index in range(routes):
+        route = f"workout-routes/route_{index:05d}.gpx".encode()
+        header = struct.pack(
+            "<4sHHHHHIIIHH", b"PK\x03\x04", 20, 0, 0, 0, 0x21, crc, size, size, len(route), 0
+        )
+        yield header + route + route_body
+        offset += len(header) + len(route) + size
+
+    yield directory
+    directory_size = len(directory)
+    local_offset = route_start
+    for index in range(routes):
+        route = f"workout-routes/route_{index:05d}.gpx".encode()
+        central = struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            0,
+            0,
+            0x21,
+            crc,
+            size,
+            size,
+            len(route),
+            0,
+            0,
+            0,
+            0,
+            0,
+            local_offset,
+        )
+        yield central + route
+        directory_size += len(central) + len(route)
+        local_offset += 30 + len(route) + size
+    yield struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, routes + 1, routes + 1, directory_size, offset, 0
+    )
+
+
 def generated_export(records: int, *, batch: int = 500) -> Iterator[bytes]:
     """An export.xml of ``records`` step records, generated in chunks (never whole)."""
     yield export_head().encode()

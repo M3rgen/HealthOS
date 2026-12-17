@@ -70,7 +70,7 @@ def test_official_sleep_stage_timestamps_and_summary_efficiency():
     }
     result = normalize(REGISTRY["sleep"], record)
     assert result.values["deep_sleep_seconds"] == 1800
-    assert result.values["efficiency"] == 87.5
+    assert result.values["efficiency"] == Decimal("87.5")
 
 
 def test_dedicated_metric_unit_normalization():
@@ -98,9 +98,9 @@ def test_dedicated_metric_unit_normalization():
         },
     )
     assert weight.model is Weight
-    assert weight.values["kilograms"] == 72.5
+    assert weight.values["kilograms"] == Decimal("72.5")
     assert distance.model is Distance
-    assert distance.values["meters"] == 1.5
+    assert distance.values["meters"] == Decimal("1.5")
 
 
 def test_current_schema_field_names_normalize_to_analytics_tables():
@@ -179,6 +179,16 @@ def test_heart_rate_metadata_precedence(metadata, expected):
         (parse_date, dict(year=1e300, month=1, day=1), None),
         (parse_datetime, "broken", None),
         (parse_datetime, 20260901, None),
+        # Python 3.12's readings, which 3.13 changed: one answer on every version.
+        (parse_datetime, "2026-03-29T01:30:00.+01:00", datetime(2026, 3, 29, 0, 30, tzinfo=UTC)),
+        (parse_datetime, "2026-03-29T01:30,Z", datetime(2026, 3, 29, 1, 30, tzinfo=UTC)),
+        (parse_datetime, "2026-03-29T01.-01:00", datetime(2026, 3, 29, 2, tzinfo=UTC)),
+        (parse_datetime, "2026-03-29T01:30:00+00:00.1", datetime(2026, 3, 29, 1, 30, tzinfo=UTC)),
+        (parse_datetime, "2026-03-29T01:30:00-00,13", datetime(2026, 3, 29, 1, 30, tzinfo=UTC)),
+        (parse_datetime, "2026-03-29T01:30:00+01.5", datetime(2026, 3, 29, 0, 29, 59, 500000, UTC)),
+        (parse_datetime, "2026-03-29T01:30:00.", None),
+        (parse_datetime, "2026-03-29T01:30:00..+01:00", None),
+        (parse_datetime, "2026-03-29.+01:00", None),
         *(
             (parse_date, value, day)
             for day in (date.min, date.max, date(2024, 2, 29), date(2026, 10, 27))

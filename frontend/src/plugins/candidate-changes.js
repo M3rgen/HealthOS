@@ -53,6 +53,7 @@ export function candidateChanges(page, changes) {
     value.handler, value.method + ' ' + value.path, t(lang,'secret') + ' ' + value.secret,
     value.max_body_bytes + ' ' + t(lang,'limit'), value.requests_per_minute + ' ' + t(lang,'rpm'),
   ].join(' · '), 'receiversExpanded');
+  sourceChanges(list, lang, changes.read_source);
   items('settings', changes.settings, String);
   for (const [name, diff] of Object.entries(changes.settings.required_changed)) {
     values(t(lang,'settings') + ' · ' + name, diff, value => t(lang,value ? 'required' : 'optional'));
@@ -63,4 +64,22 @@ export function candidateChanges(page, changes) {
     value.repository, t(lang,'ownerId') + ' ' + value.owner_id, t(lang,'repoId') + ' ' + value.repository_id,
   ].join(' · '), changes.publisher_changed ? 'publisherChanged' : undefined);
   section.append(list.childElementCount ? list : el('p', t(lang,'sameDeclarations')));
+}
+
+/** @param {HTMLElement} list @param {import('./management').Language} lang
+ * @param {import('./management').ReleaseChanges['read_source']} change */
+function sourceChanges(list, lang, change) {
+  if (!change) return;
+  const row = el('li');
+  row.append(el('strong',t(lang,'readSource')));
+  const describe = /** @param {import('./management').ReadSource|null} value */ value =>
+    value ? value.purpose[lang] + ' · ' + value.secret : t(lang,'none');
+  if (change.changed) {
+    fact(row,t(lang,'before'),describe(change.before));
+    fact(row,t(lang,'after'),describe(change.after));
+  } else {
+    fact(row,t(lang,'purposes'),describe(change.after));
+  }
+  if (change.after) row.append(el('p',t(lang,'readSourceReview')));
+  list.append(row);
 }

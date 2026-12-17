@@ -39,7 +39,7 @@ async def test_sql_numeric_tokens_keep_sign_before_daily_field_validation(
                 for name in path[:-1]:
                     target = target.setdefault(name, {})
                 target[path[-1]] = "TOKEN"
-            # A negative primary cannot be rescued by these positive alternates.
+            # Only resting admits its alternate after rejecting the primary field.
             alternate = primary and kind in ("heart-rate", "hrv", "sleep-summaries")
             text = json.dumps(body).replace('"TOKEN"', "60" if alternate else token)
             if primary or kind not in ("daily-summaries", "hrv-summaries", "sleep"):
@@ -56,14 +56,19 @@ async def test_sql_numeric_tokens_keep_sign_before_daily_field_validation(
         day[key]
         for key in (
             "steps",
-            "resting_heart_rate",
-            "hrv_last_night_average",
-            "spo2_average",
             "sleep_seconds",
         )
     ] + list(day["sleep_stages_seconds"].values())
-    assert values == [expected] * 9
+    assert values == [expected] * 6
     assert all(type(value) is type(expected) for value in values)
+    scalars = [day[key] for key in ("resting_heart_rate", "hrv_last_night_average", "spo2_average")]
+    positive = None if expected == 0 else expected
+    resting = 60 if primary and positive is None else positive
+    expected_scalars = (resting, positive, positive)
+    assert tuple(scalars) == expected_scalars
+    assert all(
+        type(actual) is type(want) for actual, want in zip(scalars, expected_scalars, strict=True)
+    )
     if expected == 0:
         # jsonb numeric has no negative zero: PostgreSQL archives -0.0 as 0.0. The API
         # returns the zero's sign exactly as archived, on either backend.
@@ -108,6 +113,8 @@ def test_number_priority_and_invalid_preferred_fallback(metric, value):
         "stress": {"values": {"overallStressLevel": value}},
     }
     expected = value if type(value) is int else (60 if metric == "resting_heart_rate" else 30)
+    if expected == 0 and metric == "resting_heart_rate":
+        expected = 60
     assert _day("2026-11-06", records)[metric] == expected
 
 
@@ -118,7 +125,7 @@ def test_number_priority_and_invalid_preferred_fallback(metric, value):
         ({}, 100, 40),
         ({"calendarDate": "2026-11-06"}, None, None),
         ({"sleepTimeSeconds": True, "lastNightAvg": True}, None, None),
-        ({"sleepTimeSeconds": 0, "lastNightAvg": 0}, 0, 0),
+        ({"sleepTimeSeconds": 0, "lastNightAvg": 0}, 0, None),
         ({"sleepTimeSeconds": 10, "lastNightAvg": 20}, 10, 20),
     ],
 )
@@ -157,8 +164,8 @@ def test_missing_or_malformed_alternates_leave_nulls():
         (-0.0001, None),
         (-1e-300, None),
         ("-1e-10000", None),
-        (0, 0),
-        (-0.0, -0.0),
+        (0, None),
+        (-0.0, None),
         (12.25, 12.25),
         (10**30, 10**30),
         ("12", None),
@@ -166,7 +173,7 @@ def test_missing_or_malformed_alternates_leave_nulls():
         (None, None),
     ],
 )
-def test_daily_scalar_api_preserves_types_and_does_not_rescue_negative_primary(value, expected):
+def test_daily_scalar_api_uses_numeric_resting_backup_and_preserves_types(value, expected):
     day = _day(
         "2026-11-06",
         {
@@ -177,9 +184,9 @@ def test_daily_scalar_api_preserves_types_and_does_not_rescue_negative_primary(v
             "spo2": {"averageSpO2": value},
         },
     )
-    # The raw API has always fallen back from a nonnumeric resting field.
-    resting = 60 if value is None or isinstance(value, str | bool) else expected
+    resting = 60 if expected is None else expected
     assert day["resting_heart_rate"] == resting
+    assert type(day["resting_heart_rate"]) is type(resting)
     assert day["hrv_last_night_average"] == expected
     assert day["spo2_average"] == expected
 

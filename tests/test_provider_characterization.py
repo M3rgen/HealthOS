@@ -6,6 +6,7 @@ capture each case's computed ``digest`` into EXPECTED, then rerun without updati
 The JSON still comes from the real readers; never substitute hand-edited output.
 """
 
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
@@ -17,7 +18,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from starlette.responses import JSONResponse
 from support.clock import freeze_app_clock
-from test_dashboard_characterization import seed
+from test_dashboard_characterization import seed, strip_displayed_selections
 from test_garmin_normalize import DAY, archive_day
 
 from app.models.health import ExerciseSession
@@ -120,8 +121,12 @@ async def test_mixed_provider_json_stays_identical(sessions, monkeypatch, zone, 
             include_source_deleted=mode != "live",
             valid_sources_only=mode == "valid",
             query=DashboardQuery(DAY, 3, zone),
+            include_selected_sources=True,
         )
         workouts = await list_workouts(session, DAY, ZoneInfo(zone))
+        selection_key = data.pop("selection_key")
+        assert isinstance(selection_key, str) and re.fullmatch(r"[0-9a-f]{16}", selection_key)
+        strip_displayed_selections(data, providers={"GOOGLE", "GARMIN"})
         body = JSONResponse(jsonable_encoder({"dashboard": data, "workouts": workouts})).body
         digest = sha256(body).hexdigest()
         assert await snapshot(session) == before

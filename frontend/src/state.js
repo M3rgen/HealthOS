@@ -12,14 +12,20 @@
  * @typedef {{source: string, label?: string, value: number | null, hrv_definition?: HrvDefinition}} DayAlternative
  * @typedef {{date: string, partial?: boolean, status?: string, steps?: number|null, sleep_seconds?: number|null,
  * resting_bpm?: number|null, hrv_ms?: number|null, hrv_definition?: HrvDefinition, spo2?: number|null,
- * sources?: Record<string, {source: string, label?: string, alternatives?: DayAlternative[]}>}} DayRow
+ * sources?: Record<string, {source: string, label?: string, alternatives?: DayAlternative[],
+ *   selected?: {source: string, provider: string, evidence_digest?: string, observation_id?: string}}>}} DayRow
  * @typedef {{value: number, measured_at: string}} Measurement
  * @typedef {{days: DayRow[], charts: {steps: number[], heart_rate: number[]}, profile: Record<string, Measurement | undefined>,
- *   start_date: string, end_date: string, timezone: string,
+ *   start_date: string, end_date: string, timezone: string, selection_key?: string,
  *   unavailable_readers?: import('./notice.js').UnavailableReader[]}} DashboardData
+ * @typedef {{result: string, finished_at: string, backup_created_at: string | null, reason: string | null, duration_seconds: number}} DrillAttempt
+ * @typedef {{last_attempt: DrillAttempt, last_passed_at: string | null}} DrillKind
+ * @typedef {{status: 'available' | 'missing' | 'unconfigured' | 'invalid' | 'unreadable' | 'in_progress',
+ *   kinds: Record<string, DrillKind | undefined>}} RecoveryDrill
  * @typedef {{status: string, failed_syncs?: number, failed_notifications?: number, pending_notifications?: number,
  *   latest_health_write?: string | null, last_sync_success?: string | null, last_backup_success?: string | null, reasons?: string[], checked_at?: string | null, database?: string,
  *   scheduler?: string, data_freshness?: Record<string, string | null>, stale_streams?: string[],
+ *   recovery_drill?: RecoveryDrill,
  *   active_sources?: string[], plugin_frontends?: boolean, configuration?: string, ui_login_disabled?: boolean,
  *   garmin?: {last_success_at?: string | null, last_error_at?: string | null} | null,
  *   apple?: {enabled: boolean, last_import_at: string | null, raw_records: number}}} Health

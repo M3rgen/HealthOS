@@ -1,4 +1,4 @@
-# HealthOS custom assets (lane C)
+# HealthOS custom assets
 
 Everything here is served by Vite from `/assets/...` (it lives in `frontend/public`). UI assets total about 190 KB. The `skin/` maps are a separate budget of 456 KB (1.49 MB before the 2026-10-20 recompression).
 Palette: page #181814, surface #20201c, amber #f0c478, muted #b9b7ae, plus the existing metric tokens. Every SVG uses `currentColor`, so the existing CSS tokens color them.
@@ -90,7 +90,7 @@ The 1024² `skin-pores-height.png` (370 KB) height/bump reference was never load
 
 **Recommended three.js use:** `wrapS = wrapT = RepeatWrapping`. Set `colorSpace = NoColorSpace` on both textures (they are data, not colour). Keep mipmaps on, with anisotropy of 4–8.
 - **Repeat:** physically, one tile is about 2 cm, so a 1.75 m body on a single 0–1 (2048²) UV atlas would need about 90 repeats. At the dashboard's model size (about 350–700 px tall) that is sub-pixel and mips away to nothing. Use **about 24–32 repeats per UV unit**, which puts one tile at about 6–7 cm on the body. Go up to about 48 only for close-up zoom.
-- **Normal strength:** `normalScale ≈ (0.35, 0.35)` for a subtle look, up to 0.6 for a visible skin grain. The detail must be combined with lane A's baked normal map (for example a UDN/whiteout blend in `onBeforeCompile`, or a second UV set), not substituted for it.
+- **Normal strength:** `normalScale ≈ (0.35, 0.35)` for a subtle look, up to 0.6 for a visible skin grain. Blend the detail with the body model's baked normal map (for example a UDN/whiteout blend in `onBeforeCompile`, or a second UV set).
 - **Roughness:** multiply the detail roughness by about 2× around the base value (detail 0.5 means "no change") so the base ORM roughness stays authoritative.
 
 ## Integration notes

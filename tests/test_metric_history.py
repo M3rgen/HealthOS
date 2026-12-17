@@ -246,7 +246,8 @@ async def test_empty_archive_has_one_full_empty_page(client, metric):
         ({"count": 0, "countSum": -1, "steps": 9}, 0),
         ({"countSum": "-0", "steps": -1}, 0),
         ({"count": "NaN", "countSum": 7}, None),
-        ({"count": "-1e-999999", "countSum": 7}, None),
+        # A negative count, in its exact spelling, lets the next equivalent field supply the value.
+        ({"count": "-1e-999999", "countSum": 7}, 7),
     ],
 )
 async def test_corrected_latest_step_uses_first_parseable_count(client, sessions, counts, value):

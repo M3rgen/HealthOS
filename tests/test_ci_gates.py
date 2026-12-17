@@ -18,10 +18,17 @@ import pytest
 import yaml
 from support.ci_gate_commands import INSTALLER_GATES, REQUIRED_COMMANDS
 
+from scripts.ci_shards import SUITES
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
+# The test suites run in shards (scripts/ci_shards.py): job -> suite, and the job that judges
+# every coverage floor once all shards are in.
+SHARD_JOBS = {"unit": "sqlite", "postgres_integration": "postgres-integration"}
+SHARD_JOBS["postgres_unit"] = "postgres-unit"
+SUITE_JOBS = ("verify", *SHARD_JOBS, "coverage")
 GATES = (
-    "verify",
+    *SUITE_JOBS,
     "bridge_boundary",
     "installer",
     "browser",
@@ -37,6 +44,15 @@ ACT_SKIPPING_GATES = ("codeql", "smoke", *INSTALLER_GATES)
 UV_RUN = "uv run --frozen --extra dev "
 # The blocking Python: an exact patch matching the shipped image.
 CI_PYTHON = "3.12.16"
+# Every job that runs the test suites installs only these builds, by SHA-256.
+PIN_FILE = ".github/python-builds.json"
+PIN_ENV = {
+    "UV_PYTHON_DOWNLOADS_JSON_URL": "${{ github.workspace }}/" + PIN_FILE,
+    "UV_PYTHON_PREFERENCE": "only-managed",
+}
+# A shard measures and judges no floor; `coverage` judges them all on the combined data.
+SHARD_COVERAGE = "--cov=app --cov-report= --cov-fail-under=0"
+SHARD_DIR = "${{ runner.temp }}/shard"
 # From gitleaks_8.30.1_checksums.txt of the upstream release (linux_x64, what ubuntu-24.04 runs).
 GITLEAKS_X64_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 # No role may bypass repository protection; publishing requires environment review.
@@ -76,6 +92,7 @@ class Files:
     ci_text: str
     dockerfile: str
     clock_matrix: str
+    python_builds: dict
 
 
 def load() -> Files:
@@ -96,6 +113,7 @@ def load() -> Files:
         ci_text=(WORKFLOWS / "ci.yml").read_text(encoding="utf-8"),
         dockerfile=(ROOT / "Dockerfile").read_text(encoding="utf-8"),
         clock_matrix=(ROOT / "tests/support/clock_matrix.sh").read_text(encoding="utf-8"),
+        python_builds=json.loads((ROOT / PIN_FILE).read_text(encoding="utf-8")),
     )
 
 
@@ -170,15 +188,16 @@ def ci_violations(ci: dict) -> list[str]:
         job = jobs[name]
         if "if" in job:
             found.append(f"gate job {name} has condition {job['if']!r}")
-        allowed = "${{ matrix.experimental }}" if name == "verify" else None
+        allowed = "${{ matrix.experimental }}" if name in SUITE_JOBS else None
         if job.get("continue-on-error") not in (None, allowed):
             found.append(f"gate job {name} has continue-on-error")
         found.extend(step_violations(name, job))
-    if "verify" in jobs:
-        entries = jobs["verify"]["strategy"]["matrix"]["include"]
-        if not any(e["python"] == CI_PYTHON and e["experimental"] is False for e in entries):
-            found.append(f"verify: Python {CI_PYTHON} is not a blocking matrix entry")
-        found.extend(combined_coverage_violations(jobs["verify"]))
+    for name in SUITE_JOBS:
+        if name in jobs:
+            entries = jobs[name]["strategy"]["matrix"]["include"]
+            if not any(e["python"] == CI_PYTHON and e["experimental"] is False for e in entries):
+                found.append(f"{name}: Python {CI_PYTHON} is not a blocking matrix entry")
+    found.extend(shard_violations(jobs))
     found.extend(act_skip_violations(ci))
     found.extend(smoke_manifest_violations(ci))
     found.extend(codeql_gate_violations(jobs.get("codeql")))
@@ -189,24 +208,80 @@ def ci_violations(ci: dict) -> list[str]:
     return found
 
 
-def combined_coverage_violations(verify: dict) -> list[str]:
+def step_running(job: dict, command: str) -> dict | None:
+    return next((s for s in job["steps"] if command in shell_commands(s.get("run", ""))), None)
+
+
+def shard_violations(jobs: dict) -> list[str]:
+    """Each suite runs as exactly the shards scripts/ci_shards.py plans, every shard measures
+    coverage and hands it on, and `coverage` judges the floors only after all of them."""
     found = []
-    runs = [step.get("run", "") for step in verify["steps"]]
-    required = (
-        "make coverage-security\nmkdir -p .test-tmp-ci-coverage\n"
-        "cp .coverage .test-tmp-ci-coverage/.coverage.sqlite\n",
-        "make test-postgres\ncp .coverage .test-tmp-ci-coverage/.coverage.postgres\n",
-        "make ci-coverage-report",
+    commands = {
+        "unit": "make coverage-shard",
+        "postgres_integration": "make test-postgres-integration",
+        "postgres_unit": "make test-postgres-unit",
+    }
+    for name, suite in SHARD_JOBS.items():
+        job = jobs.get(name)
+        if job is None:
+            continue  # reported as a missing gate
+        matrix = job["strategy"]["matrix"]
+        if matrix.get("shard") != list(range(1, SUITES[suite] + 1)):
+            found.append(f"{name}: shards {matrix.get('shard')}, the plan has {SUITES[suite]}")
+        pythons = [entry["python"] for entry in matrix["include"]]
+        if matrix.get("python") != pythons:
+            found.append(f"{name}: the Python entries differ from the matrix include")
+        if job["strategy"].get("fail-fast") is not False:
+            found.append(f"{name}: one failing shard would cancel the others")
+        if "postgres" not in job.get("services", {}) or "DATABASE_URL" not in job.get("env", {}):
+            found.append(f"{name}: the suite runs without the PostgreSQL service it always had")
+        step = step_running(job, commands[name])
+        if step is None:
+            continue  # reported as a missing required command
+        env = step.get("env", {})
+        if env.get("HEALTHOS_TEST_SHARD") != f"{suite}:${{{{ matrix.shard }}}}":
+            found.append(f"{name}: the step does not select its shard of {suite}")
+        if env.get("HEALTHOS_TEST_SHARD_DIR") != SHARD_DIR:
+            found.append(f"{name}: the shard leaves no manifest for the coverage job")
+        if name != "unit" and env.get("PYTEST_ADDOPTS") != SHARD_COVERAGE:
+            found.append(f"{name}: the shard does not measure app coverage")
+        if name != "unit" and (
+            env.get("HEALTHOS_REQUIRE_PG_CLIENT") != "1" or "HEALTHOS_PG_BIN" not in env
+        ):
+            found.append(f"{name}: the PostgreSQL client tools may be missing without failing")
+        upload = next(
+            (s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")), None
+        )
+        expected = f"shard-${{{{ matrix.python }}}}-{suite}-${{{{ matrix.shard }}}}"
+        if upload is None or upload["with"].get("name") != expected:
+            found.append(f"{name}: the shard's data does not reach the coverage job")
+        elif upload["with"].get("path") != SHARD_DIR:
+            found.append(f"{name}: the shard uploads another directory than its manifest's")
+        elif upload["with"].get("if-no-files-found") != "error":
+            found.append(f"{name}: a shard without data would pass unnoticed")
+        elif job["steps"].index(upload) < job["steps"].index(step):
+            found.append(f"{name}: the shard uploads before it ran")
+    found.extend(coverage_job_violations(jobs.get("coverage")))
+    return found
+
+
+def coverage_job_violations(job: dict | None) -> list[str]:
+    if job is None:
+        return []
+    found = []
+    if set(job.get("needs", [])) != set(SHARD_JOBS):
+        found.append(f"coverage needs {job.get('needs')}, expected every shard job")
+    download = next(
+        (s for s in job["steps"] if "actions/download-artifact@" in s.get("uses", "")), None
     )
-    if not all(run in runs for run in required):
-        return ["verify: coverage collection or combined report is missing"]
-    if [runs.index(run) for run in required] != sorted(runs.index(run) for run in required):
-        found.append("verify: combined report must follow SQLite and PostgreSQL")
-    postgres = verify["steps"][runs.index(required[1])]
-    if postgres.get("env", {}).get("PYTEST_ADDOPTS") != (
-        "--cov=app --cov-append --cov-report=term"
-    ):
-        found.append("verify: both PostgreSQL suites must append app coverage")
+    report = step_running(job, "make ci-coverage-report")
+    if download is None or download["with"] != {
+        "pattern": "shard-${{ matrix.python }}-*",
+        "path": ".test-tmp-ci-coverage",
+    }:
+        found.append("coverage: does not read exactly its Python's shards into CI_COVERAGE")
+    elif report is not None and job["steps"].index(report) < job["steps"].index(download):
+        found.append("coverage: judges the floors before the shards' data is in")
     return found
 
 
@@ -269,9 +344,91 @@ def python_pin_violations(files: Files) -> list[str]:
         found.append("ci.yml installs a floating Python 3.12")
     if f"--matrix python:{CI_PYTHON} " not in files.ci_gate:
         found.append("make ci-gate does not select the blocking Python entry")
+    # Shards on one Docker host: one job and one matrix entry at a time (one PostgreSQL port),
+    # and the shards' data handed to the coverage job.
+    if "--concurrent-jobs 1 " not in files.ci_gate:
+        found.append("make ci-gate runs jobs together that share PostgreSQL's port")
+    if 'act push -W "$sequential" ' not in files.ci_gate or (
+        """{ print } /^    strategy:$/ { print "      max-parallel: 1" }""" not in files.ci_gate
+    ):
+        found.append("make ci-gate lets act run a job's shards side by side")
+    if '--container-options "-v $work/artifacts:/healthos-gate-artifacts"' not in files.ci_gate:
+        found.append("make ci-gate gives the coverage job no shard data")
     patches = set(re.findall(r"^FROM python:(3\.\d+\.\d+)-", files.dockerfile, re.MULTILINE))
     if patches != {CI_PYTHON}:
         found.append(f"the image Python patch {patches} differs from CI {CI_PYTHON}")
+    found.extend(pinned_build_violations(files))
+    return found
+
+
+def runs_pytest(job: dict) -> bool:
+    return any(re.search(r"\bpytest\b", step.get("run", "")) for step in job["steps"])
+
+
+def pinned_build_violations(files: Files) -> list[str]:
+    """Every job that runs pytest uses the SQLite of a known build: a pinned download, verified by
+    SHA-256, installed over anything a cache or the runner brings. The suites also check it before
+    the tests start; tests/conftest.py refuses it in any other job."""
+    found = []
+    suite_jobs = [("ci.yml", name, files.ci["jobs"].get(name)) for name in SUITE_JOBS]
+    suite_jobs += [("clock.yml", name, job) for name, job in files.clock["jobs"].items()]
+    small_jobs = {name for name, job in files.ci["jobs"].items() if runs_pytest(job)}
+    small_jobs -= set(SUITE_JOBS)
+    suite_jobs += [("ci.yml", name, files.ci["jobs"][name]) for name in sorted(small_jobs)]
+    pythons = set()
+    for workflow, name, job in suite_jobs:
+        if job is None:
+            continue
+        where = f"{workflow} {name}"
+        env = job.get("env", {})
+        if any(env.get(key) != value for key, value in PIN_ENV.items()):
+            found.append(f"{where}: Python is not limited to the pinned builds")
+        python = env.get("UV_PYTHON", "")
+        if python == "${{ matrix.python }}":
+            entries = job["strategy"]["matrix"]["include"]
+            pythons.update(entry["python"] for entry in entries)
+            install = 'uv python install --reinstall "${{ matrix.python }}"'
+        else:
+            pythons.add(python)
+            install = f"uv python install --reinstall {python}"
+        commands = [c for step in job["steps"] for c in shell_commands(step.get("run", ""))]
+        if install not in commands:
+            found.append(f"{where}: an interpreter already present could stay in place")
+        if name not in {"coverage", *small_jobs} and not any(
+            c.endswith("python tests/support/sqlite_engine.py") for c in commands
+        ):
+            found.append(f"{where}: the test engine's SQLite is not checked before the tests")
+    for workflow in (files.ci, files.clock):
+        for job in workflow["jobs"].values():
+            for step in job["steps"]:
+                if "astral-sh/setup-uv@" in step.get("uses", ""):
+                    if str(step.get("with", {}).get("cache-python", False)).lower() != "false":
+                        found.append("setup-uv may restore a cached interpreter")
+    return found + python_build_violations(files.python_builds, pythons)
+
+
+def python_build_violations(builds: dict, pythons: set[str]) -> list[str]:
+    found = []
+    for python in sorted(pythons):
+        if not re.fullmatch(r"3\.\d+\.\d+", python):
+            found.append(f"the suites run on a floating Python {python}")
+        # Linux runs every suite; installer_hosts adds macOS and Windows.
+        for system, arch, libc in (
+            ("linux", "x86_64", "gnu"),
+            ("linux", "aarch64", "gnu"),
+            ("macos", "aarch64", "none"),
+            ("windows", "x86_64", "none"),
+        ):
+            entry = builds.get(f"cpython-{python}-{system}-{arch}-{libc}")
+            if entry is None or not re.fullmatch(r"[0-9a-f]{64}", entry.get("sha256") or ""):
+                found.append(f"{PIN_FILE} has no checksummed {python} build for {system} {arch}")
+            elif not entry["url"].startswith(
+                "https://github.com/astral-sh/python-build-standalone/releases/download/"
+                f"{entry['build']}/cpython-{python}%2B{entry['build']}-"
+            ):
+                found.append(
+                    f"{PIN_FILE}: the {python} {system} {arch} URL is not its build's archive"
+                )
     return found
 
 
@@ -297,10 +454,43 @@ def schedule_violations(files: Files) -> list[str]:
         if step.get("continue-on-error"):
             found.append("audit.yml: a finding would not fail the run")
     found.extend(trivy_violations("audit.yml", audit))
-    clock = files.clock["jobs"]["clock"]
+    found.extend(clock_violations(files))
+    return found
+
+
+def clock_settings(clock_matrix: str) -> list[str]:
+    block = clock_matrix.split("<<'SETTINGS'\n", 1)[1].split("\nSETTINGS\n", 1)[0]
+    return [line.split("|", 1)[0] for line in block.splitlines() if line.strip()]
+
+
+def clock_violations(files: Files) -> list[str]:
+    """One failing job per clock setting, each running exactly that one, plus the random order."""
+    found = []
+    jobs = files.clock["jobs"]
+    clock = jobs.get("clock", {"steps": []})
     commands = [c for step in clock["steps"] for c in shell_commands(step.get("run", ""))]
-    if "make test-clock" not in commands or clock.get("continue-on-error"):
+    if "make test-clock" not in commands or clock.get("continue-on-error") or "if" in clock:
         found.append("clock.yml does not run make test-clock as a failing job")
+    strategy = clock.get("strategy", {})
+    if strategy.get("matrix", {}).get("setting") != clock_settings(files.clock_matrix):
+        found.append("clock.yml's settings differ from tests/support/clock_matrix.sh")
+    if strategy.get("fail-fast") is not False:
+        found.append("clock.yml: one failing setting would cancel the others")
+    step = step_running(clock, "make test-clock")
+    if step is None or step.get("env", {}).get("CLOCK_SETTING") != "${{ matrix.setting }}":
+        found.append("clock.yml: a job does not run its own setting")
+    order = jobs.get("order", {"steps": []})
+    commands = [c for step in order["steps"] for c in shell_commands(step.get("run", ""))]
+    if "make test-order" not in commands or order.get("continue-on-error") or "if" in order:
+        found.append("clock.yml does not run make test-order as a failing job")
+    for name, job in jobs.items():
+        for step in job["steps"]:
+            if step.get("continue-on-error") or step.get("if", "${{ failure() }}") not in (
+                "${{ failure() }}",
+            ):
+                found.append(f"clock.yml {name}: a step can be bypassed")
+            if "if" in step and "upload-artifact" not in step.get("uses", ""):
+                found.append(f"clock.yml {name}: only the log upload may be conditional")
     return found
 
 
@@ -354,7 +544,7 @@ def release_violations(release: dict) -> list[str]:
                 found.append(f"release job {name}: step can be bypassed")
     if "gate" in jobs:
         commands = [c for s in jobs["gate"]["steps"] for c in shell_commands(s.get("run", ""))]
-        for required in ("preflight --tag", "ci --commit"):
+        for required in ("preflight --tag", "notes --tag", "ci --commit"):
             if not any(
                 required in command and "release_gate.py" in command for command in commands
             ):
@@ -366,9 +556,20 @@ def release_violations(release: dict) -> list[str]:
         found.extend(release_image_violations(jobs["build"]))
     if "publish" in jobs and jobs["publish"].get("environment") != "release":
         found.append("release publish has no `environment: release` approval")
+    found.extend(release_notes_violations(jobs))
     found.extend(release_permissions_violations(jobs))
     found.extend(release_provenance_violations(jobs))
     return found
+
+
+def release_notes_violations(jobs: dict) -> list[str]:
+    """The release text is the tagged tree's note, not GitHub's generated commit list."""
+    if "publish" not in jobs:
+        return []
+    publish = " ".join(s.get("run", "") for s in jobs["publish"]["steps"])
+    if "--notes-file release-notes.md" not in publish or "--generate-notes" in publish:
+        return ["release publish does not use the gate's release notes"]
+    return []
 
 
 def release_image_violations(build: dict) -> list[str]:
@@ -450,6 +651,13 @@ def protection_violations(files: Files) -> list[str]:
         "include", []
     ):
         found.append("main ruleset does not cover main")
+    if ruleset.get("conditions", {}).get("ref_name", {}).get("exclude") != []:
+        found.append("main ruleset excludes refs from its scope")
+    main_rules = {rule.get("type") for rule in ruleset.get("rules", [])}
+    if "deletion" not in main_rules:
+        found.append("main ruleset does not forbid deletion")
+    if "non_fast_forward" not in main_rules:
+        found.append("main ruleset does not forbid non-fast-forward updates")
     checks = [
         check["context"]
         for rule in ruleset.get("rules", [])
@@ -482,9 +690,40 @@ def protection_violations(files: Files) -> list[str]:
         found.append("release tag ruleset permits a bypass")
     if {r["type"] for r in tag.get("rules", [])} != {"update", "deletion"}:
         found.append("release tags must allow creation and prohibit updates and deletion")
+    tag_scope = tag.get("conditions", {}).get("ref_name", {})
+    if "refs/tags/v*" not in tag_scope.get("include", []):
+        found.append("release tag ruleset does not cover refs/tags/v*")
+    if tag_scope.get("exclude") != []:
+        found.append("release tag ruleset excludes tags from its scope")
     if not re.search(r"^\*\s+@\S+", files.codeowners, re.MULTILINE):
         found.append("CODEOWNERS has no default owner")
     return found
+
+
+def recipe(makefile: str, target: str) -> str:
+    match = re.search(rf"^{re.escape(target)}:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def recipe_commands(makefile: str, target: str) -> list[str]:
+    joined = re.sub(r" \\\n\t+", " ", recipe(makefile, target))
+    return [line.strip().removeprefix("$(UV_RUN) ") for line in joined.splitlines()]
+
+
+# make ci-coverage-report, in this order: the shards are complete, then the SQLite floors (what
+# make coverage-security enforces locally), then both floors on SQLite and PostgreSQL together.
+CI_COVERAGE_REPORT = (
+    "python3 scripts/ci_shards.py verify $(CI_COVERAGE) --require coverage.data",
+    "coverage combine --keep --data-file=$(CI_COVERAGE)/sqlite.data "
+    "$(CI_COVERAGE)/*-sqlite-*/coverage.data",
+    "coverage report --data-file=$(CI_COVERAGE)/sqlite.data",
+    "coverage report --data-file=$(CI_COVERAGE)/sqlite.data --include=$(SECURITY_MODULES) "
+    "--fail-under=$(SECURITY_FLOOR) --show-missing",
+    "coverage combine --keep --data-file=$(CI_COVERAGE)/all.data $(CI_COVERAGE)/*/coverage.data",
+    "coverage report --data-file=$(CI_COVERAGE)/all.data",
+    "coverage report --data-file=$(CI_COVERAGE)/all.data --include=$(SECURITY_MODULES) "
+    "--fail-under=$(SECURITY_FLOOR) --show-missing",
+)
 
 
 def floor_violations(files: Files) -> list[str]:
@@ -502,26 +741,25 @@ def floor_violations(files: Files) -> list[str]:
     report = tomllib.loads(files.pyproject)["tool"]["coverage"]["report"]
     if report.get("fail_under", 0) < 92.6:
         found.append("fail_under was lowered")
-    combined = re.search(r"^ci-coverage-report:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
-    required = (
-        "coverage combine --keep .test-tmp-ci-coverage/.coverage.sqlite "
-        ".test-tmp-ci-coverage/.coverage.postgres",
-        "coverage report",
-        "coverage report --include=$(SECURITY_MODULES) --fail-under=$(SECURITY_FLOOR)",
-    )
-    recipe = combined.group(1) if combined else ""
-    commands = [
-        line.strip().removeprefix("$(UV_RUN) ").removesuffix(" \\") for line in recipe.splitlines()
-    ]
-    if not all(command in commands for command in required):
-        found.append("CI must combine both databases and enforce both existing coverage floors")
-    postgres = re.search(r"^test-postgres:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
-    recipe = postgres.group(1) if postgres else ""
-    if "-m integration tests/integration" not in recipe:
+    if recipe_commands(makefile, "ci-coverage-report") != [*CI_COVERAGE_REPORT]:
+        found.append(
+            "CI must prove the shards complete, then enforce the SQLite floors and both floors "
+            "on SQLite and PostgreSQL combined"
+        )
+    if recipe_commands(makefile, "coverage-shard")[-1:] != [
+        f'pytest -q -n auto -m "not integration" {SHARD_COVERAGE}'
+    ]:
+        found.append("make coverage-shard does not measure the unit suite's share of app/")
+    both = r"^test-postgres: test-postgres-integration test-postgres-unit$"
+    if not re.search(both, makefile, re.MULTILINE):
+        found.append("make test-postgres does not run both PostgreSQL suites")
+    integration = recipe(makefile, "test-postgres-integration")
+    if "-m integration tests/integration" not in integration:
         found.append("make test-postgres does not run tests/integration")
-    if "HEALTHOS_TEST_BACKEND=postgres" not in recipe:
+    unit = recipe(makefile, "test-postgres-unit")
+    if "HEALTHOS_TEST_BACKEND=postgres" not in unit:
         found.append("make test-postgres does not run the unit suite on PostgreSQL")
-    if recipe.count("HEALTHOS_REQUIRE_POSTGRES=1") != 2:
+    if not all("HEALTHOS_REQUIRE_POSTGRES=1" in part for part in (integration, unit)):
         found.append("make test-postgres may skip without a server")
     found.extend(recipe_violations(makefile))
     return found
@@ -535,18 +773,23 @@ def recipe_violations(makefile: str) -> list[str]:
         "test-e2e",
         "test-clock",
         "test-clock-preflight",
-        "test-postgres",
+        "test-postgres-integration",
+        "test-postgres-unit",
         "coverage",
+        "coverage-shard",
         "ci-coverage-report",
     ):
-        match = re.search(rf"^{target}:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
-        if match is None:
+        lines = recipe(makefile, target)
+        if not lines:
             found.append(f"make {target} has no recipe")
             continue
-        for line in match.group(1).splitlines():
+        for line in lines.splitlines():
             # The only exclusion a recipe may hold: the PostgreSQL unit run leaves the integration
-            # package to the line above it.
+            # package to its own target. The only floor a recipe may switch off: a shard's, whose
+            # part of the data ci-coverage-report then judges together with all others.
             command = line.replace("--ignore=tests/integration", "")
+            if target == "coverage-shard":
+                command = command.replace(SHARD_COVERAGE, "")
             if FORBIDDEN_IN_RUN.search(command):
                 found.append(f"make {target} weakens a gate: {command.strip()}")
     return found
@@ -703,6 +946,55 @@ def bypass_mode_changed(ruleset: dict) -> None:
     ]
 
 
+def tag_scope(change: Callable[[dict], None]) -> Callable[[Files], Files]:
+    def mutate(files: Files) -> Files:
+        ruleset = copy.deepcopy(files.tag_ruleset)
+        change(ruleset["conditions"]["ref_name"])
+        return replace(files, tag_ruleset=ruleset)
+
+    return mutate
+
+
+def drops_rule(kind: str) -> Callable[[dict], None]:
+    def change(ruleset: dict) -> None:
+        ruleset["rules"] = [rule for rule in ruleset["rules"] if rule["type"] != kind]
+
+    return change
+
+
+# Scope and ref protection: each mutant must be reported by its own message (review G1, item 7).
+REF_PROTECTION_MUTANTS = {
+    "ruleset-excludes-main": (
+        mutate_ruleset(lambda r: r["conditions"]["ref_name"].update(exclude=["refs/heads/main"])),
+        "main ruleset excludes refs from its scope",
+    ),
+    "ruleset-excludes-other": (
+        mutate_ruleset(lambda r: r["conditions"]["ref_name"].update(exclude=["refs/heads/m*"])),
+        "main ruleset excludes refs from its scope",
+    ),
+    "ruleset-allows-deletion": (
+        mutate_ruleset(drops_rule("deletion")),
+        "main ruleset does not forbid deletion",
+    ),
+    "ruleset-allows-force-push": (
+        mutate_ruleset(drops_rule("non_fast_forward")),
+        "main ruleset does not forbid non-fast-forward updates",
+    ),
+    "tag-ruleset-narrowed": (
+        tag_scope(lambda scope: scope.update(include=["refs/tags/v1*"])),
+        "release tag ruleset does not cover refs/tags/v*",
+    ),
+    "tag-ruleset-other-namespace": (
+        tag_scope(lambda scope: scope.update(include=["refs/heads/v*"])),
+        "release tag ruleset does not cover refs/tags/v*",
+    ),
+    "tag-ruleset-excludes": (
+        tag_scope(lambda scope: scope.update(exclude=["refs/tags/v0*"])),
+        "release tag ruleset excludes tags from its scope",
+    ),
+}
+
+
 def no_required_summary(ruleset: dict) -> None:
     ruleset["rules"] = [r for r in ruleset["rules"] if r["type"] != "required_status_checks"]
 
@@ -759,50 +1051,233 @@ MUTANTS = {
     "summary-not-always": in_ci(lambda jobs: jobs["summary"].pop("if")),
     "summary-continue-on-error": in_ci(sets("summary", "continue-on-error", True)),
     "summary-loop-skips-secrets": in_ci(drop_summary_gate_check),
-    "python-312-experimental": in_ci(
-        lambda jobs: jobs["verify"]["strategy"]["matrix"]["include"][0].update(experimental=True)
-    ),
+    **{
+        f"python-312-experimental-{job}": in_ci(
+            lambda jobs, job=job: jobs[job]["strategy"]["matrix"]["include"][0].update(
+                experimental=True
+            )
+        )
+        for job in SUITE_JOBS
+    },
     "unit-tests-collect-only": in_ci(
-        rewrites_run("verify", "make coverage-security", "make coverage-security", "pytest --co")
+        rewrites_run("unit", "make coverage-shard", "make coverage-shard", "pytest --co")
     ),
     "coverage-floor-removed": in_ci(
-        rewrites_run("verify", "make coverage-security", "make coverage-security", "make test")
+        rewrites_run("coverage", "make ci-coverage-report", "make ci-coverage-report", "make test")
     ),
-    "integration-removed": in_ci(lambda jobs: drop_step(jobs["verify"], "make test-postgres")),
+    "coverage-report-tolerated": in_ci(
+        rewrites_run(
+            "coverage", "make ci-coverage-report", "ci-coverage-report", "ci-coverage-report || :"
+        )
+    ),
+    "integration-removed": in_ci(
+        lambda jobs: drop_step(jobs["postgres_integration"], "make test-postgres-integration")
+    ),
     "integration-tolerated": in_ci(
-        rewrites_run("verify", "make test-postgres", "test-postgres", "test-postgres || true")
+        rewrites_run(
+            "postgres_integration",
+            "make test-postgres-integration",
+            "test-postgres-integration",
+            "test-postgres-integration || true",
+        )
     ),
-    "postgres-coverage-disabled": in_ci(step_setting("verify", "make test-postgres", "env", {})),
-    "postgres-coverage-overwrites-sqlite": in_ci(
-        step_setting("verify", "make test-postgres", "env", {"PYTEST_ADDOPTS": "--cov=app"})
+    "postgres-unit-removed": in_ci(
+        lambda jobs: drop_step(jobs["postgres_unit"], "make test-postgres-unit")
+    ),
+    "postgres-unit-tolerated": in_ci(
+        rewrites_run(
+            "postgres_unit",
+            "make test-postgres-unit",
+            "test-postgres-unit",
+            "test-postgres-unit || true",
+        )
+    ),
+    "postgres-unit-job-removed": in_ci(lambda jobs: jobs.pop("postgres_unit")),
+    "postgres-integration-job-removed": in_ci(lambda jobs: jobs.pop("postgres_integration")),
+    "postgres-unit-skipped": in_ci(
+        step_setting("postgres_unit", "make test-postgres-unit", "if", "${{ false }}")
+    ),
+    "postgres-coverage-disabled": in_ci(
+        step_setting("postgres_unit", "make test-postgres-unit", "env", {})
+    ),
+    "postgres-shard-not-measured": in_ci(
+        lambda jobs: step_named(jobs["postgres_integration"], "make test-postgres-integration")[
+            "env"
+        ].update(PYTEST_ADDOPTS="")
+    ),
+    "postgres-client-optional": in_ci(
+        lambda jobs: step_named(jobs["postgres_unit"], "make test-postgres-unit")["env"].pop(
+            "HEALTHOS_REQUIRE_PG_CLIENT"
+        )
+    ),
+    "unit-without-postgres-service": in_ci(lambda jobs: jobs["unit"].pop("services")),
+    **{
+        f"{job}-shard-removed": in_ci(
+            lambda jobs, job=job: jobs[job]["strategy"]["matrix"]["shard"].pop()
+        )
+        for job in SHARD_JOBS
+    },
+    "unit-shard-added": in_ci(lambda jobs: jobs["unit"]["strategy"]["matrix"]["shard"].append(5)),
+    "unit-shard-tolerated": in_ci(
+        rewrites_run(
+            "unit", "make coverage-shard", "make coverage-shard", "make coverage-shard || true"
+        )
+    ),
+    "unit-shard-not-selected": in_ci(
+        lambda jobs: step_named(jobs["unit"], "make coverage-shard")["env"].pop(
+            "HEALTHOS_TEST_SHARD"
+        )
+    ),
+    "unit-shard-other-suite": in_ci(
+        lambda jobs: step_named(jobs["unit"], "make coverage-shard")["env"].update(
+            HEALTHOS_TEST_SHARD="postgres-unit:${{ matrix.shard }}"
+        )
+    ),
+    "unit-shard-no-manifest": in_ci(
+        lambda jobs: step_named(jobs["unit"], "make coverage-shard")["env"].pop(
+            "HEALTHOS_TEST_SHARD_DIR"
+        )
+    ),
+    "unit-shard-data-not-kept": in_ci(lambda jobs: drop_step(jobs["unit"], "upload-artifact")),
+    "unit-shard-data-optional": in_ci(
+        lambda jobs: step_named(jobs["unit"], "upload-artifact")["with"].update(
+            {"if-no-files-found": "warn"}
+        )
+    ),
+    "unit-shard-fail-fast": in_ci(
+        lambda jobs: jobs["unit"]["strategy"].update({"fail-fast": True})
+    ),
+    "unit-shard-python-dropped": in_ci(
+        lambda jobs: jobs["unit"]["strategy"]["matrix"].update(python=["3.12.16"])
     ),
     "combined-coverage-report-removed": in_ci(
-        lambda jobs: drop_step(jobs["verify"], "make ci-coverage-report")
+        lambda jobs: drop_step(jobs["coverage"], "make ci-coverage-report")
     ),
     "combined-coverage-before-postgres": in_ci(
-        lambda jobs: jobs["verify"]["steps"].insert(
-            0,
-            jobs["verify"]["steps"].pop(
-                jobs["verify"]["steps"].index(step_named(jobs["verify"], "make ci-coverage-report"))
-            ),
+        lambda jobs: jobs["coverage"]["needs"].remove("postgres_unit")
+    ),
+    "combined-coverage-before-download": in_ci(
+        lambda jobs: jobs["coverage"]["steps"].append(
+            jobs["coverage"]["steps"].pop(
+                jobs["coverage"]["steps"].index(step_named(jobs["coverage"], "download-artifact"))
+            )
+        )
+    ),
+    "combined-coverage-other-python": in_ci(
+        lambda jobs: step_named(jobs["coverage"], "download-artifact")["with"].update(
+            pattern="shard-*"
         )
     ),
     "combined-coverage-only-sqlite": mutate_file(
         "makefile",
-        "combine --keep .test-tmp-ci-coverage/.coverage.sqlite "
-        ".test-tmp-ci-coverage/.coverage.postgres",
-        "combine --keep .test-tmp-ci-coverage/.coverage.sqlite",
+        "$(CI_COVERAGE)/all.data $(CI_COVERAGE)/*/coverage.data",
+        "$(CI_COVERAGE)/all.data $(CI_COVERAGE)/*-sqlite-*/coverage.data",
     ),
     "combined-security-floor-removed": mutate_file(
         "makefile",
-        "\t$(UV_RUN) coverage report --include=$(SECURITY_MODULES) --fail-under=$(SECURITY_FLOOR)",
-        "\t$(UV_RUN) coverage report --include=$(SECURITY_MODULES)",
+        "all.data --include=$(SECURITY_MODULES) --fail-under=$(SECURITY_FLOOR)",
+        "all.data --include=$(SECURITY_MODULES)",
     ),
-    "unit-step-disabled": in_ci(
-        step_setting("verify", "make coverage-security", "if", "${{ false }}")
+    "sqlite-floor-removed": mutate_file(
+        "makefile", "\t$(UV_RUN) coverage report --data-file=$(CI_COVERAGE)/sqlite.data\n", ""
     ),
+    "sqlite-security-floor-removed": mutate_file(
+        "makefile",
+        "sqlite.data --include=$(SECURITY_MODULES) --fail-under=$(SECURITY_FLOOR)",
+        "sqlite.data --include=$(SECURITY_MODULES)",
+    ),
+    "shard-check-removed": mutate_file(
+        "makefile",
+        "\tpython3 scripts/ci_shards.py verify $(CI_COVERAGE) --require coverage.data\n",
+        "",
+    ),
+    "shard-check-tolerated": mutate_file(
+        "makefile",
+        "verify $(CI_COVERAGE) --require coverage.data\n",
+        "verify $(CI_COVERAGE) --require coverage.data || true\n",
+    ),
+    "shard-floor-off-elsewhere": mutate_file(
+        "makefile",
+        '-m "not integration" --cov=app --cov-report=term',
+        '-m "not integration" --cov=app --cov-report=term --cov-fail-under=0',
+    ),
+    "unit-step-disabled": in_ci(step_setting("unit", "make coverage-shard", "if", "${{ false }}")),
     "unit-step-continue": in_ci(
-        step_setting("verify", "make coverage-security", "continue-on-error", True)
+        step_setting("unit", "make coverage-shard", "continue-on-error", True)
+    ),
+    "sqlite-engine-unchecked": in_ci(lambda jobs: drop_step(jobs["unit"], "sqlite_engine.py")),
+    "pin-file-unused": in_ci(
+        lambda jobs: jobs["postgres_unit"]["env"].pop("UV_PYTHON_DOWNLOADS_JSON_URL")
+    ),
+    "small-job-unpinned": in_ci(
+        lambda jobs: jobs["bridge_boundary"]["env"].pop("UV_PYTHON_DOWNLOADS_JSON_URL")
+    ),
+    "hosts-job-not-reinstalled": in_ci(
+        lambda jobs: drop_step(jobs["installer_hosts"], "uv python install")
+    ),
+    "system-python-allowed": in_ci(lambda jobs: jobs["unit"]["env"].pop("UV_PYTHON_PREFERENCE")),
+    "python-not-reinstalled": in_ci(
+        rewrites_run("unit", "uv python install", "install --reinstall", "install")
+    ),
+    "setup-uv-caches-python": in_ci(
+        lambda jobs: step_named(jobs["coverage"], "astral-sh/setup-uv@")["with"].update(
+            {"cache-python": True}
+        )
+    ),
+    "pin-file-without-checksum": lambda f: replace(
+        f,
+        python_builds={
+            **f.python_builds,
+            "cpython-3.13.16-linux-x86_64-gnu": {
+                **f.python_builds["cpython-3.13.16-linux-x86_64-gnu"],
+                "sha256": None,
+            },
+        },
+    ),
+    "pin-file-other-build": lambda f: replace(
+        f,
+        python_builds={
+            **f.python_builds,
+            "cpython-3.12.16-linux-x86_64-gnu": {
+                **f.python_builds["cpython-3.12.16-linux-x86_64-gnu"],
+                "url": f.python_builds["cpython-3.12.16-linux-x86_64-gnu"]["url"].replace(
+                    "20261026/", "20261201/"
+                ),
+            },
+        },
+    ),
+    "experimental-python-floats": in_ci(
+        lambda jobs: [
+            jobs[job]["strategy"]["matrix"]["include"][1].update(python="3.13")
+            for job in ("verify", "coverage")
+        ]
+    ),
+    "ci-gate-jobs-together": mutate_file("ci_gate", "--concurrent-jobs 1 ", ""),
+    "ci-gate-no-shared-artifacts": mutate_file(
+        "ci_gate", '    --container-options "-v $work/artifacts:/healthos-gate-artifacts" \\\n', ""
+    ),
+    "ci-gate-shards-side-by-side": mutate_file(
+        "ci_gate", 'act push -W "$sequential" ', "act push -W .github/workflows/ci.yml "
+    ),
+    "clock-setting-dropped": in_workflow(
+        "clock", lambda w: w["jobs"]["clock"]["strategy"]["matrix"]["setting"].pop()
+    ),
+    "clock-fail-fast": in_workflow(
+        "clock", lambda w: w["jobs"]["clock"]["strategy"].update({"fail-fast": True})
+    ),
+    "clock-all-settings-per-job": in_workflow(
+        "clock",
+        lambda w: step_named(w["jobs"]["clock"], "make test-clock")["env"].pop("CLOCK_SETTING"),
+    ),
+    "clock-order-removed": in_workflow("clock", lambda w: w["jobs"].pop("order")),
+    "clock-order-tolerated": in_workflow(
+        "clock",
+        lambda w: step_named(w["jobs"]["order"], "make test-order").update(
+            {"continue-on-error": True}
+        ),
+    ),
+    "clock-unpinned": in_workflow(
+        "clock", lambda w: w["jobs"]["order"]["env"].pop("UV_PYTHON_DOWNLOADS_JSON_URL")
     ),
     "eslint-removed": in_ci(lambda jobs: drop_step(jobs["browser"], "npm run lint")),
     "e2e-journey-removed": in_ci(lambda jobs: drop_step(jobs["e2e"], "make test-e2e")),
@@ -878,8 +1353,8 @@ MUTANTS = {
     "codeql-init-removed": in_ci(lambda jobs: drop_step(jobs["codeql"], "codeql-action/init")),
     "smoke-removed": in_ci(lambda jobs: drop_step(jobs["smoke"], "make compose-smoke")),
     "smoke-silent-under-act": in_ci(lambda jobs: drop_step(jobs["smoke"], "::warning::")),
-    "act-skip-on-verify": in_ci(
-        step_setting("verify", "make test-postgres", "if", "${{ !env.ACT }}")
+    "act-skip-on-postgres": in_ci(
+        step_setting("postgres_unit", "make test-postgres-unit", "if", "${{ !env.ACT }}")
     ),
     "act-forged-on-github": in_ci(lambda jobs: jobs["smoke"]["env"].update(ACT="true")),
     "audit-no-schedule": in_workflow("audit", lambda w: w["on"].pop("schedule")),
@@ -981,12 +1456,20 @@ MUTANTS = {
         )
     ),
     "publish-no-approval": in_release(lambda jobs: jobs["publish"].pop("environment")),
+    **{name: mutant for name, (mutant, _) in REF_PROTECTION_MUTANTS.items()},
 }
 
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))
 def test_each_weakened_gate_is_reported(name):
     assert violations(MUTANTS[name](load())), f"{name} was not reported"
+
+
+@pytest.mark.parametrize("name", sorted(REF_PROTECTION_MUTANTS))
+def test_ruleset_scope_and_ref_protection_mutants_are_named(name):
+    mutant, message = REF_PROTECTION_MUTANTS[name]
+    assert message not in violations(load())
+    assert message in violations(mutant(load())), f"{name} was not reported as: {message}"
 
 
 def test_gates_disabled_together_are_each_reported():

@@ -8,12 +8,14 @@ then reads raw data, as it did before the packets existed.
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.identities import google_source
 from app.services.readers import (
+    ArchiveTrace,
     CalendarRead,
     DailyRead,
     DashboardWindow,
@@ -23,8 +25,8 @@ from app.services.readers import (
     utc_hour,
 )
 
-from .google_summary_values import platform_source
-from .step_totals import StepTotals
+from .google_summary_values import reported_platform
+from .step_totals import StepEvidence, StepTotals
 
 
 class _Pass(Protocol):
@@ -38,12 +40,15 @@ async def packed_steps(
     window: DashboardWindow,
     reads: dict[str, DailyRead],
     calendar: CalendarRead,
+    *,
+    trace: ArchiveTrace | None = None,
 ) -> bool:
     """``read_steps`` (untraced) from packets: the same documents, sums and result."""
-    if calendar.sources.include_source_deleted:
+    if calendar.sources.include_source_deleted or (trace is not None and trace.builder is not None):
         return False
     totals = StepTotals(calendar.end_date)
     sources: dict[str, None] = {}  # in first-seen order, as read_steps registers them
+    evidence: dict[tuple[date, str], StepEvidence] = {}
 
     def keep(left: datetime, right: datetime) -> bool:
         # read_steps' SQL window on the raw columns (raw_interval_window).
@@ -51,22 +56,34 @@ async def packed_steps(
 
     try:
         lo = utc_hour(window.start)
+        kwargs = {"with_evidence": True} if trace is not None else {}
         async with aclosing(
-            packed_documents(session, lo, window.start, window.stop, keep)
+            packed_documents(session, lo, window.start, window.stop, keep, **kwargs)
         ) as records:
-            async for record in records:
+            async for entry in records:
+                record, witness = entry if trace is not None else (entry, None)
                 allocation = step_window(record, window.start, window.stop)
                 if allocation is None:
                     continue
-                source = platform_source(record)
+                platform = reported_platform(record)
+                source = google_source(platform)
                 sources.setdefault(source)
-                for local, term in allocation.hourly_terms(calendar.zone):
-                    totals.add(source, local, term)
+                for local, term, hours in allocation.day_terms(
+                    calendar.zone, bucket_day=calendar.end_date
+                ):
+                    totals.add(source, local, term, platform=platform, hours=hours)
+                    if trace is not None:
+                        evidence.setdefault((local.date(), source), StepEvidence()).add(witness)
     except PacketsUnusable:
         return False
     for source in sources:
         reads.setdefault(source, DailyRead({}))
     totals.publish(reads)
+    if trace is not None:
+        for (day, source), members in evidence.items():
+            trace.scalars[day, "steps", source] = members.evidence(
+                reads[source].days[day]["steps"].reported_platform()
+            )
     return True
 
 

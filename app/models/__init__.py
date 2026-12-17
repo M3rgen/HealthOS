@@ -11,6 +11,8 @@ from app.models import heart_invalidation as heart_invalidation
 from app.models import identity_guards as identity_guards
 from app.models import step_invalidation as step_invalidation
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord, AppleSource
+from app.models.apple_packages import AppleImportPackage, AppleImportPackageMember
+from app.models.context_journal import ContextJournalEntry, ContextJournalLabel
 from app.models.coverage_projection import (
     CoverageDirty,
     CoverageHour,
@@ -51,6 +53,7 @@ from app.models.identity_tables import (
 from app.models.manual import ManualMeasurement, ManualWorkout
 from app.models.manual_flags import ManualMeasurementFlagEvent
 from app.models.oauth_credentials import GoogleAccountRebindEvent, OAuthCredentialVersion
+from app.models.package_imports import PackageImport
 from app.models.plan import PlanState, PlanVersion
 from app.models.profile import UserProfile
 from app.models.raw_pending_miss import RawHealthDataPendingMiss
@@ -64,6 +67,7 @@ from app.models.raw_versions import RawApiResponse, RawHealthDataEvent, RawHealt
 from app.models.reconciliation import ReconciliationResult, ReconciliationRun
 from app.models.retrieval import RetrievalCheckpoint, RetrievalEvent, RetrievalReceipt
 from app.models.settings import AppearanceSettings, DisplayPreferences
+from app.models.sleep_choices import SleepMainChoiceEvent
 from app.models.state import (
     BackfillJob,
     FetchRound,
@@ -80,15 +84,20 @@ from app.models.webhook_status import WebhookStatusEvent
 
 __all__ = [
     "AppleImport",
+    "AppleImportPackage",
+    "AppleImportPackageMember",
     "ApplePayload",
     "AppleRawRecord",
     "AppleSource",
+    "PackageImport",
     "PlanState",
     "PlanVersion",
     "CoverageDirty",
     "CoverageHour",
     "CoverageProjectionState",
     "CoverageSource",
+    "ContextJournalEntry",
+    "ContextJournalLabel",
     "DerivedDay",
     "HeartHour",
     "HeartPending",
@@ -144,6 +153,7 @@ __all__ = [
     "RetrievalReceipt",
     "ScalarMetric",
     "SleepSession",
+    "SleepMainChoiceEvent",
     "Steps",
     "StepHour",
     "StepPending",

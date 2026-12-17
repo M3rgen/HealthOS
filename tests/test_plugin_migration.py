@@ -13,27 +13,47 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
-from sqlalchemy import Engine, create_engine, event, inspect, text
+from sqlalchemy import Engine, MetaData, Table, create_engine, event, inspect, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from support.apple_migration import LEGACY_PLACEHOLDER, LEGACY_STAMPS, set_stamp
 from support.migration_chain import (
     APPLE_CORE,
+    APPLE_PACKAGE_TABLES,
+    APPLE_PACKAGES,
     APPLE_TABLES,
+    CONTEXT_JOURNAL,
+    CONTEXT_JOURNAL_TABLES,
     COVERAGE_CELLS,
     COVERAGE_TABLES,
+    DAILY_VALIDITY_MIGRATION,
+    DAILY_VALIDITY_TABLES,
     HEAD,
     MANAGED_WORK,
     METRIC_HISTORY,
     METRIC_HISTORY_TABLES,
+    NO_REPLACE,
+    NO_REPLACE_MIGRATION,
+    PACKAGE_IMPORT_TABLES,
+    PACKAGE_IMPORTS,
     PENDING_MISS_TABLES,
+    PENDING_MISSES,
+    PLUGIN_NO_REPLACE,
+    PLUGIN_NO_REPLACE_MIGRATION,
     PLUGIN_SENDING,
     PLUGIN_TABLES,
     PROJECTION_WIDTH,
     RAW_SEEN,
     RAW_SEEN_TABLES,
     RAW_SEEN_VIEWS,
+    READ_SOURCE,
+    READ_SOURCE_TABLES,
     RECEIVER_GRANTS,
+    SELECTED_DIRTY,
+    SELECTED_INPUTS,
+    SELECTED_MIGRATION,
+    SLEEP_CHOICE_TABLES,
+    SLEEP_CHOICES,
     STEP_PACKET_TABLES,
     STEP_PROJECTION,
 )
@@ -118,7 +138,17 @@ def test_fresh_core_has_single_additive_head(migration_database):
     command.upgrade(config, "head")
     script = ScriptDirectory.from_config(config)
     assert script.get_heads() == [HEAD]
-    assert script.get_revision(HEAD).down_revision == COVERAGE_CELLS
+    assert script.get_revision(HEAD).down_revision == PLUGIN_NO_REPLACE
+    assert script.get_revision(PLUGIN_NO_REPLACE).down_revision == PACKAGE_IMPORTS
+    assert script.get_revision(PACKAGE_IMPORTS).down_revision == NO_REPLACE
+    assert script.get_revision(NO_REPLACE).down_revision == SELECTED_INPUTS
+    assert script.get_revision(SELECTED_INPUTS).down_revision == SELECTED_DIRTY
+    assert script.get_revision(SELECTED_DIRTY).down_revision == READ_SOURCE
+    assert script.get_revision(READ_SOURCE).down_revision == CONTEXT_JOURNAL
+    assert script.get_revision(CONTEXT_JOURNAL).down_revision == APPLE_PACKAGES
+    assert script.get_revision(APPLE_PACKAGES).down_revision == SLEEP_CHOICES
+    assert script.get_revision(SLEEP_CHOICES).down_revision == PENDING_MISSES
+    assert script.get_revision(PENDING_MISSES).down_revision == COVERAGE_CELLS
     assert script.get_revision(COVERAGE_CELLS).down_revision == RAW_SEEN
     assert script.get_revision(RAW_SEEN).down_revision == STEP_PROJECTION
     assert script.get_revision(STEP_PROJECTION).down_revision == METRIC_HISTORY
@@ -132,7 +162,9 @@ def test_fresh_core_has_single_additive_head(migration_database):
     with engine.connect() as connection:
         names = set(inspect(connection).get_table_names())
         assert set(TABLES) | {"raw_health_data", "alembic_version"} <= names
-        assert {name for name in names if name.startswith("apple_")} == APPLE_TABLES
+        assert {name for name in names if name.startswith("apple_")} == (
+            APPLE_TABLES | APPLE_PACKAGE_TABLES
+        )
         assert plugin_schema_diff(connection) == []
         assert (
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
@@ -213,13 +245,25 @@ def test_populated_core_upgrade_and_empty_plugin_downgrade(migration_database):
         assert core_evidence(connection) == before
         after = sqlite_schema(connection)
         added = PLUGIN_TABLES | APPLE_TABLES | METRIC_HISTORY_TABLES | STEP_PACKET_TABLES
-        added |= COVERAGE_TABLES | PENDING_MISS_TABLES
+        added |= COVERAGE_TABLES | PENDING_MISS_TABLES | SLEEP_CHOICE_TABLES | APPLE_PACKAGE_TABLES
+        added |= CONTEXT_JOURNAL_TABLES | READ_SOURCE_TABLES | PACKAGE_IMPORT_TABLES
+        added |= DAILY_VALIDITY_TABLES
         assert [
             row
             for row in after
             if row.tbl_name
             not in added | COVERAGE_TABLES | RAW_SEEN_TABLES | RAW_SEEN_VIEWS | {"sqlite_sequence"}
-        ] == [row for row in schema if row.tbl_name not in RAW_SEEN_VIEWS]
+            and row.name not in SELECTED_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+            and row.name not in PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+        ] == [
+            row
+            for row in schema
+            if row.tbl_name not in RAW_SEEN_VIEWS
+            and row.name not in SELECTED_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS
+        ]
         assert all("raw_health_data_seen" in row.sql for row in after if row.name in RAW_SEEN_VIEWS)
         check_core_guards(connection)
     command.downgrade(config, CORE_HEAD)
@@ -280,8 +324,8 @@ def test_legacy_placeholder_without_apple_archive_preserves_core_evidence(migrat
 def test_populated_plugin_downgrade_leaves_schema_and_evidence(migration_database, table):
     config, engine = migration_database
     command.upgrade(config, RECEIVER_GRANTS)
-    target = TABLES[table]
     with engine.begin() as connection:
+        target = Table(table, MetaData(), autoload_with=connection)
         seed(connection, operation=True)
         put(connection, table, **evidence(table))
         schema, before = sqlite_schema(connection), connection.execute(target.select()).all()

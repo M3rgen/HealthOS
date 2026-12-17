@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from typing import Any
 
+from app.core.daily_operands import Operand, strict_signed_operand
 from app.core.normalization import canonical_json, parse_datetime, payload_hash  # noqa: F401
 from app.core.records import RecordType
 from app.parsers.text import optional_text
@@ -160,9 +161,16 @@ def number(value: object) -> Decimal | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
-        return Decimal(str(value))
+        return Decimal(str(value), context=Context(traps=[InvalidOperation]))
     except (InvalidOperation, ValueError):
         return None
+
+
+def daily_number(value: object) -> Operand:
+    """Keep rejected negative evidence and let the column fit decide decimal overflow."""
+    return strict_signed_operand(
+        repr(value) if isinstance(value, float) else value, allow_binary64_overflow=True
+    )
 
 
 def duration_seconds(value: object) -> Decimal | None:

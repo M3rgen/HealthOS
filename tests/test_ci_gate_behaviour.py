@@ -162,6 +162,39 @@ def test_release_preflight_refuses_a_tag_that_is_not_the_project_version(tmp_pat
     assert "does not match project version" in result.stderr
 
 
+def test_release_notes_step_refuses_a_tag_without_notes(tmp_path):
+    real_python(tmp_path)
+    step = step_of("release.yml", "gate", "release_gate.py notes")
+    result = run_step(step, tmp_path, RELEASE_TAG="v999.999.999", RELEASE_SHA=COMMIT)
+    assert result.returncode != 0, result.stdout
+    assert "no release notes for v999.999.999" in result.stderr
+    assert not (ROOT / "release-notes.md").exists()
+
+
+def test_release_notes_step_writes_the_file_publish_reads(tmp_path):
+    real_python(tmp_path)
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts/release_gate.py").write_bytes((ROOT / "scripts/release_gate.py").read_bytes())
+    (tree / "docs/release-notes").mkdir(parents=True)
+    (tree / "docs/release-notes/v1.2.3.md").write_text("Synthetic summary.\n", encoding="utf-8")
+    step = step_of("release.yml", "gate", "release_gate.py notes")
+    result = run_step(step, tmp_path, cwd=tree, RELEASE_TAG="v1.2.3", RELEASE_SHA=COMMIT)
+    assert result.returncode == 0, result.stderr
+    notes = (tree / "release-notes.md").read_text(encoding="utf-8")
+    assert notes.startswith("Synthetic summary.\n") and f"Commit: `{COMMIT}`" in notes
+
+
+def test_publish_creates_the_release_from_the_gate_notes(tmp_path):
+    calls = tmp_path / "gh-calls"
+    gh = f'#!/bin/sh\necho "$*" >> "{calls}"\n[ "$2" = view ] && exit 1\nexit 0\n'
+    step = step_of("release.yml", "publish", "gh release upload")
+    result = run_step(step, tmp_path, {"gh": gh}, cwd=tmp_path, RELEASE_TAG="v1.2.3")
+    assert result.returncode == 0, result.stderr
+    create = [line for line in calls.read_text().splitlines() if line.startswith("release create")]
+    assert create == ["release create --verify-tag --notes-file release-notes.md -- v1.2.3"]
+
+
 GH_ATTESTATION = """#!/bin/bash
 # Behaves like `gh attestation verify` for the two things decided here: every call is recorded,
 # and an attestation signed on a self-hosted runner is refused only if the caller asked for that.
@@ -294,6 +327,22 @@ def test_a_manifest_without_its_file_fails_the_smoke_run(tmp_path, monkeypatch):
         verifier.write_smoked_image_manifest(fake_image(tmp_path))
 
 
+def test_smoke_manifest_stays_unpublished_when_image_teardown_fails(tmp_path, monkeypatch):
+    target = tmp_path / "smoke-image-manifest.json"
+    monkeypatch.setenv("HEALTHOS_SMOKE_MANIFEST", str(target))
+    monkeypatch.setattr(verifier, "cleanup_smoke", lambda *_: None)
+
+    def fail(_env):
+        assert not target.exists()
+        raise OSError("synthetic teardown failure")
+
+    monkeypatch.setattr(verifier, "remove_run_images", fail)
+    env = fake_image(tmp_path)
+    with pytest.raises(OSError, match="synthetic teardown failure"):
+        verifier.finish_smoke(env, True, publish_manifest=True)
+    assert not target.exists()
+
+
 SMOKE_CHECKS = (
     "check_checkout_is_shared",
     "verify_started_app",
@@ -304,6 +353,7 @@ SMOKE_CHECKS = (
     "verify_backup_failure",
     "verify_migration_lifecycle",
     "verify_apple_receiver",
+    "verify_plugin_read_source_config",
     "run_garmin_drill",
     "run_webhook_edge_drill",
     "run_existing_install_upgrade_drill",
@@ -335,9 +385,29 @@ def run_smoke_main(monkeypatch, tmp_path, *, failing=None) -> tuple[int, list[st
     monkeypatch.setattr(verifier, "free_port", lambda: "18080")
     monkeypatch.setattr(verifier, "write_smoke_env_file", lambda: None)
     monkeypatch.setattr(verifier, "remove_run_images", lambda env: None)
-    monkeypatch.setattr(
-        verifier, "compose", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="")
-    )
+
+    def compose(*arguments, env, **_kwargs):
+        output = ""
+        if arguments[2:] == ("-f", "docker-compose.read-source.yml", "config", "--format", "json"):
+            source = env["HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY_HOST_FILE"]
+            assert Path(source).is_file()
+            target = "/run/healthos-read-source/inventory.json"
+            app = {
+                "environment": {"HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY": target},
+                "volumes": [
+                    {"type": "bind", "source": source, "target": target, "read_only": True}
+                ],
+            }
+            output = json.dumps({"services": {"app": app}})
+        return subprocess.CompletedProcess(arguments, 0, stdout=output)
+
+    def docker(*arguments, **_kwargs):
+        assert arguments[:6] == ("run", "--rm", "--user", "0:0", "--entrypoint", "/bin/sh")
+        assert arguments[6:8] == ("-v", f"{tmp_path / 'drills'}:/d")
+        return subprocess.CompletedProcess(arguments, 0, stdout="")
+
+    monkeypatch.setattr(verifier, "compose", compose)
+    monkeypatch.setattr(verifier, "docker", docker)
     monkeypatch.setattr(
         verifier,
         "published_ports",
@@ -354,6 +424,7 @@ def run_smoke_main(monkeypatch, tmp_path, *, failing=None) -> tuple[int, list[st
         "verify_live_restore",
         "verify_backup_failure",
         "verify_migration_lifecycle",
+        "verify_plugin_read_source_config",
         "run_garmin_drill",
         "run_webhook_edge_drill",
         "run_existing_install_upgrade_drill",

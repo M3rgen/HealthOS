@@ -1,33 +1,53 @@
 import asyncio
 import csv
 import io
+import json
 import uuid
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from itertools import groupby
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import dashboard_explanation
 from app.api.deps import ManualWriteRoute, require_job_request
+from app.api.read_limits import request_session
 from app.core.config import Settings
 from app.core.fit import MAX_FIT_RECORDS
-from app.db.session import get_session
+from app.core.plugin_health_contract import HealthReadError
+from app.core.timeutil import iana_zone
+from app.db.contracts import SessionFactory
+from app.db.dialect import database
+from app.db.session import SessionLocal, get_session
 from app.schemas.dashboard import (
     Dashboard,
+    DashboardBaseline,
     History,
     Measurement,
     MeasurementFlag,
+    SleepChoiceResult,
+    SleepView,
     Workout,
     WorkoutTrackView,
 )
+from app.schemas.dashboard_explanation import DashboardExplanation
 from app.services.archive.manual_flags import REASON_LENGTH, TEST_FLAG
-from app.services.dashboard_views.dashboard import dashboard_data
+from app.services.dashboard_views import (
+    dashboard_daily,
+    dashboard_data,
+    explanation_capture,
+    selected_build_context,
+    selected_read,
+    sleep_sessions,
+)
 from app.services.dashboard_views.dashboard_history import (
     HistoryPageNotFound,
     HistoryReading,
@@ -37,6 +57,13 @@ from app.services.dashboard_views.dashboard_workouts import create_workout, list
 
 # Compatibility for callers of the original API helper.
 from app.services.dashboard_views.dashboard_workouts import place_workouts as place_workouts
+from app.services.interpretation import ArchiveQuery
+from app.services.interpretation.dashboard_baseline import (
+    DisplayedSelection,
+    DisplayedSources,
+    dashboard_baseline,
+    prepare_baseline,
+)
 from app.services.providers.garmin_track_view import (
     MIN_POINTS,
     TrackNotFound,
@@ -44,6 +71,7 @@ from app.services.providers.garmin_track_view import (
     track_document,
     workout_track,
 )
+from app.services.readers import DAILY_METRICS
 from app.services.readers.dashboard_manual import (
     MeasurementNotFound,
     create_measurement,
@@ -71,7 +99,7 @@ class DashboardRoute(ManualWriteRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                raise HTTPException(422, "Girdi geçersiz. Lütfen değerleri kontrol edin.") from exc
+                raise HTTPException(422, dashboard_explanation.MALFORMED_DETAIL) from exc
             except DateWindowError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
@@ -84,6 +112,11 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"], route_class=Dash
 def dashboard_settings(request: Request) -> Settings | None:
     """Use the host application's configuration when the router is mounted on one."""
     return getattr(request.app.state, "settings", None)
+
+
+def baseline_sessions() -> SessionFactory:
+    """Default archive factory, injectable for the baseline build and read phases."""
+    return SessionLocal
 
 
 class WorkoutInput(BaseModel):
@@ -171,12 +204,56 @@ async def workout_track_view(
 
 def check_zone(timezone: str) -> ZoneInfo:
     try:
-        return ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
+        return iana_zone(timezone)
+    except ValueError as exc:
         raise HTTPException(422, "Geçerli bir saat dilimi seçin.") from exc
 
 
-@router.get("", response_model=Dashboard)
+@dataclass(frozen=True)
+class DashboardParameters:
+    days: int = Query(7, ge=1, le=31)
+    end_date: date | None = None
+    timezone: str = "UTC"
+
+
+@router.get("", response_model=Dashboard, name="dashboard")
+async def dashboard_http(
+    request: Request,
+    response: Response,
+    params: Annotated[DashboardParameters, Depends()],
+    session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
+) -> Dashboard:
+    days, end_date, timezone = params.days, params.end_date, params.timezone
+    if not dashboard_explanation.opted_in(request.headers):
+        return await dashboard(days, end_date, timezone, session, settings)
+    owner = dashboard_explanation.owner(request, settings)
+    if owner is None:
+        response.headers[dashboard_explanation.BOARD_HEADER] = dashboard_explanation.publish(
+            None, None
+        )
+        return await dashboard(days, end_date, timezone, session, settings)
+    query, _ = _dashboard_query(days, end_date, timezone)
+    capture = explanation_capture.BoardCapture()
+    async with database(session).readonly(session, repeatable=True):
+        result = await dashboard_data(
+            session, query=query, settings=settings, include_selected_sources=True, capture=capture
+        )
+    response.headers[dashboard_explanation.BOARD_HEADER] = dashboard_explanation.publish(
+        owner, capture.board
+    )
+    return result
+
+
+router.add_api_route(
+    "/explanation",
+    dashboard_explanation.explanation,
+    methods=["GET"],
+    response_model=DashboardExplanation,
+    responses=dashboard_explanation.EXPLANATION_RESPONSES,
+)
+
+
 async def dashboard(
     days: int = Query(7, ge=1, le=31),
     end_date: date | None = None,
@@ -184,13 +261,69 @@ async def dashboard(
     session: AsyncSession = Depends(get_session),
     settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
 ) -> Dashboard:
+    query, _ = _dashboard_query(days, end_date, timezone)
+    return await dashboard_data(
+        session, query=query, settings=settings, include_selected_sources=True
+    )
+
+
+def _dashboard_query(
+    days: int, end_date: date | None, timezone: str
+) -> tuple[DashboardQuery, date]:
+    zone = check_zone(timezone)
+    today = datetime.now(zone).date()
+    end_date = end_date or today
+    if end_date > today:
+        raise HTTPException(422, "Gelecek tarih seçilemez.")
+    return DashboardQuery(end_date, days, timezone), today
+
+
+@dataclass(frozen=True)
+class BaselineRequest:
+    request: Request
+    response: Response
+
+
+def baseline_request(request: Request, response: Response) -> BaselineRequest:
+    return BaselineRequest(request, response)
+
+
+@router.get("/baseline", response_model=DashboardBaseline)
+async def baseline(
+    http: Annotated[BaselineRequest, Depends(baseline_request)],
+    sessions: Annotated[SessionFactory, Depends(baseline_sessions)],
+    end_date: date | None = None,
+    timezone: str = "UTC",
+    selection_key: Annotated[str | None, Query(pattern=r"^[0-9a-f]{16}$")] = None,
+    displayed_sources: Annotated[str | None, Query(max_length=1536)] = None,
+) -> DashboardBaseline:
     zone = check_zone(timezone)
     end_date = end_date or datetime.now(zone).date()
-    if end_date > datetime.now(zone).date():
-        raise HTTPException(422, "Gelecek tarih seçilemez.")
-    return await dashboard_data(
-        session, query=DashboardQuery(end_date, days, timezone), settings=settings
-    )
+    try:
+        ArchiveQuery(action="baseline", start_date=end_date, end_date=end_date, timezone=timezone)
+        if (selection_key is None) != (displayed_sources is None):
+            raise ValueError("Both selection parameters are required together")
+        displayed = (
+            DisplayedSelection(
+                selection_key, DisplayedSources.model_validate_json(displayed_sources).root
+            )
+            if selection_key is not None and displayed_sources is not None
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(422, "Girdi geçersiz. Lütfen değerleri kontrol edin.") from exc
+    context = selected_build_context(dashboard_settings(http.request))
+    await prepare_baseline(sessions, end_date, timezone, context=context)
+    indices: dict[str, int] = {}
+    async with request_session(sessions, http.request) as session:
+        answer = await dashboard_baseline(
+            session, end_date, timezone, context=context, displayed=displayed, row_indices=indices
+        )
+    if displayed is not None:
+        http.response.headers["X-HealthOS-Baseline-Rows"] = json.dumps(
+            indices, separators=(",", ":")
+        )
+    return answer
 
 
 @router.get("/history", response_model=History)
@@ -212,6 +345,74 @@ async def metric_history(
         raise HTTPException(422, str(exc)) from exc
 
 
+@router.get("/sleep", response_model=SleepView)
+async def dashboard_sleep(
+    days: int = Query(7, ge=1, le=31),
+    end_date: date | None = None,
+    timezone: str = "UTC",
+    session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
+) -> SleepView:
+    zone = check_zone(timezone)
+    end_date = end_date or datetime.now(zone).date()
+    if end_date > datetime.now(zone).date():
+        raise HTTPException(422, "Gelecek tarih seçilemez.")
+    return await sleep_sessions.sleep_view(
+        session, query=DashboardQuery(end_date, days, timezone), settings=settings
+    )
+
+
+class SleepChoiceInput(BaseModel):
+    date: date
+    timezone: str
+    key: str = Field(pattern=r"^sleep\.[0-9a-f]{32}$")
+    choice: Literal["main", "auto"]
+
+
+@router.post(
+    "/sleep/main",
+    dependencies=[Depends(require_job_request)],
+    response_model=SleepChoiceResult,
+)
+async def set_sleep_main(
+    body: SleepChoiceInput,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
+) -> SleepChoiceResult:
+    zone = check_zone(body.timezone)
+    if body.date > datetime.now(zone).date():
+        raise HTTPException(422, "Gelecek tarih seçilemez.")
+    try:
+        result = await sleep_sessions.choose_main_sleep(
+            session,
+            query=sleep_sessions.SleepChoiceQuery(body.date, body.timezone, body.key, body.choice),
+            settings=settings,
+        )
+    except sleep_sessions.SleepSessionNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except sleep_sessions.SleepSessionNotChoosable as exc:
+        if exc.reason == "source_too_long":
+            raise HTTPException(422, "Bu oturumun kaynak adı kaydedilemeyecek kadar uzun.") from exc
+        raise HTTPException(409, "Bu uyku oturumu ana uyku olarak seçilemez.") from exc
+    await session.commit()
+    response.status_code = 201 if result["changed"] else 200
+    return result
+
+
+@dataclass(frozen=True)
+class ExportColumns:
+    evidence: bool = False
+    provenance: bool = False
+
+    @property
+    def include_origins(self) -> bool:
+        return self.provenance or self.evidence
+
+
+DEFAULT_EXPORT_COLUMNS = ExportColumns()
+
+
 @router.get("/export.csv")
 async def export(
     days: int = Query(7, ge=1, le=31),
@@ -219,37 +420,60 @@ async def export(
     timezone: str = "UTC",
     session: AsyncSession = Depends(get_session),
     settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
+    *,
+    columns: Annotated[ExportColumns, Depends()] = DEFAULT_EXPORT_COLUMNS,
 ) -> Response:
-    data = await dashboard(days, end_date, timezone, session, settings)
+    query, today = _dashboard_query(days, end_date, timezone)
+    try:
+        selected = await selected_read.dashboard_cells(
+            session, query, settings=settings, trace=columns.evidence
+        )
+    except HealthReadError as exc:
+        raise HTTPException(503, detail=exc.code) from exc
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer)
-    writer.writerow(
-        ["date", "steps", "sleep_seconds", "resting_bpm", "hrv_ms", "spo2", "status", "timezone"]
-    )
-    for row in data["days"]:
-        writer.writerow(
-            [
-                row[key] if row[key] is not None else ""
-                for key in (
-                    "date",
-                    "steps",
-                    "sleep_seconds",
-                    "resting_bpm",
-                    "hrv_ms",
-                    "spo2",
-                    "status",
-                )
-            ]
-            + [timezone]
-        )
+    header = ["date", *DAILY_METRICS, "status", "timezone"]
+    if columns.include_origins:
+        header.extend(("source", "provider"))
+    if columns.evidence:
+        header.append("evidence_digest")
+    writer.writerow(header)
+    groups = [tuple(cells) for _, cells in groupby(selected.days, key=lambda cell: cell.date)]
+    for cells in reversed(groups):
+        writer.writerow(_export_row(cells, timezone, today, columns))
     return Response(
         "\ufeff" + buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="healthos-{data["end_date"]}.csv"',
+            "Content-Disposition": f'attachment; filename="healthos-{query.end_date}.csv"',
             "Cache-Control": "no-store",
         },
     )
+
+
+def _export_row(
+    cells: tuple[selected_read.SelectedDay, ...], timezone: str, today: date, columns: ExportColumns
+) -> list[object]:
+    day = cells[0].date
+    winners = {cell.metric: cell.raw_selection for cell in cells}
+    values = [item.value if item else None for item in winners.values()]
+    status = dashboard_daily.day_status(sum(item is not None for item in values), day == today)
+    row: list[object] = [day, *values, status, timezone]
+    if not columns.include_origins:
+        return row
+    sources = {metric: item.source if item else None for metric, item in winners.items()}
+    providers = {metric: item.provider if item else None for metric, item in winners.items()}
+    parts: list[object] = [sources, providers]
+    if columns.evidence:
+        parts.append({cell.metric: _export_digest(cell) for cell in cells})
+    row.extend(json.dumps(part, separators=(",", ":")) for part in parts)
+    return row
+
+
+def _export_digest(cell: selected_read.SelectedDay) -> str | dict[str, str | None] | None:
+    if cell.evidence_unavailable_reason is not None:
+        return {"digest": None, "reason": cell.evidence_unavailable_reason}
+    return cell.evidence.digest if cell.evidence is not None else None
 
 
 class MeasurementInput(BaseModel):

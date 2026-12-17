@@ -25,15 +25,20 @@ const css = 'h3 {color:rgb(28,104,128)} button {font:inherit; background-color:v
 
 // Each page gets its own writable operator state and request history; callers can also change
 // inventory to simulate a managed restart originating on another tab.
-function pluginRoutes(data) {
+function pluginRoutes(data, {readSource = false} = {}) {
   const state = {inventory:structuredClone(data.pluginInventory), receiver:structuredClone(data.pluginReceiver),
     settings:structuredClone(fx.settings), operation:structuredClone(fx.operation), requests:[], offline:false};
   const prefix = '/api/plugins';
   const owner = prefix + '/' + fx.id;
+  const source = readSource ? sourceFixture() : null;
 
   state.handle = (route, path, method) => {
     state.requests.push({path, method});
     const json = (body, status = 200) => route.fulfill({json:body, status});
+    const sourcePath = path.slice(owner.length + 1);
+    if (source && path.startsWith(owner + '/') && source.matches(sourcePath)) {
+      return source.handle(route, sourcePath, method, json, state.inventory.safe_mode);
+    }
     const activeRow = state.inventory.plugins.find(row => row.id === fx.id && row.enabled && row.state === 'active');
     const development = state.inventory.development;
     const active = !state.inventory.safe_mode && (development?.id === fx.id || activeRow);
@@ -49,7 +54,7 @@ function pluginRoutes(data) {
       return state.offline ? json({detail:'catalog_unavailable'}, 503) : json(fx.catalog);
     }
     if (path === owner + '/preflight') return json(method === 'DELETE' ? {cancelled:true} : fx.preview);
-    if (path === owner + '/releases/' + fx.version) return json(fx.release);
+    if (path === owner + '/releases/' + fx.version) return json(source?.release ?? fx.release);
     if (path === owner + '/settings') {
       if (method === 'PUT') {
         state.settings.values = route.request().postDataJSON().values;
@@ -72,4 +77,50 @@ function pluginRoutes(data) {
   };
   return state;
 }
+
+function sourceFixture() {
+  const descriptor = {name:'intervals', purpose:{tr:'Aralıkları oku', en:'Read intervals'}, secret:'source_token'};
+  const release = structuredClone(fx.release);
+  release.manifest.extensions.push('routes');
+  release.manifest.permissions.secrets = true;
+  release.manifest.read_source = descriptor;
+  release.manifest.secrets = [{name:descriptor.secret, min_length:24, title:{en:'Source token',tr:'Kaynak anahtarı'}}];
+  const view = {endpoint:'https://source.example/intervals', approved:false, generation:1,
+    release_sha256:release.archive_sha256, descriptor, secret_present:false, confirmation:'review-1'};
+  const source = 'settings/read-source';
+  const matches = path => [source,source + '/grant',source + '/revoke','secrets/source_token'].includes(path);
+
+  function handle(route, path, method, json, safe) {
+    const state = () => ({...view, confirmation:safe ? null : view.confirmation});
+    if (path === source && method === 'GET') return json(state());
+    if (route.request().headers()['x-healthos-request'] !== '1') return json({detail:'plugin_request_required'},403);
+    if (safe && path !== source + '/revoke') return json({detail:'safe_mode'},409);
+    if (path === 'secrets/source_token' && ['PUT','DELETE'].includes(method)) {
+      if (route.request().headers()['if-match'] !== '"' + view.confirmation + '"') return json({detail:'confirmation_unavailable'},409);
+      view.secret_present = method === 'PUT';
+      view.approved = false;
+      view.confirmation = 'review-' + ++view.generation;
+      return json({present:view.secret_present});
+    }
+    const body = route.request().postDataJSON();
+    if (body?.generation !== view.generation || body?.release_sha256 !== view.release_sha256) {
+      return json({detail:'read_source_changed'},409);
+    }
+    if (path === source && method === 'PUT' && typeof body.endpoint === 'string') {
+      if (view.endpoint === body.endpoint) return json(view);
+      Object.assign(view,{endpoint:body.endpoint,approved:false,secret_present:false});
+    } else if (path === source + '/grant' && method === 'POST' && view.secret_present
+      && body.confirmation === view.confirmation && body.endpoint === view.endpoint) {
+      view.approved = true;
+    } else if (path === source + '/revoke' && method === 'POST') {
+      view.approved = false;
+    } else {
+      return json({detail:'invalid_management_request'},400);
+    }
+    view.confirmation = 'review-' + ++view.generation;
+    return json(state());
+  }
+  return {release, matches, handle};
+}
+
 module.exports = {pluginRoutes};

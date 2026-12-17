@@ -37,7 +37,9 @@ from itertools import groupby
 from typing import Any
 
 from app.core.config import Settings, get_settings
+from app.core.plugin_evidence_codec import canonical_digest
 from app.core.providers import DEMO, FIT, GARMIN, GOOGLE
+from app.schemas.dashboard_explanation import Comparison
 
 ACTIVITY = "activity"
 HEALTH = "health"
@@ -91,6 +93,12 @@ def known_source(source: str) -> bool:
     return source in LABELS
 
 
+def source_alias(source: str, platform: str | None = None) -> str:
+    if known_source(source):
+        return source
+    return "OTHER." + canonical_digest("source", source if platform is None else platform)[:16]
+
+
 def label(source: str | None) -> str | None:
     """The interface label of a source code (the code itself when it is not known here)."""
     if source is None:
@@ -141,12 +149,33 @@ class Policy:
         Other FIT manufacturers always follow every device, including unlisted sources;
         putting FIT in a configured list cannot promote it or reorder MANUAL/DEMO.
         """
+        return self._rank_tier(source, category)[0]
+
+    def _rank_tier(self, source: str, category: str) -> tuple[int, str]:
         order = tuple(code for code in self.order(category) if code != FIT)
         if source == FIT:
-            return len(order) + 2
+            return len(order) + 2, "fit"
         if source in order:
-            return order.index(source)
-        return len(order) + (0 if source == GOOGLE else 1)
+            return order.index(source), "listed"
+        if source == GOOGLE:
+            return len(order), "google"
+        return len(order) + 1, "unlisted"
+
+    def sort_key(self, source: str, category: str) -> tuple[int, str]:
+        return self.rank(source, category), source
+
+    def comparison(self, winner: str, other: str, kind: str) -> Comparison:
+        rank, tier = self._rank_tier(winner, kind)
+        other_rank, other_tier = self._rank_tier(other, kind)
+        if rank == other_rank:
+            return "stable_tie" if winner == other else "unlisted_name"
+        if other_tier == "fit":
+            return "fit_last"
+        if tier == "google":
+            return "google_fallback"
+        if tier == "listed" and other_tier != "listed":
+            return "listed_before_unlisted"
+        return "configured"
 
     def priority(self, source: str, category: str) -> str:
         """``primary`` when the source leads the category, ``secondary`` when it is listed
@@ -216,7 +245,7 @@ def resolve(
     kind = category(metric)
     ranked = sorted(
         (item for item in observations if item.value is not None),
-        key=lambda item: (policy.rank(item.source, kind), item.source),
+        key=lambda item: policy.sort_key(item.source, kind),
     )
     if not ranked:
         return Resolution(None)

@@ -93,6 +93,12 @@ def last_seen(raw: Raw):
     return func.coalesce(later, raw.last_seen_at)
 
 
+def last_seen_sql(raw: str, sighting: str) -> str:
+    """Effective sighting for trigger SQL, given a raw alias and a nullable observation."""
+    own = f"{raw}.last_seen_at"
+    return f"CASE WHEN {sighting} > {own} THEN {sighting} ELSE {own} END"
+
+
 def fold_sightings(rows: ColumnElement[bool]):
     """Copy a later sighting onto the raw rows ``rows`` (a condition on RawHealthData).
 

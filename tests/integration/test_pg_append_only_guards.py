@@ -8,8 +8,10 @@ setting that silences every trigger not marked ENABLE ALWAYS).
 from __future__ import annotations
 
 import pytest
+from alembic import command
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from support.migration_chain import NO_REPLACE, PACKAGE_IMPORTS, PLUGIN_NO_REPLACE, SELECTED_INPUTS
 
 from app.db.guards import definitions
 
@@ -57,6 +59,30 @@ VALUES = {
         "provenance": "'declared'",
         "cutoff_basis": "'invocation_start'",
         "value": "1",
+    },
+    "sleep_main_choice_events": {"action": "'main'"},
+    "apple_import_packages": {"format": "'zip'", "member_list": "'complete'"},
+    "apple_import_package_members": {"kind": "'main'"},
+    "package_imports": {
+        "manifest_sha256": "repeat('a', 64)",
+        "format_version": "1",
+        "source_app_version": "'0+unknown'",
+        "source_alembic_heads": """'["20261208_0060_no_replace"]'""",
+        # The space keeps text() from reading ":0" as a bind parameter.
+        "table_counts": """'{"raw_api_responses": 0}'""",
+        "result": "'passed'",
+    },
+    "context_journal_entries": {
+        "kind": "'caffeine'",
+        "answer": "'value'",
+        "event_at": "'2026-01-01T00:00:00Z'",
+        "event_precision": "'exact'",
+        "timezone": "'UTC'",
+        "utc_offset_minutes": "0",
+    },
+    "context_journal_labels": {
+        "kind": "'medication'",
+        "name_key": "convert_to('synthetic', 'UTF8')",
     },
 }
 
@@ -164,3 +190,86 @@ async def test_every_guard_is_enable_always_in_the_migrated_catalog(pg_sessions)
     assert not missing, f"declared but absent after migration: {missing}"
     weak = sorted(name for name, enabled in state.items() if enabled != "A")
     assert not weak, f"guards a replica session could bypass: {weak}"
+
+
+async def _snapshot(pg_sessions, tables):
+    async with pg_sessions() as session:
+        stamp = await session.scalar(text("SELECT version_num FROM alembic_version"))
+        catalog = (
+            await session.execute(
+                text("""
+                    SELECT t.oid, t.tgrelid, t.tgenabled::text, pg_get_triggerdef(t.oid)
+                    FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'public' ORDER BY t.oid
+                """)
+            )
+        ).all()
+        rows = {
+            table: (await session.execute(text(f"SELECT * FROM {table}"))).all() for table in tables
+        }
+        return stamp, catalog, rows
+
+
+async def test_replacement_migration_preserves_postgresql_guards_and_rows(pg_sessions, migrated):
+    tables = ("manual_measurement_flag_events", "sleep_main_choice_events")
+    command.downgrade(migrated, SELECTED_INPUTS)
+    async with pg_sessions.begin() as session:
+        for table in tables:
+            await _insert_row(session, table)
+
+    def snapshot():
+        return _snapshot(pg_sessions, tables)
+
+    before = await snapshot()
+    assert before[0] == SELECTED_INPUTS
+    assert all(len(rows) == 1 for rows in before[2].values())
+    command.upgrade(migrated, NO_REPLACE)
+    assert await snapshot() == (NO_REPLACE, *before[1:])
+    for table in tables:
+        await _guarded(
+            pg_sessions,
+            f"INSERT INTO {table} SELECT * FROM {table} "
+            "ON CONFLICT (id) DO UPDATE SET action = excluded.action",
+            table,
+        )
+    command.downgrade(migrated, SELECTED_INPUTS)
+    assert await snapshot() == before
+    command.upgrade(migrated, "head")
+
+
+# Migration 0062's tables and their declared keys, written out here rather than read from it.
+PLUGIN_KEYS = {
+    "plugin_applied_revisions": "plugin_id, revision",
+    "plugin_audit": "id",
+    "plugin_event_outbox": "id",
+    "plugin_payload_chunks": "stream_id, ordinal",
+    "plugin_versions": "plugin_id, version",
+}
+
+
+async def test_plugin_replacement_migration_preserves_postgresql_guards_and_rows(
+    pg_sessions, migrated
+):
+    command.downgrade(migrated, PACKAGE_IMPORTS)
+    async with pg_sessions.begin() as session:
+        # Invented rows without their owners: a replica session skips foreign keys only.
+        await session.execute(text("SET LOCAL session_replication_role = replica"))
+        for table in PLUGIN_KEYS:
+            await _insert_row(session, table)
+    before = await _snapshot(pg_sessions, PLUGIN_KEYS)
+    assert before[0] == PACKAGE_IMPORTS
+    assert all(len(rows) == 1 for rows in before[2].values())
+    command.upgrade(migrated, PLUGIN_NO_REPLACE)
+    assert await _snapshot(pg_sessions, PLUGIN_KEYS) == (PLUGIN_NO_REPLACE, *before[1:])
+    for table, key in PLUGIN_KEYS.items():
+        first = key.split(",")[0]
+        await _guarded(
+            pg_sessions,
+            f"INSERT INTO {table} SELECT * FROM {table} "
+            f"ON CONFLICT ({key}) DO UPDATE SET {first} = excluded.{first}",
+            table,
+        )
+    command.downgrade(migrated, PACKAGE_IMPORTS)
+    assert await _snapshot(pg_sessions, PLUGIN_KEYS) == before
+    command.upgrade(migrated, "head")

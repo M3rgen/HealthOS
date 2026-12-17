@@ -49,7 +49,7 @@ def step_query(first, last, provider=GARMIN):
     # Decode just this member, never the entire daily body.
     source_steps = sql_cast(raw.body.op("->")("totalSteps"), String)
     return (
-        select(Steps.source_record_id, Steps.count, source_steps)
+        select(Steps.source_record_id, Steps.count, source_steps, raw.id.is_not(None))
         .outerjoin(state, state.id == projection(Steps))
         .outerjoin(
             raw,
@@ -69,6 +69,7 @@ def scalar_query(metric, first, last, provider=GARMIN):
     model, column, kind, inputs = SCALARS[metric]
     state = GarminDailyProjection
     query = select(model.source_record_id, column).outerjoin(state, state.id == projection(model))
+    resolved = []
     for index, (raw_kind, path) in enumerate(inputs):
         raw = aliased(GarminRawRecord, name=f"daily_input_{index}")
         query = query.outerjoin(
@@ -81,9 +82,11 @@ def scalar_query(metric, first, last, provider=GARMIN):
             member = member.op("->")(name)
         query = query.add_columns(sql_cast(member, String))
         if metric == "hrv_ms" and index == 0:
-            query = query.add_columns(
-                raw.id.is_not(None) & (raw.body != {}) & (raw.body != []) & (raw.body != JSON.NULL)
-            )
+            # The oracle decodes the whole root independently in Python.
+            query = query.add_columns(sql_cast(raw.body, String))
+        resolved.append(raw.id)
+    if provider == GARMIN and metric in ("hrv_ms", "spo2"):
+        query = query.add_columns(sql_cast(state.raw_record_ids, String), *resolved)
     return query.where(
         model.provider == provider,
         current_row(model),

@@ -111,9 +111,12 @@ async def test_duplicate_host_rejected(application):
     [
         ("POST", "/api/apple/import"),
         ("GET", "/api/apple/status"),
+        ("GET", "/api/apple/imports/1/package"),
         ("GET", "/api/dashboard"),
         ("GET", "/api/dashboard/export.csv"),
         ("POST", "/api/dashboard/measurements"),
+        ("POST", "/api/context-journal/entries"),
+        ("GET", "/api/context-journal/labels"),
         ("POST", "/sync/all"),
         ("POST", "/backfill/start"),
     ],

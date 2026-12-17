@@ -1,7 +1,8 @@
 """Published Garmin sleep signs cannot be hidden by SQL rounding or fallbacks."""
 
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,11 +19,18 @@ from app.models.garmin import (
     GarminRecordObservation,
 )
 from app.models.health import SleepSession
+from app.services.dashboard_views import sleep_sessions
 from app.services.dashboard_views.dashboard import dashboard_data
 from app.services.identities.source_precedence import Policy
 from app.services.providers.garmin_normalize import build_rows, normalize_window, write_rows
-from app.services.providers.garmin_readers import archive_bounds, daily_values
-from app.services.providers.garmin_sleep_values import _negative
+from app.services.providers.garmin_readers import (
+    DailyReading,
+    archive_bounds,
+    daily_values,
+    read_daily_values,
+)
+from app.services.providers.garmin_sleep_values import _raw_number
+from app.services.readers import ArchiveTrace
 from app.services.readers.dashboard_queries import DashboardQuery
 
 ZONE = ZoneInfo("UTC")
@@ -34,6 +42,7 @@ TABLES = (
     SleepSession,
 )
 FIELDS = ("sleepTimeSeconds", "awakeSleepSeconds")
+FIELDS_COLUMNS = dict(zip(FIELDS, ("duration_seconds", "awake_seconds"), strict=True))
 
 
 async def snapshot(session):
@@ -69,11 +78,10 @@ async def test_published_sign_survives_pending_observations_and_reversion(
 ):
     valid = garmin_sleep(DAY)
     invalid = Decimal(str(value)) < 0
-    changed = (
-        None
-        if invalid
-        else (max(0, float(value) - 1200) if field == FIELDS[0] else 28800 - float(value))
-    )
+    if field == FIELDS[0]:
+        changed = None if Decimal(str(value)) < 1200 else float(value) - 1200
+    else:
+        changed = None if invalid else 28800 - float(value)
     previous = None
     archived = {model: [] for model in TABLES}
     for index, payload in enumerate((valid, {**valid, field: value}, valid)):
@@ -160,14 +168,33 @@ async def test_missing_selected_members_keep_interval_and_awake_fallback(session
 
 
 @pytest.mark.parametrize("field", FIELDS)
-async def test_negative_primary_cannot_use_alternate_or_other_session_on_wake_day(sessions, field):
+@pytest.mark.parametrize("keep_other", [False, True])
+async def test_negative_primary_cannot_use_alternate_and_keeps_other_session_on_wake_day(
+    sessions, field, keep_other
+):
     await store_page(sessions, "sleep", [{**garmin_sleep(DAY), field: -0.0001}], NOW)
-    # The alternate is valid and ends on the same wake day, under another day key.
-    other = {**garmin_sleep(DAY), "calendarDate": str(DAY - timedelta(days=1))}
-    await store_page(sessions, "sleep-summaries", [garmin_sleep(DAY), other], NOW)
+    alternate = [garmin_sleep(DAY)]
+    previous = DAY - timedelta(days=1)
+    if keep_other:
+        # The independent session has a different civil key but ends on the same wake day.
+        alternate.append({**garmin_sleep(DAY), "calendarDate": str(previous)})
+    await store_page(sessions, "sleep-summaries", alternate, NOW)
     async with sessions.begin() as session:
-        await normalize_window(session, DAY - timedelta(days=1), DAY)
-    await assert_read(sessions, None)
+        await normalize_window(session, previous, DAY)
+    await assert_read(sessions, 27600 if keep_other else None)
+    trace = ArchiveTrace()
+    async with sessions() as session:
+        reading = DailyReading(("sleep_seconds",), "GARMIN", trace)
+        await read_daily_values(session, DAY, DAY, ZONE, reading)
+        other = await session.scalar(
+            select(GarminRawRecord).where(GarminRawRecord.key == str(previous))
+        )
+    if keep_other:
+        [item] = trace.sleeps[DAY, "GARMIN"]
+        assert item.identity[1] == f"sleep:{previous}"
+        assert item.evidence.ids == (f"raw.garmin.{other.id}.{other.body_sha256}",)
+    else:
+        assert trace.sleeps == {}
 
 
 @pytest.mark.parametrize("field", ["deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds"])
@@ -235,19 +262,23 @@ async def test_sleep_read_is_one_select_of_two_raw_members_for_many_days(session
 
 
 @pytest.mark.parametrize(
-    "token,negative",
+    "token,expected",
     [
-        (" -1e-10000 ", True),
-        ('"-1e-10000"', True),
-        ("-0e-10000", False),
-        ('"-0e-10000"', False),
-        ("1e-10000", False),
-        ("null", False),
-        ("true", False),
+        (" -1e-10000 ", "invalid"),
+        ('"-1e-10000"', "invalid"),
+        ("-0e-10000", Fraction()),
+        ('"-0e-10000"', Fraction()),
+        ("1e-10000", "invalid"),
+        ("null", None),
+        ("true", None),
     ],
 )
-def test_json_numeric_tokens_and_text_keep_the_sign_before_float_conversion(token, negative):
-    assert _negative(token) is negative
+def test_json_numeric_tokens_and_text_keep_sign_and_presence(token, expected):
+    if expected == "invalid":
+        with pytest.raises((DecimalException, ValueError)):
+            _raw_number(token)
+    else:
+        assert _raw_number(token) == expected
 
 
 @pytest.mark.parametrize("primary", [None, {}])
@@ -326,3 +357,96 @@ async def test_invalid_sleep_leaves_google_eligible_without_garmin_alternative(
                 assert day["sleep_seconds"] == (27600 if garmin_first else 18000)
                 assert len(day["sources"]["sleep_seconds"]["alternatives"]) == 1
             assert await snapshot(session) == before
+
+
+@pytest.mark.parametrize(
+    "duration,awake,night_seconds",
+    [
+        ("99999999999.9995", 1200, None),
+        ("100000000005", "100000000001", None),
+        (None, 1200, 27600),
+    ],
+)
+async def test_sleep_column_overflow_cannot_become_missing(
+    sessions, duration, awake, night_seconds
+):
+    night = {**garmin_sleep(DAY), "awakeSleepSeconds": awake}
+    if duration is None:
+        night.pop("sleepTimeSeconds")
+    else:
+        night["sleepTimeSeconds"] = duration
+    await store_page(sessions, "sleep", [night], NOW)
+    async with sessions.begin() as session:
+        await normalize_window(session, DAY, DAY)
+    await assert_read(sessions, night_seconds)
+
+    previous = DAY - timedelta(days=1)
+    nap = {
+        **garmin_sleep(previous),
+        "sleepStartTimestampGMT": night["sleepEndTimestampGMT"] + 3_600_000,
+        "sleepEndTimestampGMT": night["sleepEndTimestampGMT"] + 4_500_000,
+        "sleepTimeSeconds": 900,
+        "awakeSleepSeconds": 0,
+    }
+    await store_page(sessions, "sleep", [nap], NOW)
+    async with sessions.begin() as session:
+        await normalize_window(session, previous, DAY)
+    total = 900 + (night_seconds or 0)
+    await assert_read(sessions, total)
+    trace = ArchiveTrace()
+    async with sessions() as session:
+        reading = DailyReading(("sleep_seconds",), "GARMIN", trace)
+        assert await read_daily_values(session, DAY, DAY, ZONE, reading) == {
+            DAY: {"sleep_seconds": total}
+        }
+        raw = {
+            row.key: f"raw.garmin.{row.id}.{row.body_sha256}"
+            for row in await session.scalars(select(GarminRawRecord))
+        }
+    expected = [(900, (raw[str(previous)],))]
+    if night_seconds is not None:
+        expected.insert(0, (night_seconds, (raw[str(DAY)],)))
+    assert [(item.value, item.evidence.ids) for item in trace.sleeps[DAY, "GARMIN"]] == (expected)
+
+
+async def every_sleep_reader(sessions):
+    """The day as each Garmin sleep reader shows it: value, trace, bound, view, dashboard."""
+    query, policy = DashboardQuery(DAY, 1, "UTC"), Policy(health=("GARMIN", "FITBIT"))
+    trace = ArchiveTrace()
+    async with sessions() as session:
+        values = await daily_values(session, DAY, DAY, ZONE, metrics=("sleep_seconds",))
+        reading = DailyReading(("sleep_seconds",), "GARMIN", trace)
+        await read_daily_values(session, DAY, DAY, ZONE, reading)
+        bounds = await archive_bounds(session, "sleep", DAY, ZONE)
+        [day] = (await sleep_sessions.sleep_view(session, query=query, policy=policy))["days"]
+        [cell] = (await dashboard_data(session, query=query, policy=policy))["days"]
+    return (
+        values.get(DAY, {}).get("sleep_seconds"),
+        [item.value for item in trace.sleeps.get((DAY, "GARMIN"), [])],
+        bounds.earliest,
+        day["total_seconds"],
+        [row["asleep_seconds"] for row in day["sessions"]],
+        cell["sleep_seconds"],
+    )
+
+
+@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("value", ["-1e-1000", "1e-1000"])
+@pytest.mark.parametrize("awake", [1200, 0])
+async def test_float_underflow_is_stored_as_rounded_and_never_read_as_zero(
+    sessions, field, value, awake
+):
+    # The column holds Numeric's rounding, not NULL: a NULL duration would read as
+    # missing and fall back to the elapsed period. Every reader judges the raw member.
+    night = {**garmin_sleep(DAY), "awakeSleepSeconds": awake, field: value}
+    await store_page(sessions, "sleep", [night], NOW)
+    async with sessions.begin() as session:
+        await normalize_window(session, DAY, DAY)
+    async with sessions() as session:
+        row = await session.scalar(select(SleepSession))
+        assert getattr(row, FIELDS_COLUMNS[field]) == 0
+    assert await every_sleep_reader(sessions) == (None, [], None, None, [], None)
+    await store_page(sessions, "sleep", [garmin_sleep(DAY)], NOW + timedelta(minutes=1))
+    async with sessions.begin() as session:
+        await normalize_window(session, DAY, DAY)
+    assert await every_sleep_reader(sessions) == (27600, [27600], DAY, 27600, [27600], 27600)

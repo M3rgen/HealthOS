@@ -27,6 +27,9 @@ FUNCTION_BODY = re.compile(
 # bumped); its rows never outlive the transaction that wrote them.
 ALLOWED_IN_FUNCTIONS = {
     "DELETE FROM derived_day_pending WHERE xact = pg_current_xact_id()::text::bigint;",
+    # The same drain body, schema-qualified when 0058 replaces it (_public_sql(DRAIN_BODY)): it
+    # still removes only the committing transaction's own queue rows, after bumping their days.
+    "DELETE FROM public.derived_day_pending WHERE xact = pg_current_xact_id()::text::bigint;",
     "DELETE FROM google_heart_pending WHERE xact = NEW.xact;",
     "DELETE FROM google_step_pending WHERE xact = NEW.xact;",
     # The step packets' fill cursor, forgotten when packets are removed by hand (0050).

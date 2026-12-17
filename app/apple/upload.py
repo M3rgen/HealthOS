@@ -4,6 +4,8 @@
 (``ZipExportReader``) and parses (``ExportParser``) chunk by chunk: nothing is kept in
 memory or written to disk beyond the chunk at hand, the current zip header and the record
 being built.
+For a ZIP, the last 4 MiB are also held in memory to read its central directory, and
+the SHA-256 covers every uploaded byte for either format.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from datetime import datetime
 
 from .export_xml import ExportFormatError, ExportParser
 from .export_zip import DEFAULT_MAX_OUTPUT, LOCAL_HEADER, PIECE, ExportTooLarge, ZipExportReader
+from .package import PackageReader, PackageSummary
 from .records import AppleRecord
 
 ZIP, XML = "zip", "xml"
@@ -43,6 +46,7 @@ class ExportUpload:
     """
 
     def __init__(self, max_output: int = DEFAULT_MAX_OUTPUT) -> None:
+        self.package = PackageReader()
         self.bytes_in = 0
         self.xml_bytes = 0
         self._max_output = max_output
@@ -77,6 +81,11 @@ class ExportUpload:
     def locale(self) -> str | None:
         return self._parser.locale
 
+    def package_summary(self) -> PackageSummary | None:
+        if not self.package.closed or self._format not in (ZIP, XML):
+            return None
+        return self.package.summary(self._format, self.member_name)
+
     # -- feeding -------------------------------------------------------------------------
 
     def feed(self, chunk: bytes) -> list[AppleRecord]:
@@ -86,6 +95,7 @@ class ExportUpload:
         return [record for batch in self.iter_close() for record in batch]
 
     def iter_feed(self, chunk: bytes) -> Iterator[list[AppleRecord]]:
+        self.package.feed(chunk)
         self.bytes_in += len(chunk)
         if self._format is not None:
             yield from self._pass(chunk)
@@ -110,6 +120,7 @@ class ExportUpload:
                 return
 
     def iter_close(self) -> Iterator[list[AppleRecord]]:
+        self.package.close()
         if self._format is None:
             yield from self._pass(self._start())
         if self._zip is not None:
@@ -121,6 +132,8 @@ class ExportUpload:
         head = bytes(self._head)
         self._head = bytearray()
         self._format = detect_format(head)
+        if self._format == XML:
+            self.package.drop_tail()
         if self._format is None or (self.xml_bytes and self._format != XML):
             raise ExportFormatError("not an Apple Health export (.zip or .xml)")
         if self._format == ZIP:

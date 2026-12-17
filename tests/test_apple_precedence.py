@@ -18,6 +18,7 @@ from app.core.plugin_sdk import (
     HeartRead,
     LegacySourceBinding,
 )
+from app.core.provider_scope import STATIC_READS
 from app.core.providers import APPLE, GARMIN, GOOGLE, HEALTH_KIT
 from app.google_health.data_types import REGISTRY
 from app.models.apple import AppleRawRecord
@@ -316,11 +317,46 @@ async def test_direct_apple_steps_are_in_daily_values_only(sessions, monkeypatch
     bounds = {"start_date": DAY.isoformat(), "end_date": DAY.isoformat(), "timezone": ZONE.key}
     inventory = await read_health(sessions, {"action": "inventory", "timezone": ZONE.key})
     records = await read_health(sessions, {"action": "records", "data_type": "steps", **bounds})
-    daily = await read_health(sessions, {"action": "daily", **bounds})
+    daily = await read_health(sessions, {"action": "daily", **bounds}, settings=settings)
     assert inventory["streams"] == []
     assert records["records"] == []
     assert daily["days"][0]["steps"] == step_count
-    assert daily["derived"]["days"][0]["result"]["streams"] == []
+    cached = daily["derived"]["days"][0]["result"]
+    assert [(row["provider"], row["value"]) for row in cached["streams"]] == [(APPLE, step_count)]
+    assert (
+        cached["selected"]["steps"]["evidence"]["digest"]
+        == (daily["days"][0]["selection"]["steps"]["evidence"]["digest"])
+    )
+    dashboard_scope, derived_scope = daily["provider_scope"]["parts"]
+    assert (
+        dashboard_scope["surface"] == "dashboard_daily" and "apple" in dashboard_scope["included"]
+    )
+    assert derived_scope["surface"] == "derived_daily" and "apple" in derived_scope["included"]
+    for part, surface in (
+        (inventory["provider_scope"]["parts"][0], "archive_inventory"),
+        (records["provider_scope"]["parts"][0], "archive_records"),
+    ):
+        assert part["surface"] == surface
+        assert "apple" not in part["included"]
+        assert {"provider": "apple", "reason": "not_read_by_surface"} in part["excluded"]
+    assert "apple" not in STATIC_READS["analytics_views"]
+    marked = {"archive_protocol": "bounded/1", "provider": "apple"}
+    inventory = await read_health(sessions, {"action": "inventory", **marked})
+    records = await read_health(
+        sessions, {"action": "records", "data_type": "steps", **marked, **bounds}
+    )
+    (stream,) = inventory["streams"]
+    (record,) = records["records"]
+    assert stream["provider"] == record["provider"] == "apple"
+    assert stream["data_type"] == record["data_type"] == "HKQuantityTypeIdentifierStepCount"
+    assert record["payload"]["value"] == str(step_count)
+    async with sessions() as session:
+        raw = (await session.scalars(select(AppleRawRecord))).one()
+    assert record["evidence_id"] == f"raw.apple.{raw.id}.{raw.body_sha256}"
+    assert all(
+        result["provider_scope"]["parts"][0]["included"] == ["apple"]
+        for result in (inventory, records)
+    )
 
 
 async def test_umay_apple_definition_and_actual_built_in_daily_read(
@@ -331,7 +367,7 @@ async def test_umay_apple_definition_and_actual_built_in_daily_read(
     monkeypatch.setattr("app.services.providers.ingestion_readers.get_settings", lambda: settings)
     await ingest(sessions, quantity("HeartRateVariabilitySDNN", 41, "ms", at(7), source=BAND))
     arguments = {"action": "daily", "start_date": DAY.isoformat(), "end_date": DAY.isoformat()}
-    result = await read_health(sessions, arguments)
+    result = await read_health(sessions, arguments, settings=settings)
     assert result["days"][0]["hrv_ms"] == 41
     assert result["days"][0]["hrv_definition"] == "SDNN"
     assert result["days"][0]["sources"]["hrv_ms"]["provider"] == APPLE

@@ -20,6 +20,7 @@ from app.core.plugin_types import (
     ActivationBusy,
     ActivationLease,
     AppliedRevision,
+    CatalogDocument,
     CatalogSnapshot,
     Manifest,
     PluginStateError,
@@ -72,6 +73,7 @@ from .plugin_activation_records import (
     restored_pointer,
     store_release,
 )
+from .plugin_read_sources import check_read_source_reservation, invalidate_read_source
 from .plugin_state_storage import (
     CATALOG_LOCK,
     GLOBAL_LOCK,
@@ -151,9 +153,6 @@ class DatabaseCatalogStore:
             row.generated_at, row.verified_at = snapshot.generated_at, snapshot.verified_at
             row.raw = raw
             row.security_notices = notices
-
-
-type CatalogDocument = tuple[CatalogSnapshot, bytes]
 
 
 def checked_snapshot(
@@ -648,6 +647,7 @@ class PluginStateStore:
             )
             session.add(operation)
             await session.flush()
+            await invalidate_read_source(session, plugin.id, actor=request.actor_category)
             plugin.state, plugin.generation, plugin.operation_id = (
                 "staged",
                 generation,
@@ -919,6 +919,7 @@ class PluginStateStore:
             await verify_catalog_pin(session, candidate, validated=validated)
             if owned.operation.stage not in {"staged", "migrating"}:
                 raise PluginStateError("invalid_activation_stage")
+            await check_read_source_reservation(session, lease.plugin_id, manifest)
             await store_release(session, owned, expected, manifest, checker_version)
 
 

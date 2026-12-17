@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -404,6 +404,33 @@ class Chains(ChainState):
             ),
         )
 
+    def between(self, node: Callable[[str], str | None]) -> Chains:
+        """The chains between nodes, from which liveness is read again: every recorded link,
+        owner decision (chain and pair), refutation and premise carried to the two nodes it
+        names. A relation one of whose forms has no node (``node`` gives None), or whose two
+        forms are one node, relates nothing and is dropped; a premise naming such a link fails.
+        No span, evidence or reader state is carried. The device assembly reads its chains
+        this way: the dashboard between sighted forms, Umay between keyed ones."""
+
+        def pair(old: str, new: str) -> tuple[str, str] | None:
+            one, other = node(old), node(new)
+            return None if one is None or other is None or one == other else (one, other)
+
+        view = Chains(found for link in self.links if (found := pair(*link)) is not None)
+        for recorded in (self.chain_decisions, self.pair_decisions):
+            for link, decision in recorded.items():
+                if (found := pair(*link)) is not None:
+                    view.decide(decision, *found)
+        view.refute(found for link in self.refuted_events if (found := pair(*link)) is not None)
+        for link, premise in self.premises.items():
+            if (found := pair(*link)) is not None:
+                view.set_premise(*found, frozenset(pair(*step) or _NO_LINK for step in premise))
+        return view
+
+
+# A premise link that relates nothing ``between`` keeps: never recorded, so the premise fails.
+_NO_LINK = ("", "")
+
 
 @dataclass
 class SourceState:
@@ -416,3 +443,73 @@ class SourceState:
     # A fingerprint first seen now covers the archive (a full run built the data type's
     # spans, or it has no rows yet).
     history_known: bool = False
+
+
+def live_edges(every_type: Iterable[Chains]) -> frozenset[tuple[str, str]]:
+    """The live links of every data type together, as directed edges (a self-link is none)."""
+    return frozenset(
+        (old, new)
+        for chains in every_type
+        for old, new in chains.links
+        if old != new and chains.live(old, new)
+    )
+
+
+def joined_distinct(
+    every_type: Iterable[Chains], edges: Iterable[tuple[str, str]]
+) -> frozenset[frozenset[str]]:
+    """The pairs the owner decided are distinct (in any data type) that ``edges`` join into one
+    device."""
+    parent: dict[str, str] = {}
+
+    def find(name: str) -> str:
+        while parent.setdefault(name, name) != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    for old, new in edges:
+        parent[find(old)] = find(new)
+    return frozenset(
+        frozenset(pair)
+        for chains in every_type
+        for pair, made in chains.pair_decisions.items()
+        if made == "distinct" and find(pair[0]) == find(pair[1])
+    )
+
+
+def closing_edges(
+    edges: Iterable[tuple[str, str]], among: Iterable[tuple[str, str]] | None = None
+) -> list[tuple[str, str]]:
+    """The edges of ``among`` (all of ``edges`` when None) that close a directed cycle of
+    ``edges``: ``u -> v`` whose ``v`` already reaches ``u``."""
+    graph: dict[str, set[str]] = defaultdict(set)
+    for old, new in edges:
+        graph[old].add(new)
+    candidates = sorted(edges if among is None else among)
+    return [(old, new) for old, new in candidates if old in _reachable(new, graph)]
+
+
+def joined_conflicts(every_type: Iterable[Chains]) -> frozenset[tuple[str, frozenset[str]]]:
+    """What no device may hold, read across the chains of every data type at once: two forms
+    the owner decided are distinct (``distinct``, in any data type) that live links of any data
+    types join into one device, as ``("distinct", pair)``; and every live edge on a directed
+    cycle of the links of all data types together (A -> B in one and B -> A in another is one),
+    as ``("cycle", its two forms)``. Links meet across data types through shared
+    fingerprints."""
+    chains = list(every_type)
+    edges = live_edges(chains)
+    found = {("distinct", pair) for pair in joined_distinct(chains, edges)}
+    found |= {("cycle", frozenset(edge)) for edge in closing_edges(edges)}
+    return frozenset(found)
+
+
+def _reachable(start: str, edges: Mapping[str, set[str]]) -> set[str]:
+    seen: set[str] = set()
+    frontier = list(edges.get(start, ()))
+    while frontier:
+        current = frontier.pop()
+        if current not in seen:
+            seen.add(current)
+            frontier.extend(edges.get(current, ()))
+    return seen

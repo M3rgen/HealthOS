@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -17,6 +17,7 @@ from app.core import plugin_sdk as sdk
 from app.core.plugin_dispatch_port import Dispatch
 from app.core.plugin_evidence_codec import HEX64, canonical_digest
 from app.core.plugin_http import OfflineTransport, PluginHttpClient
+from app.core.plugin_result_evidence import IssuedEvidence
 from app.core.plugin_types import JsonValue, PluginId
 from app.core.plugin_wire import WorkerCode
 from app.db.dialect import database
@@ -404,3 +405,22 @@ class Contexts:
                 work=call.work,
             ),
         )
+
+    @contextmanager
+    def read_tool(self, owner: str, authorized: Callable[[], bool]) -> Iterator[SimpleNamespace]:
+        call = cast(SimpleNamespace, self.read(owner))
+        record, _ = self.record(owner)
+        active = self.runtime.work_guard(owner)
+        access = ReadAccess(
+            lambda: active() and authorized(),
+            record.manifest["permissions"]["health_data"] != "none",
+            True,
+        )
+        ledger = observer_ledger(owner, record.generation, "read_tool")
+        try:
+            call.health = BoundHealth(
+                self.health_reads.bind(owner), access, ledger, None, issued=IssuedEvidence()
+            )
+            yield call
+        finally:
+            ledger.close()

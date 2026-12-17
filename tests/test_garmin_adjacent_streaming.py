@@ -29,7 +29,9 @@ async def test_sparse_archive_uses_two_bounded_selects(sessions, monkeypatch, ga
             if distance <= gap:
                 body = {"calendarDate": str(day), "unread": "x" * 8192}
             elif distance == 80:
-                expected[str(day)] = body
+                expected[str(day)] = {
+                    name: body[name] for name in ("startTimestampGMT", "endTimestampGMT")
+                }
             candidates.append(body)
     for body in reversed(candidates):
         await store_page(sessions, "heart-rate", [body], NOW)
@@ -52,11 +54,12 @@ async def test_sparse_archive_uses_two_bounded_selects(sessions, monkeypatch, ga
     class Body(dict):
         pass
 
-    def track_body(body):
-        if isinstance(body, dict) and "calendarDate" in body:
-            body = Body(body)
-            live[id(body)] = body
-            peaks.append(len(live))
+    heart_times = reader._heart_times
+
+    def track_body(start, end):
+        body = Body(heart_times(start, end))
+        live[id(body)] = body
+        peaks.append(len(live))
         return body
 
     def capture(conn, cursor, statement, parameters, context, executemany):
@@ -72,13 +75,12 @@ async def test_sparse_archive_uses_two_bounded_selects(sessions, monkeypatch, ga
 
     engine = sessions.kw["bind"].sync_engine
     body_type = GarminRawRecord.body.type
-    processor = body_type._cached_result_processor
 
-    def tracked_processor(dialect, coltype):
-        decode = processor(dialect, coltype)
-        return lambda value: track_body(decode(value) if decode else value)
+    def unexpected_body_processor(dialect, coltype):
+        raise AssertionError("The adjacent reader materialized a whole body")
 
-    monkeypatch.setattr(body_type, "_cached_result_processor", tracked_processor)
+    monkeypatch.setattr(body_type, "_cached_result_processor", unexpected_body_processor)
+    monkeypatch.setattr(reader, "_heart_times", track_body)
     monkeypatch.setattr(reader, "heart_zone", tracked)
     async with sessions() as session:
         event.listen(engine, "before_cursor_execute", capture)
@@ -90,7 +92,7 @@ async def test_sparse_archive_uses_two_bounded_selects(sessions, monkeypatch, ga
     assert len(statements) == 2 and "DESC" in statements[0]
     assert all(min(abs((day - DAY).days), abs((day - end).days)) <= 80 for day in seen)
     assert len(seen) == 2 * (gap + 2)  # only current versions, no farther evidence
-    # SQLAlchemy briefly overlaps old/new batches; only the winning bodies remain.
+    # Only the winning timestamp pairs survive the cursors.
     assert max(peaks) <= 2 * batch + 2 and len(live) == 2
 
 

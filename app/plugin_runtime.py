@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.cli.plugin_operator import PluginOperator, ReceiverStatus, ReplayBinding
 from app.core.config import Settings
+from app.core.plugin_dispatch_port import BrokerContext
 from app.core.plugin_helper_protocol import retirement_client
+from app.core.plugin_read_http import deployment_inventory
 from app.core.plugin_sdk import CallContext
 from app.core.plugin_types import PublicReceiver
 from app.core.version import app_version
@@ -37,6 +39,12 @@ from app.services.operations.plugin_management import (
 )
 from app.services.operations.plugin_operator_reads import operator_history
 from app.services.operations.plugin_process import SHUTDOWN_SECONDS
+from app.services.operations.plugin_read_sources import (
+    ReadSourceDeployment,
+    ToolReadHttp,
+    read_source_ca_unused,
+    read_source_transport,
+)
 from app.services.operations.plugin_registry import (
     PluginRegistrations,
     PluginRegistry,
@@ -65,8 +73,8 @@ from app.services.providers.plugin_imports import PluginImports
 from app.services.providers.plugin_ingress import IngressHost
 from app.services.providers.plugin_webhooks import PluginWebhooks, ReceiverPolicy
 from app.services.readers.plugin_reading import PluginReaders
-from app.services.synchronization.plugin_runtime import PluginRuntime
-from app.services.umay.plugin_tools import PluginTools, ToolEntry
+from app.services.synchronization.plugin_runtime import PluginRuntime, current_admission
+from app.services.umay.plugin_tools import PluginTools, SourceCheck, ToolEntry
 
 
 class PluginHost:
@@ -171,11 +179,52 @@ class PluginHost:
             sessions, self.config, self.imports, self.receiver_status, self.replay_scope
         )
 
+    def configure_read_sources(self) -> None:
+        settings = self.settings
+        inventory = settings.healthos_plugin_read_source_inventory
+        ca_file = settings.healthos_plugin_read_source_ca_file
+        if inventory is None:
+            if ca_file is not None:
+                read_source_ca_unused()
+            return
+        protected = frozenset(
+            str(host)
+            for value in (settings.database_url, settings.codex_bridge_url)
+            if (host := urlsplit(value).hostname) is not None
+        )
+        self.management.read_sources.deployment = ReadSourceDeployment(
+            lambda: deployment_inventory(inventory, protected),
+            transport=read_source_transport(ca_file),
+        )
+
+    async def route_read_source(
+        self,
+        owner: PluginRegistrations,
+        deadline: float,
+        *,
+        authorized: Callable[[], bool] | None = None,
+    ):
+        plugin_id = owner.plugin_id
+        if self.lifecycle.safe_mode or self.development.active(plugin_id) is not None:
+            return None
+        record, _ = self.contexts.record(plugin_id)
+        if "read_source" not in record.manifest or record.archive_sha256 != owner.archive_sha256:
+            return None
+        active = self.runtime.work_guard(plugin_id)
+        return await self.management.read_sources.bind(
+            plugin_id,
+            record.archive_sha256,
+            record.generation,
+            deadline,
+            active if authorized is None else lambda: active() and authorized(),
+        )
+
     def readonly_db(self, owner: str) -> Database:
         return Database(self.sessions, owner, readonly=True)
 
     async def boot(self):
         """Recover local journals before examining release records or importing any code."""
+        self.configure_read_sources()
         await self.config.reconcile_pending()
         try:
             self.boot_info = await asyncio.to_thread(self.supervisor.probe)
@@ -257,9 +306,33 @@ class PluginHost:
 
     @asynccontextmanager
     async def scoped_tool_context(
-        self, entry: ToolEntry, destination: str, arguments: Mapping, authorized: Callable[[], bool]
-    ) -> AsyncIterator[CallContext]:
+        self,
+        entry: ToolEntry,
+        destination: str,
+        arguments: Mapping,
+        authorized: Callable[[], bool],
+        *,
+        watch_source: Callable[[SourceCheck], None] | None = None,
+    ) -> AsyncIterator[BrokerContext]:
         owner = entry.owner.plugin_id
+        if entry.descriptor.registration.effect == "read":
+            admission = current_admission(owner)
+            if admission is None or admission.published is not entry.owner or not authorized():
+                raise ManagementError("plugin_unavailable")
+            with self.contexts.read_tool(owner, authorized) as call:
+                approved = await self.route_read_source(
+                    entry.owner, admission.deadline, authorized=authorized
+                )
+                if not authorized():
+                    raise ManagementError("plugin_unavailable")
+                if approved is not None:
+                    http = ToolReadHttp(approved)
+                    call.read_source_url = approved.binding.endpoint
+                    call.http = http
+                    if watch_source is not None:
+                        watch_source(http.approval_current)
+                yield cast(BrokerContext, call)
+            return
         if destination in {"", "local"}:
             yield self.tool_context(entry.owner, entry.descriptor, destination)
             return

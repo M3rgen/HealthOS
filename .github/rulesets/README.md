@@ -9,17 +9,17 @@ gh api --method POST repos/M3rgen/HealthOS/rulesets --input .github/rulesets/rel
 gh api repos/M3rgen/HealthOS/rulesets   # list; update one with --method PUT .../rulesets/<id>
 ```
 
-`main.json` requires the `summary` job of `ci.yml` and the two `CodeQL (…)` jobs (from GitHub
+As checked in, `main.json` requires the `summary` job of `ci.yml` and the two `CodeQL (…)` jobs (from GitHub
 Actions, integration 15368). The `summary` job requires every CI gate to pass, including all
 five installer jobs and `e2e`. See the [CI gate list](../../docs/DEVELOPMENT.md#continuous-integration-and-releases).
-The ruleset also requires a code-owner-reviewed pull request and a branch that is up to date with
+The template also requires a code-owner-reviewed pull request and a branch that is up to date with
 `main` (`strict`). Both rulesets have an empty `bypass_actors` list. Admins follow the same
 review and required-check path. Release tags may be created by accounts with repository write
 access, but no role may update or delete them; publication still requires the tag gate and
 reviewed `release` environment.
 
 Publishing order: prepare the snapshot locally, pass `make ci-gate`, submit the snapshot through a
-branch and code-owner-reviewed pull request, then wait for successful hosted CI on the resulting
+branch and pull request (code-owner-reviewed if the template is applied as written), then wait for successful hosted CI on the resulting
 `main` commit. Only then create a matching `vX.Y.Z` tag. `release.yml` checks the version, main
 ancestry and exact commit's successful CI, compares the image with the smoke-tested manifest,
 scans it and verifies provenance before the environment review allows publication.
@@ -28,8 +28,20 @@ The local pre-push hook lets the snapshot reach GitHub on a candidate branch nam
 version (`github-main:snapshot/vVERSION`), with the same receipt and secret scan as a push to
 `main`; a pull request from that branch runs hosted CI. A direct snapshot push to `main` is
 rejected by the main ruleset until that exact commit has a passing `summary` check; do not restore
-an admin bypass to make it work. With the review rule of `main.json` applied, an independent code
-owner must also approve the pull request.
+an admin bypass to make it work. With the review rule of the `main.json` template applied, an independent code
+owner must also approve the pull request; the live ruleset has no such rule.
+
+## Live differs from the checked-in template
+
+Both rulesets are applied and active on the live repository, with no bypass actors; the dates of
+that reading are in `CHANGELOG.md`. Live `main` has no pull-request or
+code-owner review rule and requires only the `summary` check (the two CodeQL checks run but are not
+required today); the "branch must be up to date" (strict) policy is off. Live `release-tags`
+additionally forbids non-fast-forward updates. A pull-request rule would not fit the current release
+flow, which promotes the same commit to `main` by a direct fast-forward push after the candidate's CI
+passes, and a single maintainer cannot approve their own pull request. The checked-in templates
+remain the intended target and are guarded by `tests/test_ci_gates.py`; applying them as written
+would first require the snapshot flow to support a reviewed pull request.
 
 ## The `release` environment
 
@@ -83,7 +95,7 @@ job nor the commands above have run against a real attestation.
 
 ## Applying the reviewed path
 
-These files are a proposed configuration, not proof of live GitHub settings. A repository admin
+These files are the intended configuration; the live settings differ (see above). A repository admin
 must adapt the snapshot branch/hook path, arrange an independent code owner and release reviewer,
 create the protected environment, and apply both rulesets. After applying, verify that an admin
 cannot push directly to `main` or rewrite/delete a release tag, and that `publish` waits for a

@@ -27,6 +27,28 @@ const labels = {
     'This plugin can access all health data and secrets. Declared permissions do not limit access.',
   ],
   updateChanges: ['Bu güncellemede değişenler', 'What changes in this update'],
+  readSource: ['Okuma kaynağı', 'Read source'],
+  readSourceReview: [
+    'Her kurulum ve sürüm değişikliğinden sonra kaynak adresini ayrıca onaylayın; sürüm değişikliğinden sonra anahtarı da yeniden girin. '
+      + 'Umay’da etkin olan okuma araçları döndürdükleri verileri OpenAI’ye gönderir.',
+    'Approve the source URL separately after each installation or release change; after a release change, enter its bearer again too. '
+      + 'Read tools enabled in Umay send the data they return to OpenAI.',
+  ],
+  readSourceURL: ['Kaynak adresi', 'Source URL'],
+  readSourceSavedURL: ['Kayıtlı kaynak adresi', 'Saved source URL'],
+  readSourceRelease: ['Sürüm özeti (SHA-256)', 'Release digest (SHA-256)'],
+  readSourceReleaseChanged: ['Kurulu sürüm değişti. İncelemek için Ayarlar’ı yeniden açın.', 'The installed release changed. Reopen Settings to review it.'],
+  readSourceScope: [
+    'Onay verirseniz HealthOS, GET isteklerini sorgu verileriyle birlikte kayıtlı adrese gönderir. '
+      + 'Kaynağı onaylamak eklentinin erişimini sınırlamaz. Yalnızca güvendiğiniz eklentileri kurun.',
+    'Approval lets HealthOS send GET requests and query data to the saved URL. '
+      + 'Approving a source does not confine the plugin. Install only plugins you trust.',
+  ],
+  readSourcePending: ['Onay bekliyor', 'Pending approval'],
+  readSourceApproved: ['Onaylı', 'Approved'],
+  readSourceSave: ['Adresi kaydet', 'Save URL'],
+  readSourceApprove: ['Okuma izni ver', 'Approve reads'],
+  readSourceRevoke: ['Okuma iznini kaldır', 'Revoke read approval'],
   upgrade: ['Sürüm yükseltme', 'Upgrade'],
   downgrade: ['Bu aday kurulu sürümden daha eski.', 'This candidate is older than the installed release.'],
   sameDeclarations: ['Beyanlar değişmedi.', 'The declarations are unchanged.'],
@@ -87,6 +109,19 @@ const labels = {
 
 /** @type {Record<string, [string, string]>} */
 const errors = {
+  changed_release_history: [
+    'Katalog, daha önce yayımlanmış bir sürümün içeriğini değiştiriyor ya da sürümü kaldırıyor; reddedildi.',
+    'The catalog changes or removes an already published release; refused.',
+  ],
+  lost_entry_history: ['Katalog, daha önce listelenen bir eklentiyi düşürüyor; reddedildi.', 'The catalog drops a previously listed plugin; refused.'],
+  lost_security_history: ['Katalog, kayıtlı bir güvenlik bildirimini geri alıyor; reddedildi.', 'The catalog rolls back a recorded security notice; refused.'],
+  catalog_rollback: [
+    'Katalog kabul edilenden eski ya da aynı nesilde farklı; reddedildi.',
+    'The catalog is older than the accepted one, or differs at the same generation; refused.',
+  ],
+  future_catalog: ['Kataloğun tarihi bu makinenin saatinden ileride; saati denetleyin.', 'The catalog is dated ahead of this machine’s clock; check the clock.'],
+  read_source_changed: ['Kaynak değişti. Güncel adresi inceleyin.', 'The source changed. Review the current URL.'],
+  read_source_network_unavailable: ['Bu kaynak için ağ erişimi doğrulanamadı.', 'Network access for this source could not be verified.'],
   worker_crashed: ['Eklenti işlemi beklenmedik biçimde durdu.', 'The plugin process stopped unexpectedly.'],
   worker_timeout: ['Eklenti işlemi süresinde tamamlanmadı.', 'The plugin operation timed out.'],
   worker_limit: ['İşlem sınırına ulaşıldı veya sınır uygulanamadı.', 'A process limit was reached or could not be applied.'],

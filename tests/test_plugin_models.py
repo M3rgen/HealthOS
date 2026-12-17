@@ -1,6 +1,7 @@
 """Plugin integrity through ordinary metadata creation and on migrated SQLite."""
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -40,6 +41,16 @@ PAYLOADS = "plugin_payloads"
 CHUNKS = "plugin_payload_chunks"
 STREAM_PAIRS = ((CHUNKS, PAYLOADS), (PAYLOADS, CHUNKS), (CHUNKS, CHUNKS))
 LONGEST_RELEASE_VERSION = "1.2.3+" + "a" * 121
+# Migration 0062 refuses a conflict on these tables' declared keys before REPLACE deletes.
+REPLACEMENT_GUARDED = frozenset(
+    {
+        "plugin_applied_revisions",
+        "plugin_audit",
+        "plugin_event_outbox",
+        "plugin_payload_chunks",
+        "plugin_versions",
+    }
+)
 
 
 def evidence(table: str, identity: str = "first", owner: str = OWNER) -> dict:
@@ -558,11 +569,20 @@ def test_sqlite_replacement_keeps_every_evidence_row(plugin_database, table, syn
         seed(connection, operation=True)
         put(connection, table, **evidence(table))
         before = connection.execute(target.select()).all()
-        with pytest.raises(IntegrityError, match="DELETE refused"), connection.begin_nested():
+        guarded = identity == "primary" and table in REPLACEMENT_GUARDED
+        message = f"{table} keeps every record: conflicting insert refused"
+        with (
+            pytest.raises(
+                IntegrityError, match=re.escape(message) if guarded else "DELETE refused"
+            ) as refused,
+            connection.begin_nested(),
+        ):
             connection.exec_driver_sql(
                 f"{syntax} INTO {table} ({','.join(columns)}) "
                 f"SELECT {','.join(select_list)} FROM {table}"
             )
+        if guarded:
+            assert str(refused.value.orig) == message
         assert connection.execute(target.select()).all() == before
 
 

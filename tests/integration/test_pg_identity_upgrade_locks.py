@@ -1,4 +1,4 @@
-"""PostgreSQL side of review 6 (lane AB): hiders locked and checked (AB4), the upgrade's index
+"""PostgreSQL side of review 6: hiders locked and checked (AB4), the upgrade's index
 and locks (AB8), a JSON null dataSource (M1), plans per query (M2), a decision waiting for the
 single-run lock (M3). Synthetic data only."""
 

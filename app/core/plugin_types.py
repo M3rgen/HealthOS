@@ -185,6 +185,12 @@ class MigrationDescriptor(TypedDict):
     head: str
 
 
+class ReadSource(TypedDict):
+    name: str
+    purpose: Localized
+    secret: str
+
+
 class Manifest(TypedDict):
     manifest_version: Literal[1]
     id: str
@@ -202,6 +208,7 @@ class Manifest(TypedDict):
     settings_schema: NotRequired[dict]
     secrets: NotRequired[list[SecretDescriptor]]
     public_receivers: NotRequired[list[PublicReceiver]]
+    read_source: NotRequired[ReadSource]
     frontend: NotRequired[FrontendDescriptor]
     migrations: NotRequired[MigrationDescriptor]
 
@@ -265,6 +272,9 @@ class CatalogSnapshot:
     digest: SnapshotDigest
     generated_at: datetime
     verified_at: datetime
+
+
+type CatalogDocument = tuple[CatalogSnapshot, bytes]
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ from alembic import command
 from alembic.config import Config
 from fit_factory import track_activity
 from sqlalchemy import inspect, text
-from support.migration_chain import upgrade_through_plugin_tables, without_raw_seen_views
+from support.migration_chain import assert_schema_preserved, upgrade_through_plugin_tables
 from test_garmin_files_migration import insert_evidence
 from test_garmin_migration import SCHEMA
 from test_garmin_migration import database as database
@@ -49,7 +49,7 @@ def test_track_upgrade_adds_only_its_table_and_preserves_existing_files(database
     tables = set(inspect(engine).get_table_names())
     upgrade_through_plugin_tables(config, engine, tables, set(TABLES) | {"user_profile"})
     with engine.connect() as connection:
-        assert without_raw_seen_views(schema) <= set(connection.execute(SCHEMA))
+        assert_schema_preserved(schema, connection.execute(SCHEMA).all(), at_head=True)
         assert connection.execute(text("SELECT * FROM garmin_activity_files")).all() == before
     command.downgrade(config, PREVIOUS)
     assert set(inspect(engine).get_table_names()) == tables

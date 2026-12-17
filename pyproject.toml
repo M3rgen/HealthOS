@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "healthos"
-version = "0.3.0"
+version = "0.3.1"
 description = "Self-hosted, raw-first archive of your own health data"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -50,6 +50,10 @@ packages = ["app"]
 "docs/plugins/registry-index.schema.json" = "app/core/registry-index.schema.json"
 "scripts/backup_files.py" = "scripts/backup_files.py"
 "scripts/write_backup_status.py" = "scripts/write_backup_status.py"
+"scripts/recovery_drill_status.py" = "scripts/recovery_drill_status.py"
+"scripts/verify_package.py" = "scripts/verify_package.py"
+"scripts/package_target.py" = "scripts/package_target.py"
+"scripts/package_fingerprint.py" = "scripts/package_fingerprint.py"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

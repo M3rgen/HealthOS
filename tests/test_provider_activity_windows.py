@@ -83,7 +83,7 @@ async def test_long_session_consumers(sessions, monkeypatch, archive, reverse):
         assert [row["start_time"] for row in previous] == [BEGIN]
         dashboard = await dashboard_data(session, query=DashboardQuery(START.date(), 1, "UTC"))
     query = dict(action="daily", start_date="2026-11-01", end_date="2026-11-01", timezone="UTC")
-    umay = await read_health(sessions, query)
+    umay = await read_health(sessions, query, settings=settings)
     expected = [None] * 24
     expected[1], expected[18] = (100, 120) if reverse else (120, 100)
     assert umay["charts"]["heart_rate"] == dashboard["charts"]["heart_rate"] == expected

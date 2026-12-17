@@ -25,6 +25,7 @@ run(async () => {
       await page.route('**/*', route => {
         const url = new URL(route.request().url()), p = url.pathname;
         if (url.origin !== new URL(BASE).origin) return route.abort();
+        if (p === '/api/dashboard/baseline') return route.fulfill(fx.baselineReply(url.searchParams));
         const routes = { '/health': fx.health, '/api/dashboard': fx.dashboard,
           '/api/dashboard/history': fx.history, '/api/dashboard/measurements': fx.measurements,
           '/api/dashboard/workouts': fx.workouts, '/api/sync/coverage': fx.coverage,

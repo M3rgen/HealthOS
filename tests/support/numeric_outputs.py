@@ -80,7 +80,7 @@ async def api(sessions, monkeypatch):
         yield client
 
 
-async def outputs(api, sessions, key, expected, metric, kind):
+async def outputs(api, sessions, key, expected, metric, kind, *, coverage_value_days=None):
     """Exercise the shared calculation through HTTP, CSV and both Umay consumers."""
     last = DAY + timedelta(days=len(expected) - 1)
     query = {"start_date": str(DAY), "end_date": str(last)}
@@ -109,8 +109,10 @@ async def outputs(api, sessions, key, expected, metric, kind):
         sessions, {"action": "coverage", "data_type": kind, **query}
     )
     [coverage] = card["metrics"]
-    assert coverage["value_days"] == sum(value is not None for value in expected)
-    assert coverage["days_without_value"] == sum(value is None for value in expected)
+    if coverage_value_days is None:
+        coverage_value_days = sum(value is not None for value in expected)
+    assert coverage["value_days"] == coverage_value_days
+    assert coverage["days_without_value"] == len(expected) - coverage_value_days
     # Reject non-standard JSON constants anywhere, including the derived daily result.
     json.dumps(daily, allow_nan=False)
     json.dumps(card, allow_nan=False)

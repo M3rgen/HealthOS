@@ -13,7 +13,7 @@
 
 > **Türkçe kurulum:** Kurulum sihirbazı Türkçe de konuşur. Adım adım Türkçe rehber: [docs/INSTALL.tr.md](docs/INSTALL.tr.md).
 
-HealthOS copies your health and fitness records from your wearables' services into a PostgreSQL database you operate. It keeps the original payloads before anything is normalized, shows daily movement, sleep, heart rate, HRV and oxygen saturation in a single-screen dashboard, and lets you export your history whenever you want. It is built for one person keeping their own records on their own hardware: not a hosted or multi-user service, and not a medical device. The archive and dashboard need no AI subscription; an optional companion, **Umay**, can help you read the archive through a separate Codex conversation.
+HealthOS copies your health and fitness records from your wearables' services into a PostgreSQL database you operate. It keeps source records before anything is normalized and shows daily movement, sleep, heart rate, HRV and oxygen saturation in a single-screen dashboard. It is built for one person keeping their own records on their own hardware: not a hosted or multi-user service, and not a medical device. The archive and dashboard need no AI subscription; an optional companion, **Umay**, can help you read the archive through a separate Codex conversation.
 
 ![HealthOS desktop dashboard with profile, data connection, daily cards and the last seven days, all synthetic](docs/media/dashboard-desktop.png)
 
@@ -23,14 +23,15 @@ HealthOS copies your health and fitness records from your wearables' services in
 
 ## What it does
 
-- **Daily overview:** steps, sleep, resting heart rate, HRV and SpO₂ on one screen, with hourly charts where records exist; weekly and monthly history and CSV downloads.
-- **Raw-first archive:** original payloads and verbatim Google and Garmin responses are kept before normalization; record versions are preserved, never overwritten. Missing measurements stay missing; they never become zero.
+- **Daily overview:** steps, sleep, resting heart rate, HRV and SpO₂ on one screen, with hourly charts where records exist and weekly and monthly history.
+- **Raw-first archive:** source records and verbatim Google and Garmin responses are kept before normalization; record versions are preserved, never overwritten. Missing measurements stay missing; they never become zero.
+- **Export and backup** are available as a CSV of up to 31 days of daily dashboard summaries, a byte-for-byte export of one stored Google response with `healthos export-response`, a [full-period archive package with offline verification](docs/reference/export.md), and an encrypted PostgreSQL database backup.
 - **Reliable archiving:** resumable backfills, overlapping incremental sync, signed webhooks, daily reconciliation and a coverage report per data type and day.
 - **Manual entries:** body measurements and workouts next to the archived source records, on one workout timeline.
 - **Local operations:** encrypted backups, integrity checks, sync status and bounded automatic recovery.
 - **Optional Umay chat:** read-only archive tools and a per-turn receipt of what was sent to the model.
 
-The dashboard is Turkish by default and has a working English switch at **Sistem › Görünüm › Dil**; the login page, Umay's voice and some CLI messages stay Turkish. Documentation is in English; files named `*.tr.md` are Turkish.
+The dashboard defaults to Turkish and can switch to English at **Sistem › Görünüm › Dil**. The login page is available in Turkish and English. Umay's voice and some CLI messages stay Turkish. Documentation is in English, with Turkish guides in `*.tr.md` files.
 
 ## What you can connect
 
@@ -39,8 +40,8 @@ Every source is optional, and several can run side by side (`HEALTHOS_SOURCES`; 
 | Source | Status |
 | --- | --- |
 | **Garmin Connect** (Personal API) | **Start here.** You create the key yourself on [Garmin's Personal API page](https://developer.garmin.com/gc-developer-program/personal/personal-api); steps, sleep, resting heart rate, HRV, SpO₂ and workouts are pulled every two hours. |
-| **Google Health API v4** (Fitbit, Pixel Watch) | Only with an already approved project: Google says it has not been onboarding new Google Health API projects since October 3, 2026. The Fitbit Web API shutdown does not affect it ([details](docs/reference/overview.md)). |
-| **Apple Health** (Apple Watch, iPhone) | Built-in file import for Health app exports. No Apple account connection is required. [Apple Health reference](docs/reference/apple.md#apple-health) |
+| **Google Health API v4** (Fitbit, Pixel Watch) | You can create a new Google Cloud project for the Google Health API. Google Health scopes are restricted and require Google's review. HealthOS has not tested whether Google accepts a new project. The Fitbit Web API shutdown does not affect it ([details](docs/reference/overview.md)). |
+| **Apple Health** (Apple Watch, iPhone) | Built-in file import for Health app exports. The archive keeps supported records from the main XML and does not retain the original export file or other ZIP members. No Apple account connection is required. [Apple Health reference](docs/reference/apple.md#apple-health) |
 | **None** (the default) | An empty dashboard, manual entries, or 90 days of synthetic sample data (**Try with sample data**, or `healthos demo`). |
 
 ## Get started
@@ -50,16 +51,16 @@ The guided installer checks Docker, writes `.env` with fresh secrets, configures
 **Linux, Raspberry Pi, VPS, macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
 ```
 
 **Windows 10/11** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
 ```
 
-These commands use the installer for v0.3.0 once that tag is published. Use the scripts in your checkout while developing the next release. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md).
+These commands target the installer at tag `v0.3.1`. Use the scripts in your checkout while developing the next release. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md).
 
 For a verified installation, download the bootstrap to a file and compare its SHA-256
 digest with the value in the chosen release notes. If it matches, run it with
@@ -76,7 +77,7 @@ The installer automates the steps below; you can also do them by hand. Requireme
 ### 1. Clone and configure
 
 ```sh
-git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 make env
 install -d -m 755 backup-status
@@ -124,7 +125,7 @@ From then on `garmin-pull` runs every two hours. Errors, key renewal and every s
 
 ### 4. Connect Google Health
 
-Only with a project that already has Google Health API access. You need a **Web application** OAuth client whose redirect URI matches `GOOGLE_REDIRECT_URI` exactly (default `http://healthos.localhost:8000/auth/google/callback`), the client values and a `GOOGLE_TOKEN_ENCRYPTION_KEY` in `.env`, and `google` in `HEALTHOS_SOURCES`; production mode also requires the webhook values. The steps, a first run before webhooks are set up and importing history are in [Google Health with Docker](docs/reference/setup.md#google-health-with-docker).
+Sync requires Google Health API access. You need a **Web application** OAuth client whose redirect URI matches `GOOGLE_REDIRECT_URI` exactly (default `http://healthos.localhost:8000/auth/google/callback`), the client values and a `GOOGLE_TOKEN_ENCRYPTION_KEY` in `.env`, and `google` in `HEALTHOS_SOURCES`; production mode also requires the webhook values. The steps, a first run before webhooks are set up and importing history are in [Google Health with Docker](docs/reference/setup.md#google-health-with-docker).
 
 ### 5. Import Apple Health
 
@@ -183,6 +184,6 @@ Contributions are welcome. Keep changes focused, use synthetic examples only and
 
 ## Project status and license
 
-**Latest published release: [v0.3.0](https://github.com/M3rgen/HealthOS/releases/tag/v0.3.0).** See the [changelog](CHANGELOG.md) for what changed and the [runbook](docs/RUNBOOK.md#upgrade-from-v022) for upgrades from v0.2.2.
+**Latest published release: [v0.3.1](https://github.com/M3rgen/HealthOS/releases/tag/v0.3.1).** See the [changelog](CHANGELOG.md) for what changed, the [runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped) for the upgrade from v0.3.0 (stop the services for its migration) and the [runbook](docs/RUNBOOK.md#upgrade-from-v022) for upgrades from v0.2.2.
 
 Project code and assets are available under the [MIT License](LICENSE). The two generic body figures were generated with AI services for HealthOS and are covered by the same licence ([note](frontend/public/models/LICENSE.md), [provenance](frontend/public/models/PROVENANCE.md)). HealthOS is an independent project and is not affiliated with Apple, Google, Fitbit, Garmin or OpenAI.

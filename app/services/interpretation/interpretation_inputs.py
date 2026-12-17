@@ -3,26 +3,36 @@
 import asyncio
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import InvalidOperation
 from hashlib import sha256
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, literal, select
+from sqlalchemy import Select, String, Text, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import set_committed_value
 
-from app.core.normalization import number
+from app.core.daily_operands import exact_json_loads
+from app.core.normalization import canonical_json, number
+from app.core.retained_identity import (
+    identity_chunks,
+    identity_hash,
+    identity_size,
+    public_metadata,
+)
 from app.core.timeutil import as_utc
+from app.db.dialect import database
 from app.models.eligibility import raw_counted
 from app.models.manual import ManualMeasurement, ManualWorkout
 from app.models.state import RawHealthData
-from app.parsers.common import canonical_json, payload_hash
 from app.parsers.common import number as loose_number
 from app.parsers.identity import stable_source
 from app.services.archive import excluded_measurements
 from app.services.shared import CivilDateRange, finite_scale
 
+from .google_summary_values import SUMMARY_FIELDS, civil_summary_candidates
 from .health_windows import input_bounds
 from .interpretation_data import EvidenceData
 from .interpretation_input_state import input_rows, measurement_flags, source_decisions
@@ -58,7 +68,7 @@ def scaled_measurement(
     return result, numeric_reason if result is None else []
 
 
-def method_details(payload: dict[str, Any], metadata: object) -> dict[str, Any]:
+def _method_fields(payload: dict[str, Any], metadata: object) -> dict[str, Any]:
     source = metadata if isinstance(metadata, dict) else {}
     return {
         "measurementMethod": payload.get("measurementMethod"),
@@ -67,9 +77,15 @@ def method_details(payload: dict[str, Any], metadata: object) -> dict[str, Any]:
     }
 
 
+def method_details(
+    payload: dict[str, Any], metadata: object, *, retained: bool = False
+) -> dict[str, Any]:
+    fields = _method_fields(payload, metadata)
+    return fields if retained else public_metadata(fields)
+
+
 def method_key(payload: dict[str, Any], metadata: object) -> str:
-    details = method_details(payload, metadata)
-    return payload_hash(list(details.values()))
+    return identity_hash(list(_method_fields(payload, metadata).values()))
 
 
 class BudgetError(Exception):
@@ -85,16 +101,42 @@ class Inputs:
     fingerprint: str
 
     def source(self, kind: str, metadata: object, fallback: str) -> str:
-        fingerprint = payload_hash(metadata)
+        fingerprint = identity_hash(metadata)
         decision = self.devices.get((kind, fingerprint))
         # Device membership alone does not make recording methods equivalent.
         method = stable_source(metadata) or {}
         recording = method.get("recordingMethod") if isinstance(method, dict) else None
         return (
-            "cihaz-" + payload_hash([kind, decision, recording])
+            "cihaz-" + identity_hash([kind, decision, recording])
             if decision is not None and isinstance(metadata, dict) and metadata
             else fallback
         )
+
+
+class PaidDocuments(Protocol):
+    """A daily window's paid raw documents, transferred and decoded once (``daily_replay``).
+
+    ``load_inputs(plan=...)`` takes every paid row's document from this memo: its metadata,
+    eligibility, device decisions, manual rows and flags are read fresh, never a body."""
+
+    def paid_raw_ids(self) -> tuple[UUID, ...]: ...
+
+    def document(self, identifier: UUID) -> dict: ...
+
+    async def verify_documents(self, session: AsyncSession) -> None:
+        """Refuse unless every memoized document still equals its stored text (in the
+        database, one boolean per paid ID, never a second body)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class PaidLoad:
+    """The explicit inputs of a daily window's signature read: the paid IDs and their
+    documents from ``plan``. ``verify`` makes it the verifying second read of the same
+    snapshot (memo against stored text, then the fingerprint over fresh facts)."""
+
+    plan: PaidDocuments
+    verify: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,14 +153,21 @@ async def load_inputs(
     manual: bool = False,
     workouts: bool = False,
     dates: CivilDateRange,
+    raw_ids: Collection[UUID] | PaidLoad | None = None,
 ) -> Inputs:
+    """``raw_ids``: explicit IDs, or a ``PaidLoad`` whose plan's paid IDs are the explicit
+    IDs and whose memo supplies their documents. A verifying ``PaidLoad`` compares the
+    memo with the stored text first, then recomputes the fingerprint over the verified
+    memo and freshly read metadata, eligibility, decisions and flags."""
+    plan = None
+    if isinstance(raw_ids, PaidLoad):
+        plan = raw_ids.plan
+        if raw_ids.verify:
+            await plan.verify_documents(session)
+        raw_ids = plan.paid_raw_ids()
     left, stop = input_bounds(dates.first, dates.last, dates.timezone)
-    window = (
-        RawHealthData.data_type.in_(kinds),
-        RawHealthData.source_start_time < stop,
-        func.coalesce(RawHealthData.source_end_time, RawHealthData.source_start_time) >= left,
-    )
-    found, eligible, count = await _load_raw_inputs(session, window, kinds)
+    window = _raw_input_window(session, kinds, dates, (left, stop), raw_ids)
+    found, eligible, count = await _load_raw_inputs(session, window, kinds, plan)
     raw_values = await _snapshot_fields(found, _RAW_FIELDS)
     keys = await asyncio.to_thread(_raw_keys, raw_values)
     measurement_window = (
@@ -178,7 +227,98 @@ async def load_inputs(
     )
 
 
-async def _load_raw_inputs(session: AsyncSession, window: tuple, kinds: Collection[str]):
+def _raw_input_window(
+    session: AsyncSession,
+    kinds: Collection[str],
+    dates: CivilDateRange,
+    physical: tuple[datetime, datetime],
+    raw_ids: Collection[UUID] | None,
+) -> tuple:
+    raw = RawHealthData
+    kind = raw.data_type.in_(kinds)
+    if raw_ids is not None:
+        return kind, database(session).among(raw.id, sorted(raw_ids))
+    left, stop = physical
+    window = (
+        raw.source_start_time < stop,
+        func.coalesce(raw.source_end_time, raw.source_start_time) >= left,
+    )
+    summaries = tuple(name for name in SUMMARY_FIELDS if name in kinds)
+    if not summaries:
+        return kind, *window
+    civil = civil_summary_candidates(
+        session, dates.first, dates.last + timedelta(days=1), summaries
+    )
+    summary = raw.id.in_(select(civil.c.id))
+    if len(summaries) == len(kinds):
+        return kind, summary
+    return kind, or_(summary, ~raw.data_type.in_(summaries) & window[0] & window[1])
+
+
+_EXACT_DOCUMENTS = (
+    "steps",
+    "sleep",
+    "daily-resting-heart-rate",
+    "daily-heart-rate-variability",
+    "daily-oxygen-saturation",
+)
+
+
+async def _read_raw_inputs(
+    session: AsyncSession, window: tuple, kinds: Collection[str], plan: PaidDocuments | None
+):
+    query = select(RawHealthData).where(*window).order_by(RawHealthData.id)
+    query = query.execution_options(populate_existing=True)
+    if plan is not None:
+        return await _memo_raw_inputs(session, query, plan)
+    if not set(kinds).intersection(_EXACT_DOCUMENTS):
+        return await input_rows(session, query)
+    exact = RawHealthData.data_type.in_(_EXACT_DOCUMENTS)
+    query = query.options(defer(RawHealthData.raw_json)).add_columns(
+        case((exact, cast(RawHealthData.raw_json, Text))),
+        case((~exact, RawHealthData.raw_json)),
+    )
+    found = []
+    rows = await session.stream(query, execution_options={"yield_per": 256})
+    try:
+        async for batch in rows.partitions(256):
+            for row, retained, ordinary in batch:
+                document = (
+                    exact_json_loads(retained, retain_wire_types=True)
+                    if retained is not None
+                    else ordinary
+                )
+                set_committed_value(row, "raw_json", document)
+                found.append(row)
+            await asyncio.sleep(0)
+    finally:
+        await rows.close()
+    return found
+
+
+async def _memo_raw_inputs(session: AsyncSession, query: Select, plan: PaidDocuments):
+    """Metadata rows of the paid IDs; each document is the memo's, decoded once."""
+    found = []
+    rows = await session.stream(
+        query.options(defer(RawHealthData.raw_json)), execution_options={"yield_per": 256}
+    )
+    try:
+        async for batch in rows.partitions(256):
+            for (row,) in batch:
+                set_committed_value(row, "raw_json", plan.document(row.id))
+                found.append(row)
+            await asyncio.sleep(0)
+    finally:
+        await rows.close()
+    return found
+
+
+async def _load_raw_inputs(
+    session: AsyncSession,
+    window: tuple,
+    kinds: Collection[str],
+    plan: PaidDocuments | None = None,
+):
     """Preflight SQL size/count and load rows without one large ORM hydration stall."""
     count, size = (
         await session.execute(
@@ -189,13 +329,7 @@ async def _load_raw_inputs(session: AsyncSession, window: tuple, kinds: Collecti
     ).one()
     if count > MAX_INPUT_RECORDS or (size or 0) > MAX_INPUT_BYTES:
         raise BudgetError("input_budget_exceeded")
-    found = await input_rows(
-        session,
-        select(RawHealthData)
-        .where(*window)
-        .order_by(RawHealthData.id)
-        .execution_options(populate_existing=True),
-    )
+    found = await _read_raw_inputs(session, window, kinds, plan)
     eligible = set(
         await session.scalars(
             select(RawHealthData.id).where(*window, raw_counted(data_types=tuple(kinds)))
@@ -242,10 +376,10 @@ async def _snapshot_fields(rows: Sequence, fields: tuple[str, ...]) -> list[dict
 
 
 def _raw_keys(rows: Sequence[dict[str, Any]]) -> list[tuple[str, str]]:
-    if sum(len(canonical_json(row["raw_json"]).encode()) for row in rows) > MAX_INPUT_BYTES:
+    if sum(identity_size(row["raw_json"]) for row in rows) > MAX_INPUT_BYTES:
         raise BudgetError("input_budget_exceeded")
     return sorted(
-        {(row["data_type"], payload_hash(row["raw_json"].get("dataSource"))) for row in rows}
+        {(row["data_type"], identity_hash(row["raw_json"].get("dataSource"))) for row in rows}
     )
 
 
@@ -313,7 +447,8 @@ def _signature_hash(signature: dict[str, Iterable[list[Any]]]) -> str:
         for offset, row in enumerate(signature[key]):
             if offset:
                 digest.update(b",")
-            digest.update(canonical_json(row).encode())
+            for chunk in identity_chunks(row):
+                digest.update(chunk)
         digest.update(b"]")
     digest.update(b"}")
     return digest.hexdigest()
@@ -340,7 +475,7 @@ def evidence(
 
 def fallback_source(raw: RawHealthData) -> str:
     metadata = raw.raw_json.get("dataSource")
-    return "kaynak-" + payload_hash(
+    return "kaynak-" + identity_hash(
         metadata
         if isinstance(metadata, dict) and metadata
         else {"record": raw.google_data_point_id}

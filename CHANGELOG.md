@@ -7,7 +7,941 @@ in this file when they were made; the 0.2 entry was written afterwards from the 
 > **Version numbers were reset once.** From October 3, 2026 the project's early snapshots were
 > labelled 0.5.0. On October 23, 2026 the numbering was restarted at 0.2 and 0.5.0 was retired.
 > There is no 0.4 or 0.5 release: 0.2 is newer than every snapshot labelled 0.5.0, and the
-> releases since are 0.2.1, 0.2.2 and so on up to 0.2.5, followed by 0.3.0.
+> releases since are 0.2.1, 0.2.2 and so on up to 0.2.5, followed by 0.3.0 and 0.3.1.
+
+## [0.3.1] - 2026-12-17
+
+Correct daily values, full-period export with offline verification, a restore drill and recovery
+onto a new machine, a private context journal, and a narrower, keyed Umay transfer. Daily
+selection and rebuilt days follow exact rules (migration `0063`; stop the services for it), the
+archive can be written to a verifiable ZIP package, and Umay receives keyed evidence instead of
+stored digests. Everything here was merged after v0.3.0 was published; 0.3.0.1 was an unpublished
+interim number and its changes are listed here. Upgrading from v0.3.0 runs migrations `0054` to
+`0063`: follow the [runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped).
+
+- Fix daily selection for Google, Garmin and Apple. Negative readings and zero resting heart rate,
+  HRV or SpO₂ no longer hide valid readings. Zero steps and measured zero sleep over a positive
+  interval still count. Raw records stay unchanged.
+- Rebuilt days use exact interval totals and consistent tie rules. Step counts, sleep duration,
+  Apple HRV and oxygen averages, alternatives and completeness can change near rounding boundaries
+  or when readings tie. Exactly three hours qualifies for automatic main sleep. Previously tied
+  nights may show a different main session; a still-valid main sleep you chose stays in force.
+- Cache daily results under new methods: canonical days `source-daily/14`, selected days
+  `source-daily/15` (migration `20261213_0063_daily_validity`). Cached `source-daily/12` and
+  `source-daily/13` rows stay in the database and are neither read nor converted; each day is built
+  again on its first read. A Umay `baseline`, `analyze`, `relationship`, `sleep` or `intraday`
+  cursor (other than a heart-rate-only `intraday` one) issued before the upgrade returns
+  `stale_cursor`. Upgrade note: stop the services and run this migration by hand
+  ([runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped)); nothing checks this
+  automatically. If you keep exported packages, record the Git commit and app image that wrote
+  them before updating. Writes and uncached reads wait while it runs. On the maintainer's
+  development machine the whole upgrade from v0.3.0 (`0053` to `0063`, one transaction) took 0.7 to
+  1.3 s on invented archives of one, three and six years and on one with 1.58 million step rows;
+  slower disks were not measured. A refused upgrade changes nothing: from v0.3.0 the database stays
+  at `0053`, from a build at `0062` it stays at `0062`.
+- Known limitation: the Overview's baseline comparison for a day with data is slower than in the
+  development tree just before this change (v0.3.0 itself was not measured). On the maintainer's
+  development machine, with invented archives of one, three and six years, its first read took 11
+  to 16 s (before: 6 to 9 s) and a repeated read 4.4 to 5.7 s (before: about 0.65 s); on an archive
+  with 1.58 million step rows 44 to 48 s and 16 to 17 s (before: 21 to 23 s and 1.6 s). Slower disks
+  were not measured. An optimisation is planned.
+- Known limitation: Umay's daily reads (`read_health`) are much slower than before this change when a
+  question covers many days. On the maintainer's development machine, with other work running (so
+  these are upper bounds), a 366-day read of a three-year invented archive took 286 s first and
+  201 s repeated (before: 114 s and 2.3 s); on an archive with about 1,440 step rows a day a 90-day
+  read took 483 s and 471 s (before: 33 s and 3.1 s). The chat gives up after 600 s without a
+  message during a turn, and such a read sends none, so on a slower machine with dense data a
+  question over a long period can fail. Ask about shorter periods. An optimisation is planned.
+- The installers say more on an existing installation. A failed `docker compose up` names
+  `docker compose logs migrate` (the migration runs before the app) and then the app's log. A
+  checkout whose version differs from the installer's is built as it is and its code is not
+  changed; an older one is told how to move to the installer's tag, a newer one not to check out
+  an older release. On Linux a Umay bridge that was already running is restarted when its unit
+  changed; otherwise the installer prints the exact restart command. On Windows the warning after
+  a failed bridge start names an older bridge still running as well as a missing `codex login`.
+- Packages declare daily context `dashboard_selected_days/2` (`read_context.methods.daily` in
+  `MANIFEST.json`; the ZIP `format_version` stays 1). A package written earlier by a development
+  build (v0.3.0 had no package export), with daily context `/1`, keeps its integrity
+  verification with the original digest; this version refuses to replay it before reserving any
+  target. No version has a published restore command; how to
+  keep a `/1` package recoverable is in the
+  [export reference](docs/reference/export.md#packages-written-before-0063-daily-context-1).
+- On PostgreSQL, refuse a write of a daily input in a transaction that is not READ COMMITTED
+  (SQLSTATE `25000`, `derived day inputs are written under read committed only (this transaction:
+  …)`); READ UNCOMMITTED, which PostgreSQL runs as READ COMMITTED, is accepted. Any other
+  `default_transaction_isolation` for the app's login (from the server, the database or that
+  login) makes ingestion, sync, imports and manual entries fail. For the owner login such a
+  default from the server, the database or that login makes `migrate` refuse 0063; package
+  loading, whose candidate is a new database, fails at the candidate's migration only under a
+  default from the server or the owner login itself
+  ([runbook](docs/RUNBOOK.md#writes-of-daily-inputs-need-read-committed)).
+- `healthos verify` checks the civil-day index of Google daily summaries and the function that
+  computes its keys, and reports a damaged function or missing, obsolete or extra keys as counts.
+  The repair is operator SQL that HealthOS does not run
+  ([runbook](docs/RUNBOOK.md#civil-day-index-of-google-daily-summaries)); run it after any
+  known damage to that function, even when verification reports no index line.
+- Known limitation: HealthOS does not notice every hand edit of its own derived tables. A civil-day
+  index key moved to another date (reported by `healthos verify`), a revision counter set back, or
+  a stored daily result replaced with one that is consistent with itself can leave a wrong day
+  shown as current. Raw records are not affected, and ordinary use does not cause this; the
+  [runbook](docs/RUNBOOK.md#civil-day-index-of-google-daily-summaries) has the repair.
+- Known limitation: in a time zone whose clock goes back across local midnight (for example
+  `America/Goose_Bay` in 2009), a single-day read misses the repeated hour of the earlier date,
+  while a range of several days is right. Clock changes at 02:00 or 03:00 are not affected.
+- Use the Google payload’s civil date in daily interpretation, coverage, correction history and
+  package checks, including records with a distant or missing physical timestamp.
+- Preserve the JSON type of oversized integers when grouping archive sources, and retain exact
+  sleep measurements in timelines.
+- Round Umay’s daily input size up to 64 KiB multiples and key sleep choice labels per
+  installation. Local sizes and choices stay unchanged. Restart the Umay bridge after updating
+  and obtain a fresh attestation for the matching front.
+- Refuse location-omitting archive exports when a retained plugin output has position fields and no replay input.
+- Refuse a Umay plugin tool result that echoes archive evidence its own call read: when a read
+  tool's result holds a record id, stored-body digest, set digest or sleep session id that the
+  host's health reads issued to that call (in any letter case, also inside a longer string),
+  Umay receives the fixed refusal `plugin_result_evidence_refused` instead of the result, and the
+  local log names only the tool. The plugin API and SDK are unchanged; a value the plugin
+  transforms, or obtained outside the call, is not reliably detected and remains the plugin's
+  responsibility.
+- The plugin test kit applies the same evidence refusal, with the host's own rule: for the same
+  issued evidence and an otherwise valid plain-JSON result within the 64 KiB budget,
+  `PluginHost.read_tool` now returns the fixed `plugin_result_evidence_refused` reply that
+  HealthOS sends Umay instead of the result. It returns the reply rather than raising, so the
+  author's test must check what `read_tool` returns. Passing the kit does not guarantee that the
+  installed host accepts the result: the worker's result codec has checks the kit does not run
+  (for example, it refuses dictionary subclasses). Note for plugin authors: a test kit run that
+  passed before can now fail where a read tool's result contains a record ID, digest, set digest
+  or sleep session ID issued to its call; HealthOS already refuses such a result. Summarise the
+  evidence instead (counts, dates, values, `complete` or the per-call `ref`). The kit and the
+  HealthOS wheel must now be upgraded together: both can carry the same version string, so the
+  kit checks at import that the host has the helpers it uses and otherwise stops with one fixed
+  instruction. In the HealthOS checkout run
+  `python -m pip install --force-reinstall . ./plugin_testkit`. The kit's dependency floor is now
+  `healthos>=0.3.0.1`. The plugin API, manifests and tool schemas are unchanged.
+- Refuse a configured extra data type in the FIT import namespace (`garmin-fit`, `garmin-fit-*`)
+  in the settings, in every type set ingestion and the readers resolve, in `verify_configuration.py
+  --env-file` and in `export-package` (which names the refusal instead of the generic failure).
+  Upgrade note: an installation that configured such a name stops at start-up with that fixed
+  message until it is removed; rows stored under it earlier stay untouched (owner decision).
+  `healthos verify` counts the readable current rows stored under a name of this namespace
+  without the structure FIT import writes (such a configuration is one possible cause; the count
+  does not tell which), in read-only `note:` lines: one count each for `garmin-fit-file`,
+  `garmin-fit-exercise` and `garmin-fit-heart-rate` and one combined count for every other
+  reserved name, each only when not 0. The note holds only those names and counts; the exit code
+  and verify's other output are unchanged.
+- Send Umay's selection evidence keyed (P07/P08): in `daily` and the interpretation actions a
+  Garmin or Apple contributor ID is the protected witness of its stored version, and every
+  evidence digest and sleep session ID is an installation-keyed tag of the same length, so a
+  recipient can tell same from different but cannot test a guessed account ID or file name
+  against it. The interpretation cursor's snapshot is keyed too; a cursor issued earlier returns
+  `stale_cursor` once. Tag substitution alone preserves field names, lengths and budget decisions.
+  The dashboard, CSV export, plugin host and derived cache keep the plain values, and a local
+  verifier matches the two. The privacy documents now also say that a plugin reader's or unknown
+  device's source name reaches Umay in clear beside its `OTHER.` code, and that a plugin's
+  provider name can be checked against its unkeyed provider code and is itself sent in clear
+  beside a competing Apple value and in a plugin reader's device entry. A stream with several
+  contributors sends its `record` as `evidence.` plus the keyed set tag. Member, record and session
+  overlap values are matched against the known forms first, so a Google name equal to one is read
+  as that form; any other Google name passes when it has 1 to 1,024 characters, no control
+  characters and no whole-value shape HealthOS generates (in any letter case; a direct ID at or
+  above 2^63 included). Any other value refuses the read with `evidence_form_unsupported`, a fixed
+  `form_category` and a text saying the read ran but its result was not delivered; the local log
+  records the field path (metric names as a placeholder), form class and action, never the value
+  or its length. Before an upgrade, `healthos umay-readiness` counts, read-only,
+  at one snapshot, the live Google record IDs whose form the selection cannot send, with the
+  selection's own classifier (a row live when some reader of its type counts it), and every Garmin
+  or Apple raw row whose ID is outside the signer's bound, even one no reader uses: exit 0 proves no selection read can be refused for an ID's form; for an ID
+  marked "cannot be sent", a read that would include it is refused; an unreadable ID is unknown.
+- Count a Google record whose digest differs as verified after respelling when a database respelling of
+  its numbers reproduces the digest, as not reproducible only when it holds too many such numbers to try,
+  and as a mismatch otherwise; say the database may have respelled the numbers.
+- Document that `healthos import-versions` stores a dump payload as its decoded value, so digits
+  a dump's number holds beyond that value are not kept; the stored body still matches its
+  digest.
+- Read every retained record digest's stored text one strict way before hashing it, never as
+  numbers decoded to doubles: in `healthos verify` (Google records and earlier versions, Garmin,
+  Apple and plugin records, adopted legacy evidence), legacy plugin replay and the package
+  verifier at any body size, a body holding a number that only rounds to the writer's value, a
+  repeated member, U+0000, an unpaired surrogate, `NaN` or invalid JSON is a mismatch, never
+  respelled or "cannot be reproduced"; `healthos verify` tells two such errors apart from
+  corruption, a pre-jsonb SQLite body holding U+0000 whose digest is intact ("unsupported
+  historical text") and nesting past the reader's limit ("reader limit"). The package verifier
+  and adopted evidence now accept a jsonb record whose `-0.0` or `1e+16` PostgreSQL respelled
+  only when a bounded writer spelling reproduces its digest, serializing the body once, and count
+  it apart; the restore drill reports its count as unknown when it detects a line of
+  `healthos verify`'s output that is not one it prints.
+- Print in the restore drill's and the cold recovery's output how many records `healthos verify` could
+  not reproduce, when not 0.
+- Add `healthos plugin umay-catalog`, which prints the exact Umay plugin tool catalog and its
+  SHA-256 for the bridge, replacing the internal call the deployment guide described.
+- Add the opt-in `docker-compose.plugin-registry.yml`, which mounts a local plugin registry
+  read-only into the app and the migration helper; the configuration verifier checks it.
+- Name a refused catalog refresh or review (`changed_release_history`, `lost_entry_history`,
+  `lost_security_history`, `catalog_rollback`, `future_catalog`) with 409 instead of the generic
+  400 `invalid_management_request`, and explain each in Turkish and English.
+- Say in the plugin settings and the configuration reference that a plugin update needs the
+  read-source bearer entered again before the source is approved again.
+- Document that plugin routes and tools do not receive the installation's timezone (plugin API 1).
+- Let an operator trust one private CA file for approved plugin read sources only, with
+  `HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE` and the opt-in `docker-compose.read-source-ca.yml`, in
+  addition to the system store. No other connection trusts it, `SSL_CERT_FILE` still cannot add
+  trust, and a missing, writable, empty or non-CA file stops source reads instead of falling back.
+- Assemble Umay's `devices` list from keyed inputs (fingerprints, FIT device names, shown fields
+  only), so its grouping, names, ids, merges and order depend on no hidden value; a link to a
+  form with no sighting is ignored. Without the installation's evidence key Umay gets no device
+  list: `devices` refuses with `archive_record_unavailable` before reading anything; and it
+  refuses with `device_chains_inconsistent` rather than name a device that joins two forms the
+  owner decided are distinct, or that a cycle of live links across data types renames. The whole
+  read is one database snapshot, fingerprints are keyed whole, shown fields are admitted only as
+  nonblank strings, and FIT names are labelled by provenance or by their form.
+- Key the source of each coverage stream Umay receives with the installation key and refuse
+  Umay's `coverage`, and bounded Google pages, without it; the dashboard's coverage is unchanged.
+  Only `devices` and `coverage` hide a Google or Health Connect source fingerprint: a whole
+  unmarked record body and a full `daily` reply still carry the plain source.
+- Refuse an owner decision (`healthos identity-decide`) only when it makes the devices worse,
+  read across the live chains of all data types: when it joins into one device two sources the
+  owner decided are distinct that were not joined before, or makes a chain live whose end
+  already leads back to its start (a new cycle). A decision that only removes live chains, such
+  as any `reject`, is never refused by this, so histories that already hold such a device stay
+  readable and can be repaired (unless a chain's other source has no sighting in its data type,
+  which `healthos verify` reports). A refused `distinct` says it was not saved and shows one path
+  of chains, with their data types, that still joins the two sources.
+- Send a Google or Health Connect device's `id` and `fingerprints` to Umay keyed too, since they
+  hash the whole stored source description, members the reply does not show included; the
+  dashboard keeps its ids.
+- Let Umay read the track of an imported FIT file in the bounded archive protocol: a summary and
+  unthinned pages of samples, laps and pause/resume events, by the file's keyed `file_id` or a
+  FIT workout's evidence ID. The samples carry latitude and longitude, so workout routes go to
+  OpenAI when Umay reads them; the receipt counts track rows and says when a location was sent.
+- Send an imported FIT file under an installation-keyed `file_id` with no file SHA-256, and
+  replace the device name of a FIT activity or heart-rate record with a keyed label on bounded
+  pages, in unmarked `records` and in `devices`, so neither can confirm a guessed file or device
+  serial; a FIT device's `id` and `fingerprints` in Umay's `devices` are keyed too. Without key
+  material unmarked `records` leaves the name out and `devices` refuses.
+- Add an opt-in private dashboard API for explaining the value, source and available evidence from a displayed day.
+  Activate a day's number on a card or in the weekly or monthly table to see, in Turkish or English, why it shows
+  that value: source and provider, the other sources and why they were not chosen, evidence and recorded corrections.
+- Hovering, focusing or tapping a card's baseline mark shows its usual range in a small bubble; Escape, blur
+  or a tap elsewhere closes it, and the card keeps its size.
+- Prepare relevant quarantine ownership once per Umay archive read.
+- When many quarantined cells match an Umay archive read, check ownership inside the database
+  query instead of refusing the read. The same records remain eligible.
+- Replace the stored digest in the evidence ID of filtered Garmin and Apple records and of every
+  plugin record with an installation-keyed tag, and send private plugin kinds and channels as
+  keyed codes, so omitted content cannot be tested against them.
+- Report a keyed Umay evidence tag apart from the original-body check, so a Garmin or Apple
+  version whose numbers PostgreSQL respelled (`-0.0`, `1e+16`) is not rejected.
+- State in both privacy notes and the Umay guide that a read keeps a retained plugin body's
+  integers exact and that proving retained bodies grows with the retained archive, whatever record
+  a statement admits.
+- Keep a retry button on an Umay turn whose transfer receipt view failed to load after the last frame.
+- Disclose the unkeyed `OTHER.` source/provider code among the remaining public digests, and the
+  database's place inside the installation's trust boundary.
+- Refuse an Apple export record in Umay's archive pages when one reference path is longer than
+  640 UTF-8 bytes, as already for more than 512 references.
+- Keep sample time zones and metadata counts apart from the owner's in Umay transfer receipts.
+- Filter Garmin account and activity owner fields from Umay's bounded archive transfers.
+- Let Umay discover manual entries, clearly labelled sample data and permitted fields from persisted plugin records.
+- Let Umay page through direct Garmin and Apple archive records, keeping Apple export file names local.
+- Let Umay page through eligible Google and FIT records, discover undated FIT files, and read large JSON records in bounded chunks with transfer receipts.
+- Apply quarantine and supersession consistently to Umay's bounded archive inventory, records, and continuations.
+- Let Umay explicitly read qualified main and additional sleep intervals with their evidence and wake-day total.
+- Name failed cold recovery and pinned handoff checks in Turkish and English.
+- Recognize Apple and plugin archives as existing installations during legacy database role
+  provisioning.
+- Count Garmin and Apple record digests that cannot be reproduced after database number formatting.
+- Verify retained Garmin, Apple and plugin archive evidence and count unavailable originals.
+
+- Stage I adds full-period ZIP64 export, offline package verification and optional host-side age
+  encryption. Standalone and offline verification check the retained evidence, reject missing or
+  contradictory evidence, report whether the supplied manifest digest matched and return a
+  distinct success code when no manifest digest is supplied. See the
+  [bilingual export reference](docs/reference/export.md).
+
+- Bind the personal baseline to the measurement the dashboard shows: the exact displayed field,
+  with the source and provider shown, compared with that source's own history; legacy rows are
+  preserved. Umay omits its statistics when the selected history is uncertain, reports when it
+  cannot reproduce the dashboard winner or the winner is unavailable, and keeps unrelated
+  metrics available when an input is refused.
+- Add core daily winner evidence to Umay interpretation and allow source-checked baseline requests.
+- Preserve eligible daily measurements and their evidence when a provider's metric exceeds
+  the input budget.
+- Added bounded daily selection evidence and separate core provider streams to Umay, backed by
+  a cache keyed to the dashboard's source precedence and active archives.
+- Label undivided Apple step totals as daily summaries and check the selected-day input budget
+  for all archives before reading measurements, including excluded manual inputs.
+- Bind post-restore actions to the verified recovery handoff and require quiescent paired plugin backups.
+
+- Added new-machine recovery with a checked handoff of the restored database and helper credential.
+- Added an isolated backup restore drill that verifies the encrypted inventory and reports
+  unverified legacy restores and interruptions in health status.
+- The recovery drill verifies the optional live server's certificate and hostname, accepts age
+  identities and GPG passphrase files through Make, and resumes interrupted retained cleanup.
+- The System page shows the last restore drill outcome and warns when the backup is over 48 hours old.
+
+- Added a dashboard selection key. The dashboard CSV download requests per-metric source and
+  provider columns with `provenance=1`. Use `evidence=1` to include archive evidence digests.
+- Installed plugin GET routes can use one separately approved HTTPS read source. Approval uses
+  the saved URL and installed release, and Compose has an opt-in inventory mount.
+- Plugin read-source responses preserve a valid declared `charset` in `content-type`.
+- SDK sleep reads can opt in to the dashboard's sleep role and main-selection provenance with
+  `include_roles=True`. Opted-in metric receipts track corrections.
+- Read-only Umay plugin tools can use selected health reads and an approved HTTPS source. Tool results go to OpenAI.
+- Limit each Umay plugin tool call to one approved source request and recheck approval before handing its result to the bridge.
+- Backups on bundled PostgreSQL can include an encrypted inventory from the dump's snapshot.
+  Existing restore commands still accept standalone dumps.
+- Documented plainly what Umay can send to OpenAI: it has no access limit on the archive (the
+  maintainer's deliberate choice), the privacy page now lists what each archive action sends and
+  where it stops, and it states how imported FIT files are treated.
+- Added restore drill status and backup age warnings to the health and system status APIs.
+- Stage I of full-period export classifies each database table and checks the catalogue against
+  the model and migration inventories.
+- Stage I of full-period export adds the internal v1 ZIP64 writer and archive integrity digests.
+- Stage I of full-period export uses one read-only database snapshot and refuses matching
+  credentials supplied by the running process.
+- Full-period exports scan configured credentials across ordered chunks and supported encodings,
+  include checks in disk estimates, and publish the manifest after the snapshot closes.
+- Stage I of full-period export records daily source evidence and quarantine decisions, and can
+  omit FIT files and track packages.
+- GPS omissions declare retained positions and account for dependent rows. Package daily checks
+  retain evidence across midnight clock rollbacks and mark unrepresentable days incomplete.
+- GPS-omitting exports preserve webhook batches and count positions in their stored payloads.
+- Stage I of full-period export records data-only plugin and sample replay inputs and versioned
+  semantic proofs, including when derived snapshots are disabled.
+- Full-period exports preserve stored rows when exact replay inputs are unavailable, preserve
+  sample evidence IDs, and compare derived data with canonical semantic digests.
+- Full-period exports refuse data containing a stored plugin read-source bearer.
+- Stage I adds standalone offline verification of full-period ZIP packages and their retained
+  source evidence.
+- The export summary names settings with credentials under 12 bytes, which the scan skips.
+  Database failures abort the export with the same error type across engines.
+- The export catalogue limits Garmin token exchanges to receipt metadata and retains measurements
+  without replay evidence, first-miss notes, webhook outcomes and reconciliation reports.
+- The package writer enforces row exclusions and keeps historical device labels and other
+  normalized fields when retained source records cannot reproduce them.
+- Added a sleep session view API with start and end times, wake dates, and a documented rule
+  that separates main and additional sleep. The correction API stores main-session choices
+  and returns to automatic selection as append-only events without changing archive records.
+  Sleep history lists those intervals and lets you change the main sleep or return to automatic selection.
+- Corrected the Fitbit Web API support and shutdown dates. The source and setup guides, including
+  the Turkish installation guide, now describe new Google Cloud projects, restricted scopes and
+  Google's review. HealthOS has not tested new-project acceptance.
+- Clarified which tag the README installer commands target and recorded in the plugin standard
+  that plugin installation shipped in 0.3.0. Its example manifests (`docs/plugins/examples/`)
+  still declare `0.4.0` as their exclusive upper compatibility bound, as an example only.
+- Documented which FIT records and track data HealthOS reads and what the workout detail view
+  displays. Removed the backend code-share estimate for the identity layer.
+- Corrected the README to list both login languages, explain which Apple Health records the file
+  import retains, and describe the 31-day CSV limit, CLI response export and database backup.
+- Removed internal work labels from the appearance asset guides and source comments.
+- Security: starting the Google connection no longer adopts an OAuth binding cookie the browser
+  brings with it. The cookie is kept only when this process issued it for a still pending flow
+  (two starts in one browser both finish); any other value, however well formed, is replaced, so
+  a cookie planted from a sibling host cannot fix the binding (CodeQL `py/cookie-injection`).
+- Dependencies: DOMPurify 3.5.0, marked 18.3.0, Vite 8.4.0, ESLint 10.16.0, FastAPI 0.165.0,
+  Typer 0.29.3, uv 0.13.12 (image and CI), the rebuilt Python 3.12.16 base image, setup-uv 10.4.0,
+  CodeQL Action 4.39.5 and sbom-action 0.24.4 (Dependabot #29–#35 and #37–#44, ported from GitHub).
+- Dependencies: cross-spawn 7.1.2 in the frontend build tooling (it was 7.0.6, inside the range
+  `npm audit` reports for GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f).
+- The body figure can change its pose: relaxed stance (the new default; the A-pose is gone), flex,
+  side profile, run and walk, picked from a small button beside the figure and kept in this browser.
+  Poses ease in joint by joint (at once under reduced motion), the side profile stops the turn, and
+  the figure stands on whichever foot is planted.
+- Both figure models are rigged (31 joints, five poses, about 135 KB more per file); the figure
+  asset budget rises from 2,680,000 to 2,960,000 bytes for them.
+- The Apple import card now shows how many elements were skipped and how many archived records
+  could not be turned into measurements for each file import. It also shows recent phone receiver
+  receipts and deliveries waiting to be processed. Both read fields the status API already returns.
+- Tests: a synthetic regression pack records how the dashboard, CSV export, history, Umay and the
+  analytics views read six provider changes today (a correction, a duplicate, missing versus zero,
+  a device rename, a switch of the winning source and a sleep across midnight).
+- Umay's health tool answers and interpretation results now carry `provider_scope`: which
+  providers' records they read and why the others were left out. The Umay transfer receipt
+  shows it in Turkish and English, and `docs/reference/analytics.md` lists the providers each
+  `analytics_*` view reads. Reading is unchanged.
+- The dashboard API answers the personal baseline of the shown day
+  (`GET /api/dashboard/baseline`) from the existing interpretation functions without Umay.
+  It returns the p10–p90 band, percentile, support days and provider scope. Below the minimum
+  support it reports the day counts instead of a band.
+  The overview cards show it as a small range mark beside each card's number where the number
+  leaves room (with the day's value marked once the day is complete), or the day counts while
+  there is not enough data, with the full sentence in Turkish and English for
+  screen readers, and the metric history dialog shows the method, the days it rests on and the
+  providers read.
+- On narrow, tall desktop windows (about 901 to 1340 px wide, 821 px tall or more) the sleep and
+  heart numbers on the overview cards no longer make a card scroll sideways: the number keeps
+  to the card's width, and the baseline mark stays beside the usual values.
+- On a phone at a very large browser font, where the screen is at least 320 px but at most 10 root
+  em wide (a 320 px phone at 200 %) and at least 10 root em tall, an error notice with a **Yeniden
+  dene / Try again** button puts its words on their own row and the button below, so the button no
+  longer squeezes or covers the words; the rest of the words scroll inside the notice. Its height
+  cap is the side-by-side notice's, except that up to 14 root em of height it is raised to one
+  whole line of words (96 px at 200 %), and Overview's cards then scroll below their whole tab
+  row. Measured at 320 px and 200 % from 256 to 700 px tall in Turkish and English, the page does
+  not scroll and every Overview and System control that was reachable before still is. Below 10
+  root em of height (320x256 to 320x304 at 200 %), at smaller fonts and on wider screens the notice
+  keeps its side-by-side layout.
+- Apple file imports append the SHA-256 digest, ZIP member list and skipped-member counts
+  to the archive after a complete upload. Import receipts identify earlier identical uploads.
+- The Apple import card shows the file digest, flags repeat uploads, and lists ZIP contents
+  on demand in Turkish and English. Routes and ECG files are marked as not imported.
+- The System page counts identity rule outcomes on request, including chains, record links,
+  reasons a rename was left open, owner decisions and deferred deletions. The counts stay local
+  and are computed from the existing identity tables (`GET /api/identity/rules`).
+- The private context journal API records owner statements and medication labels.
+  Corrections and withdrawals preserve the full history.
+- Keep medication labels out of diagnostics and enforce journal reference, rating and append-only
+  rules on writes.
+- The Measurements page opens a context journal on demand in Turkish and English. Record
+  caffeine in two taps, add medication labels, and correct or withdraw recent statements.
+- Umay can read current context journal statements, including medication label names.
+  The statements it reads go to OpenAI and the transfer receipt counts them. Restart the
+  Umay bridge after upgrading (its policy fingerprint changes).
+- List every journal field sent to OpenAI, show entry dates and recorded zones in the
+  receipt, shield Umay's journal read from SQL diagnostics, and place the medication
+  rule in Umay's trusted instructions.
+- Migration `20261211_0062_plugin_no_replace`: the SQLite test engine now also refuses a
+  conflicting insert into plugin audit, release, applied-revision, event-outbox and
+  payload-chunk evidence, so a replacement can no longer delete a stored row there.
+  PostgreSQL, which already refused it, changes only its revision stamp.
+- The dashboard's device list (`/api/devices`, **Cihazlarım**) ignores a link to or from a form with
+  no sighting in any data type, as Umay's list already did (owner decision): such a link no
+  longer reverses a rename when an old form is re-fetched, joins nothing through the unsighted
+  form, and the unsighted form's fingerprint is no longer listed. Only archives that hold such a
+  link (a damaged archive `healthos verify` reports) see a different name or device count.
+
+### Fixes to features new in this release
+
+Each entry fixes a development build made after v0.3.0, in a feature or change that v0.3.0 did not
+have (package export and its verifiers, the selected-day record, cache and budget, the context
+journal, the read-source CA file, the day explanation, the baseline mark and the
+record-reproduction counts of `healthos verify`), so a v0.3.0 installation never had these faults.
+
+- Give a Google record over the respelling bound its own label in `healthos verify`, "not tried,
+  more than 8 respellable numbers", and its own note, instead of the "cannot be reproduced" that
+  Garmin and Apple print for another case. The
+  exit code stays 0; the restore drill and the cold recovery read the new label and add it to
+  their `Records not reproducible` count.
+- Check the read-source CA file as the app reads it: the configuration verifier uses the app's
+  owner rule (root or UID 10001 in Compose) and refuses an expired CA or a file without its root;
+  the app also refuses a hard-linked file or an unsafe parent directory, and names an unused file.
+- Check every directory on the read-source CA file's path, from `/` down, through open directory
+  handles and read the file through the directory just checked, so a directory someone else can
+  rename can no longer swap in a different CA; `scripts/verify_configuration.py` applies the same
+  walk to the host file, judges by mode bits whether UID 10001 can read it (and UIDs 10001 and
+  10002 a local plugin registry) even when run as root, and reads the file once per run.
+- Keep opted-in dashboard responses private on errors, and clarify alternative-source rules and gaps in their evidence.
+- State an explanation's rule sentence once instead of repeating it on rows that share it, and name a plugin's
+  source "Eklenti kaynağı" / "Plugin source" with its short alias instead of "Başka kaynak" / "Other source".
+- Measure the baseline mark when focus reaches it, so a mark painted while its card was hidden behind
+  another tab is never focused at zero size.
+- Restore the journal's read timeout response, reuse labels safely when writes race, and allow
+  closing older open illness intervals.
+- Restate the export command's peak-memory budget in the docs as its import baseline plus at most 32 MiB, keeping the 16 MiB archive-size growth limit unchanged.
+- Bound archive cursor cleanup and stop the export promptly if host encryption fails.
+- Close PostgreSQL cursors during package planning and export, stop the container export on
+  cancellation, validate age recipients before planning and warn if the published directory
+  entry cannot be synced.
+- Fix standalone package verification ending in `io` on a valid package whose signed webhook
+  batch has more than one element or is followed by another batch; damaged batches still fail.
+- Scoped selected-day budget refusals to the affected direct provider and metric, preserved
+  live plugin measurement definitions, and disclosed which evidence summaries Umay can send.
+- Fixed selected-day cache invalidation for repeated Google and Garmin sightings, Apple bulk
+  imports, and upgrades back to migration 0058.
+- Fixed the plugin sleep read's refusal order and kept the selected-day source alias consistent
+  across trace modes and source rankings.
+
+### Internal: package restore (no command yet)
+
+Stage II loads a package into a private candidate database and rebuilds its derived state there. No
+version has a published command for it yet ([export reference](docs/reference/export.md)); these
+entries describe what that internal path does, refuses and reports. v0.3.0 had neither package
+export nor Stage II, so where an entry says that something was refused or handled otherwise before,
+or speaks of old v1 packages or earlier references, it means a development build made after v0.3.0.
+
+- Add internal Stage II insert-only loading into a private candidate database: exact source revision,
+  original keys and deletion history, read-back digests, head upgrade and crash reconciliation.
+- Harden Stage II loading: every loaded generated key must draw from its own owned sequence, with
+  the shipped start, step, bounds and no cycling, before reseeding and again at head, where it may
+  have moved ahead of the loaded keys but never back; no other column may draw from a sequence;
+  the per-revision table sets are frozen; the run directory is emptied marker-last on every exit, so an
+  interrupted cleanup after a lost holder can be recovered and retried; a record the holder could
+  not retire is reported as needing recovery; a run never changes the process umask, creates
+  every file privately and runs its migration child without bytecode; a reservation waits for its own inspector session to end before checking
+  for other sessions; and the head verifier's connection attempt is bounded.
+- Add internal Stage II package admission and an exclusive empty-installation reservation.
+- Bind the Stage II recovery journal to the installation, refuse targets with database settings,
+  login event triggers or untrusted type handlers, and compare more of the target catalogue.
+- Inspect a Stage II target first with described, operator-free reads of every base catalogue,
+  compared to the clean reference with listed exclusions, bind the journal directory to the
+  installation by a store record, serialise journal changes with a host lock, and retire only
+  complete records.
+- Resolve every Stage II target catalogue identifier in the catalog it refers to, with fixed
+  natural keys, routine argument identities and only verified generated names; refuse unresolved
+  or colliding keys, statistics left by earlier rows, non-UTF-8 targets and ambiguous journal
+  files; never read other databases' or roles' settings; and let recovery retire a record only
+  while it still proves its reservation lock.
+  Refuse a normal exit if the reservation still owns its lock but its journal record has changed.
+- Keep generated catalogue names apart from any literal name, never read foreign-column options
+  or other databases' configuration, pin byte-array and float output for inspection, and refuse
+  any PostgreSQL major other than 17.
+- State the Stage II target threat model: the target PostgreSQL server and its superuser are
+  trusted, and the preflight guards against accidents, not against a superuser attacker.
+- Upgrade note: recapture the blank and supported-head Stage II schema references independently
+  with this revision on the designated installation; references captured with an earlier
+  revision cannot be reused, and digests must still match exactly. v0.3.0 had no Stage II, so
+  only references captured with a later development build are affected.
+- Refuse, before reserving a target, retained package values that PostgreSQL would reject or
+  alter: NUL and unpaired surrogates in text, jsonb numbers outside numeric range, infinities in
+  fixed-precision numbers, underflowing floats, short fixed-width strings and JSON nested beyond
+  4,096 levels.
+- Narrow the Stage II restore promise: masked Garmin token-exchange traces and plugin webhook
+  delivery traces will not be restored and will be listed by table, count and reason as not
+  restored in the import receipt and report. After a plugin is re-enabled, a webhook delivery
+  that the sender repeats can be processed again.
+- Prepare Stage II with append-only import receipt provenance in v1 exports. The updated
+  verifier supports both old and new v1 packages. See the [bilingual export reference](docs/reference/export.md).
+- Restrict import receipt source versions to ASCII letters, digits and `.`, `!`, `+`, `_`, `-`.
+- Add internal Stage II rebuilding of core derived state in the private candidate: normalized
+  measurements, quarantine, FIT routes, hour caches and days are derived again from the restored
+  archive under a write-isolated role and compared with the package's semantic proofs; nothing
+  derived is copied, and restored sole measurements stay exact.
+- Add, to that internal Stage II rebuild, a separate replay step for recorded plugin outputs and
+  sample rows: each packaged plugin projection input is written through the host's field conversion
+  and projection writer, bound to the archived receipt it names (stale and corrected outputs keep
+  their historical receipt), with every plugin owner left disabled and no plugin code, worker or
+  grant involved; it reproduces the plugin's recorded decision, not its algorithm. Sample rows are
+  regenerated at their recorded clock. Unknown forms, kinds, owners, generators and tables are
+  refused with fixed codes, and the comparison of the core rebuild above then checks the rebuilt
+  rows and ledger. The exporter's
+  recipe check now compares by type (JSON `true` is not `1`, numbers as decimals), so a package
+  without derived data keeps a row whose replay would differ only in type instead of dropping it.
+- Refuse, in that internal rebuild, a package whose proofs disagree with its own rows: with derived
+  snapshots the proofs of normalized rows, FIT routes and day caches are recomputed from the packaged rows
+  (`snapshot_proof`), a rebuild-key line must name its own key's method (`member_line`), and the
+  lines must name the keys rebuilt (`rebuild_keys`), not only as many: every key in a table's
+  semantic digest exactly, while physical keys (the coverage source list, retired coverage hours
+  outside the digest) and fills are matched and counted, not proven one by one; every effective
+  rebuilt coverage hour needs its own line with its method, beside retired hours too. A line's
+  readiness label must be one the exporter can give its table, a "retained" or "error" label must
+  carry one of its declared reasons (a track pack is retained exactly for another method version),
+  a coverage line's cell count must be possible (a ready hour lists at least one cell), and its
+  method must be the table's own. A readiness label the rebuild cannot establish (projection
+  state no package carries; without derived data every cache label except a step hour read raw by
+  design) is counted per table (`labels_unverified`), and so are lines no row or rebuilt key backs
+  (`lines_unverified`); a result with either above zero is a partial verification. A step hour's
+  label covers the full hour, not the shorter windows that may read its packet; a result that is
+  not partial still does not establish that every reader window returns the same values. The rebuild
+  protects against accidents, not against a package rewritten together with its checksums and
+  manifest digest: only the owner's separately kept manifest digest establishes authenticity.
+- Hold heart-rate and step hour packets and coverage hours to the package's own rows too: a ready
+  packet's structure, revision and checksum come from its row, a coverage hour's value from its
+  packaged cells through the packaged source list, and the projection state no package carries is
+  read from the lines' labels; a stale label only that state explains is counted as unverified,
+  never as a confirmed refresh, and a refresh is confirmed key by key, only for a key whose stale
+  label the row or evidence forces and that turned ready. Forced labels are tracked apart from
+  transitions: a coverage hour with no cell or with an unresolved counted cell can only be stale,
+  and a retired hour's forced label is established without counting as a refresh; retired
+  coverage lines are matched one by one, so a ready retired hour no longer makes another hour's
+  refresh uncertain. A candidate that cannot reproduce a consistent package is
+  `semantic_digest`, never `snapshot_proof`. The coverage grouping's anonymous temporary files go
+  to the run's private scratch and are closed on every exit; a close that fails still closes
+  every other file and reports one fixed failure (`temporary_files`). The report names its units:
+  `kept_rows` (restored sole rows, not derived again) and `kept_records` (their raw records). A coverage cell resolves when the packaged source
+  list holds its digest, even with an SQL NULL or JSON null source, as the reader treats it.
+- Refuse, before that rebuild writes anything, a restored measurement whose provider is neither
+  one this release reads (Google, Garmin, FIT, Apple, sample) nor a plugin's (`unknown_provider`),
+  and a restored plugin measurement no restored projection ledger row of its owner binds by kind,
+  key, row and provider (`unbound_measurement`), instead of keeping it outside every reader.
+- Refuse a location-omitted restore whose candidate holds a derived row the omission filters out
+  of the comparison (`omitted_rows`), checked after every writer, so the filter cannot hide it.
+- Write each normalized row with its own columns when one write mixes rows that supply different
+  ones: a restore page holding Google and FIT rows of one table no longer turns the FIT rows into
+  Google rows without their source key, or refuses the Google rows as a collision.
+- Restore a package exported while a FIT upload's route pack or workout links were still deferred:
+  the rebuild derives them from the retained file, checks each again from the file's bytes, exactly
+  and under the package's typed semantic hash (`unverified_fill` otherwise), requires the
+  candidate to hold exactly the current packs and links the retained files call for (a failed or
+  lost fill is `route_set`), checks every listed pack against its retained file as a fill is
+  (a pack holding another recording's samples is `cache_content`), counts uploads whose bytes do not read (`unreadable_uploads`: size,
+  encoding or digest; the size guard stays) and uploads that no longer parse (`unparsed_uploads`),
+  both partial and never passed over silently,
+  and links that match no workout row (`unmatched_links`), counts it as filled and keeps every listed route's value check.
+- Restore step hours a step row longer than the packed span reaches: the reader serves them from
+  raw rows for good, so the rebuild accepts them still read that way when every packet of the hour
+  is filled, current and intact and holds exactly the entries the raw rows give (a shorter window
+  still reads it: `cache_content` otherwise; a packaged packet the source read that way must hold
+  them too, `snapshot_proof` otherwise; the package must label such an hour stale, `proof_label`
+  otherwise), compares their values and counts them; a failed fill still refuses.
+- Stop that rebuild with `lock_lost` as soon as the target reservation is lost: it is checked
+  immediately before the grants, before every transaction the rebuild begins (the candidate identity
+  read included) and by the final readback, whose `lock_lost` is kept, not only after the last one.
+- Name that rebuild's failures by what happened: a normalized write failing for another reason than
+  a taken unique key (a CHECK violation included) is `normalized_write`, not a collision; a
+  restored archive table changing or reading back otherwise is `archive_changed`, not the generic
+  `rebuild`; two rows of one write rebuilding one key are a collision found before the write, and
+  a rebuilt row count that still differs is `normalized_count`; and a stale cache key the package lists outside its
+  digest is counted as uncertain, never as refreshed.
+- Count, in that rebuild of a package without derived data, the step hours read from raw rows
+  for the full hour (a step longer than 31 days reaches them) whose packet a shorter window would
+  have read at the source (`shorter_reads_unverified`; the packet is not in the package), which
+  makes the result partial. With derived data such a packaged packet that disagrees with the raw
+  rows is refused (`snapshot_proof`), and the candidate's own packet is checked (`cache_content`).
+  The export path is unchanged: it neither checks nor refuses such a packet.
+- Reconcile heart-rate and step hours whose cache history differs in that rebuild: an hour the
+  package lists that the candidate never touched (a packet emptied when its only point moved) is
+  built from the restored raw rows and compared; an hour only the candidate holds is left out only
+  when its packet is ready and gives exactly what the raw rows give, otherwise refused
+  (`unlisted_cache`). Empty such hours are counted as `empty_unlisted`; non-empty ones (an
+  archive upgraded through migration 0036, 0050 or 0052 while holding data and exported before
+  its first fill, so no packet, cell or marker yields a proof line) as `prefilled`, which makes the
+  result partial: the source's cache state for them is unverified. Effective coverage hours the
+  package does not list are accepted the same way when ready and equal to the raw fallback, else
+  `rebuild_keys`. Independently of the lines, every hour the restored raw records fill must be on
+  the candidate: a heart packet for each hour holding a heart record, a step packet for each hour
+  a packable step touches, and exactly the effective coverage hours whose raw cells hold a record
+  (`incomplete_cache`), so a pre-fill hour the candidate lost or retired is not passed over. An
+  unlisted hour read raw by design is such a fill: it stays out of the listed hours' refresh and
+  label counts. One rule then holds for every derived table a reader serves from: what the reader
+  returns from the candidate's cache equals what the same reader returns through the product's
+  own raw read path, the one it takes without a cache (`cache_content`; `raw_checked` counts what
+  was compared): the heart chart's packet samples against its raw samples, the daily step reader
+  from packets against its raw read (including the shorter windows a packet still serves in an
+  hour a long step forces raw), coverage presence from the hour cells against its raw path for
+  every window reaching a ready hour, and each canonical day against a fresh build for its day
+  and zone; each ready hour is also held to the exporter's raw fallback by its semantic hash (64
+  bits kept). Every effective coverage cell, read or not, is bound to raw one by one: the same
+  hours, digests, class counts and first counted times, and the fingerprint the reader serves for
+  the source its dictionary entry resolves to, independent of windows, zones and the reader's
+  limit. The rebuild trusts the
+  product's code and not its stored state (the boundary is stated in the reference). A
+  map states, for each of the catalogue's 23 derived tables, how it is verified or why the rule
+  does not apply, and a test fails for a table without an entry. A fill error the source's
+  maintenance made too is not taken on trust from the package. Every hour's exclusive stop is
+  the fills' bounded one: the last representable hour (9999-12-31 23:00 UTC) ends at the largest
+  datetime, so such an archive exports (the exporter refused it before, `cache_hour_bounds`) and
+  restores.
+- Read every verified part of a split check member in that rebuild (rebuild keys, digests,
+  quarantine decisions, recipes), not only its first part: a valid package whose members the writer
+  split at the part size was refused.
+- Find raw records that share a key page by page in that rebuild, through the record type and key
+  constraint, and check stale step hours as they are read, instead of holding every such key,
+  record ID or hour in memory; listed hours are merged in their export order without a copy, and
+  a coverage type's cells are grouped as compact tuples.
+
+### Maintainer publication tooling
+
+These change only the maintainer's path for publishing to GitHub: the snapshot builder, the receipt
+tool, the transfer script, the pre-push hook and the release notes (`docs/DEVELOPMENT.md`). An
+installation does not run them.
+
+- Require a signed snapshot receipt before anything reaches GitHub. The snapshot builder, run in
+  its own protected account, signs each snapshot commit it creates after all of its publication
+  audits passed; the pre-push hook refuses every pushed commit, tag target and newly sent
+  ancestor without a valid receipt from an enrolled key, so a private tree under a new commit ID
+  is refused even when the ancestry check and the scans pass. An override that brings back an
+  excluded path now stops the snapshot, a failed reference search or unreadable migrations
+  directory no longer counts as clean, and `--initial-root` starts a new public history.
+  The hook starts as `/bin/bash -p` and runs itself again under an allowlisted environment with
+  a fixed `PATH`, so startup files, interpreter paths and developer-tool variables of the caller
+  no longer reach it; it and the verifier read raw objects only (no replacement objects), run
+  `/usr/bin/python3 -I -S` and `/usr/bin/ssh-keygen`, refuse a GitHub push whose Git helpers come
+  from a folder of the caller's choosing, and accept only builder releases enrolled beside the
+  trusted keys; the builder scans with its own pinned Gitleaks policy, never the candidate's.
+- Tighten the snapshot guard after an independent review. Two tree paths that one file system
+  stores as one file (case, Unicode normalisation) stop the build before anything is scanned,
+  and Gitleaks scans a directory proven to hold every tree path as its own file. Exclusions,
+  extensions and the other publication settings are read completely or the build stops; a
+  failed object or worktree read is no longer taken for an absent one, in the builder and in
+  the hook's release-notes check. Refusals of the builder and the hook print reason codes and
+  counts only: matching lines, tree paths, Alembic revisions, private branch and ref names and
+  unvalidated version text go to an owner-only diagnostic file in the common Git directory.
+  `import --base <published> --tip <commit>` stores receipts only when every new commit has one,
+  and the documented transfer moves `github-main` only after that, from the expected base,
+  through a directory only the two accounts can reach. The hook runs under a 600-second
+  supervisor that then refuses and tries to end the checks' process group, and the verifier
+  bounds each Git call and signature check. The builder release digest now changes with these builder files; enroll the
+  new digest when moving the pin. The ruleset guard also checks the scope of both rulesets and
+  that `main` forbids deletion and non-fast-forward updates.
+- Make the pre-push hook refuse by default. Its first command turns every exit into a refusal,
+  and it exits 0 only when its supervisor relays one approval line for the exact ref list Git
+  sent: written by the receipt verifier after every required commit had a valid receipt, or one
+  of three listed exemptions (a listed private target, an empty list, candidate deletions only).
+  Each fault the mutation test injects into an embedded program, the interpreter, the verifier,
+  the signature program, Git or the scanner now ends in refusal (where Git runs the hook), and
+  the signature check also needs ssh-keygen's exact `Good` line. Snapshots move to
+  the publishing clone with `scripts/github_snapshot_transfer.py`: `stage` writes group-readable
+  copies (mode 0640) and keeps the ledger private; `receive` checks the recorded published ID,
+  the bundle and a complete receipt import before it moves `github-main`, and only from that ID.
+  A refused build no longer prints its review; the review appears after success. The
+  receipt tool names commits and record files by position, and the checker reads its own
+  settings as completely as the builder script.
+- Print every refusal of the builder, the hook, the receipt tool and the transfer script as one
+  line from a fixed table in that program, through one function, with child programs' output
+  captured; the details go to the owner-only diagnostic file. A test drives every table entry
+  with an invented sentinel in the inputs listed in docs/DEVELOPMENT.md ("What each program
+  prints": arguments, ref and branch names, remote addresses, commit messages, tree paths and
+  contents, receipt-record fields and file names, one environment variable, and the output of
+  Git, Gitleaks, `ssh` and the receipt tool) and requires the exact line, status, count and no
+  sentinel on either stream. The transfer script shows the import's lines only after the move.
+  The documents state the published history precisely: a commit pushed to GitHub is a snapshot
+  whose parent, if any, is the previously published snapshot, never a commit of the private
+  history.
+- Report state only as read back. A refusal of the builder, the transfer script or the receipt
+  tool's `import` and `issue` says what the snapshot branch, `github-main`, the receipt ledger or
+  store, or the transfer directory is at that moment, from a fixed phrase table, and says nothing
+  before it could know; the hook no longer claims that nothing was pushed. A move counts as done
+  only when the branch read back is the new commit: a non-UTF-8 Git warning after a successful
+  `update-ref` no longer turns the transfer into "unchanged", and a builder whose review cannot be
+  printed after the move exits 3 instead of claiming that nothing moved. SIGINT, SIGTERM and
+  SIGHUP are the refusal `interrupted` with the state read back. Cleanup failures no longer
+  replace the reason or the status. The transfer script's four `update-refused-*` codes are one
+  `update-unconfirmed` whose state says where the branch is; the receipt tool now prints the
+  position of an unreadable pushed object.
+- Read and write branches only as the exact raw ref. The builder and the transfer script read
+  `refs/heads/<branch>` through one helper each (proven absent, present with the ID it holds,
+  symbolic, unreadable) and write it with `update-ref --no-deref` from the expected old ID: a
+  move whose commit object is momentarily unavailable is no longer called "unchanged", a deleted
+  branch is reported absent, a tag named like the branch never stands in for it, and a symbolic
+  branch (an unborn one too) is refused instead of moving its target. A builder no-op reads the
+  exact branch again (under the lock for a real run) and refuses if it moved. Refusals no longer
+  infer: an unreadable stored record, an unreadable ledger receipt, a CI receipt that does not
+  record the tree and a failed tag ancestry read each have their own code, and a failed
+  observation says its state is unknown. Signals are ignored once the builder has committed to a
+  refusal or is cleaning up, so cleanup cannot print a second line or change the status.
+- Refuse a build whose snapshot branch is checked out in a worktree, before any receipt is
+  issued, instead of fast-forwarding it there: the builder now moves its branch only by the
+  guarded `update-ref --no-deref`, so switching that worktree to another branch can no longer
+  advance the other branch, and no merge hook runs. Read a branch's ID and symbolic target from
+  one exact-name row in the builder, the transfer script and the hook's tag check, so a change
+  between probes cannot be reported as the starting ID. A build or a transfer step needs its
+  clone to itself (documented: Git offers no cross-command lock, and `--no-deref` does not
+  require a direct old ref); the read-back after the move is the final word. A failed ancestry
+  check or an empty count is `git-failed`, not a negative answer; an unwritten ID is "another
+  ID", and ledger and store comparisons say they compare metadata only.
+- Refuse to move a branch that Git reserves for an operation in progress, in the builder before
+  issuance and in the transfer before the import: a rebase whose head-name (merge or apply
+  backend) or pending update-refs name it, or a bisect started from it, in the main worktree or a
+  linked one. Such a worktree is detached, so the checked-out check missed it and a later
+  `rebase --abort` could put the branch back. The files Git itself reads for that reservation are
+  read from each worktree's own Git directory, on both ref backends; unreadable state refuses
+  (`worktree-state-unreadable`). Ledger and store phrases now say "metadata changed".
+- Prove every worktree record instead of trusting an inventory. The builder and the transfer
+  script share one scan over every admin record (dot names included): each needs a HEAD that Git
+  reads for it as a branch or a detached commit, a readable gitdir record when linked, and
+  in-progress state made of real directories and regular files; anything else is
+  `worktree-state-unreadable`. Branch names compare case-insensitively and by Unicode
+  normalisation form, so a worktree on `GITHUB-MAIN` holds `github-main` where one loose ref
+  stores both. The write-site test also counts streams passed to any other call.
+- Read worktree state files as Git reads them and prove HEAD. The shared scan decodes each
+  state file as UTF-8 with CRLF, CR or LF line ends and trimmed lines, so a `head-name`,
+  `update-refs` or `BISECT_START` with CRLF line ends still holds the branch; content that cannot
+  be decoded or parsed as one name, or as whole update-refs records, is
+  `worktree-state-unreadable`. A worktree HEAD must be a valid `refs/heads/` name or the ID of an
+  existing commit; a tree, a missing object or a target under `refs/tags/` is refused.
+- Trim worktree state lines of space, tab, CR and LF only, as Git does. The shared scan removed
+  U+00A0 and other Unicode spaces too: a held `github-main` + U+00A0 blocked plain
+  `github-main` while the builder's `--branch` with the suffixed name found it free, and a
+  worktree on `topic.` + U+00A0 was refused as unreadable. It also removed VT, FF and
+  0x1c-0x1f, which Git neither trims nor accepts, so an update-refs record whose old ID started
+  with VT read as valid; a state line holding one of them is now `worktree-state-unreadable`.
+  Git's output now loses only its final newline. The transfer splits `git worktree list --porcelain` only at LF, so a worktree on
+  `github-main` + U+0085 (or U+2028, U+2029) is no longer read as github-main checked out.
+- Security: the publication pre-push hook now decides by the address Git pushes to (Git's
+  effective push address), not by the remote's name, and rejects GitHub pushes that would publish
+  private history. A push to GitHub under another remote name, straight to a GitHub address in
+  any spelling, or through `insteadOf`, `pushInsteadOf` or `pushurl`, gets the same checks as
+  `origin`; a private mirror must be listed in an exact repository-local
+  `healthos.privatePushUrl` entry, and any other target is refused. The hook verifies listed SSH
+  targets with Git's SSH command and refuses listed remotes with a receive-pack override. It
+  keeps Git's ref input away from helpers, bounds SSH lookups to ten seconds, and requires direct
+  SSH connections for the private exemption. It compares GitHub pushes with the refs the receiver
+  reports, checks GitHub ancestry against the advertised commits, eligible tracking refs and local
+  private branches, refuses publication from shallow clones, and verifies that release tag
+  annotations can be read and scanned.
+- Security (maintainer's publishing clone only; installations are not affected): a worktree
+  checked out at an older revision no longer pushes under its own, older pre-push hook.
+  `make hooks`, run in the maintainer's up-to-date development worktree, installs the hook
+  and the Gitleaks policy of the commit named by `healthos.hookSource` as a shared copy in the
+  common Git directory and registers it as the configured hook `healthos-guard`, which every
+  worktree of the clone runs before its own and which always applies every check. A damaged
+  installation refuses pushes instead of falling back. Follow the procedure in
+  `docs/DEVELOPMENT.md` once after this change (Git 2.54 or later for every pushing client) and
+  again after the hook changes.
+- Document that both GitHub rulesets are applied (the `main` ruleset was created on 16 November 2026; read from the live repository on 11 December 2026) and where the live `main` ruleset differs from the checked-in template (no pull-request rule, only `summary` required, strict off).
+- Every release has a short note in `docs/release-notes/vVERSION.md`, committed before the tag.
+  `release.yml` publishes it as the GitHub release description instead of a generated commit list
+  and appends the installer digests, the commit ID and the signing key fingerprint from the tagged
+  tree; the pre-push hook and `release_gate.py notes` refuse a tag without its note.
+- CI: the test suites run in shards, so that every job ends well inside a hosted runner's limits
+  (the single `verify` job needed hours). `unit`, `postgres_integration` and `postgres_unit` run
+  4, 4 and 6 jobs per Python entry, planned by whole test file and measured duration
+  (`scripts/ci_shards.py`); a new `coverage` job refuses unless each suite's shards are complete
+  and disjoint, then enforces the unchanged floors on their combined data. `make ci-gate` runs the
+  same jobs under `act` one matrix entry at a time, and hands the shards' data to the coverage job
+  through a directory all job containers share (act's artifact server cannot take the pinned
+  artifact actions). `clock.yml` runs one job per clock
+  setting and the random order in its own job.
+- Tests: the unit suite needs a SQLite before 3.54 (3.54 refuses its largest archive statements;
+  PostgreSQL is not affected). CI installs Python 3.12.16 and 3.13.16 from builds pinned by
+  SHA-256 in `.github/python-builds.json`, and the suite stops at once, with the reason and the way
+  out, on an unsupported SQLite (`docs/DEVELOPMENT.md`, Known limit of the test engine).
+
+### Türkçe · Yükseltme notları
+
+v0.3.0'dan gelen bir kurulumun bu sürüme geçerken yapması gerekenler:
+
+- Göçler: yükseltme `0054` ile `0063` arasındaki göçleri tek işlemde çalıştırır. Hizmetleri
+  durdurun ve göçü elle çalıştırın; bunu kendiliğinden denetleyen bir şey yok
+  ([runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped); ayrıntılar aşağıda,
+  «Günlük değerlerin geçerliliği» altında).
+- Yalıtım düzeyi: uygulama girişi ve sahip girişi (`health`) için `default_transaction_isolation`
+  `read committed` ya da `read uncommitted` olmalıdır. Başka bir değer uygulamanın yazımlarını
+  durdurur ve `migrate` 0063'ü reddeder; denetim ve düzeltme
+  [runbook](docs/RUNBOOK.md#writes-of-daily-inputs-need-read-committed) içinde.
+- Umay: güncellemeden sonra Umay köprüsünü yeniden başlatın ve eşleşen ön yüz için yeni bir
+  çalışma zamanı onayı (attestation) alın; köprünün politika parmak izi değişir
+  ([runbook](docs/RUNBOOK.md#restart-the-umay-bridge)). Yükseltmeden önce verilmiş bir Umay
+  imleci bir kez `stale_cursor` döndürebilir; o okumayı yeniden başlatın.
+- Eklenti test kiti: kiti HealthOS paketiyle birlikte yükseltin. İkisi aynı sürüm dizgesini
+  taşıyabildiği için kit, ana makinede kullandığı yardımcılar yoksa içe aktarmada tek bir sabit
+  yönergeyle durur. HealthOS deposunda
+  `python -m pip install --force-reinstall . ./plugin_testkit` çalıştırın; kitin bağımlılık
+  tabanı artık `healthos>=0.3.0.1`.
+- FIT ad alanı: ayarlarda FIT içe aktarma ad alanında (`garmin-fit`, `garmin-fit-*`) ek bir veri
+  türü tanımladıysanız, HealthOS bu ad kaldırılana kadar başlangıçta sabit bir iletiyle durur; bu
+  adla daha önce kaydedilmiş satırlar olduğu gibi kalır.
+- Kurulum aracı: başarısız bir `docker compose up` önce `docker compose logs migrate`
+  günlüğünü (göç uygulamadan önce çalışır), sonra uygulamanınkini gösterir. Kurulum aracının
+  sürümünden farklı bir kopya olduğu gibi derlenir ve kodu değiştirilmez; eski bir kopyaya aracın
+  etiketine nasıl geçileceği, daha yeni bir kopyaya eski bir sürüme geçmemesi söylenir. Linux'ta
+  zaten çalışan Umay köprüsü birimi değiştiyse yeniden başlatılır; değişmediyse tam yeniden
+  başlatma komutu yazdırılır. Windows'ta köprü başlamazsa uyarı, eksik `codex login` yanında hâlâ
+  çalışan eski bir köprüyü de anar.
+- Aşama II şema örneklerini yeniden alma notu yalnız v0.3.0'dan sonraki geliştirme yapılarını
+  ilgilendirir; v0.3.0'dan gelen bir kurulumda bunun için yapılacak bir şey yok.
+
+### Türkçe · Paket geri yükleme
+
+- Aşama II için özel bir aday veritabanına yalnız ekleme yapan iç yüklemeyi ekle: kaynağın tam
+  sürümü, özgün anahtarlar ve silme geçmişi, geri okunan özetler, son şema sürümüne yükseltme ve
+  çökmeden sonra uzlaştırma.
+- Aşama II yüklemesini sıkılaştır: yüklenen her üretilmiş anahtar, sürümle gelen başlangıç, artış
+  ve sınırlarla, döngüsüz ve kendine ait bir diziden gelmelidir; bu, dizi yeniden ayarlanmadan önce
+  ve son şema sürümünde yeniden denetlenir, orada dizi yüklenen anahtarların ilerisine geçmiş
+  olabilir ama hiç gerisine düşmez. Başka hiçbir sütun bir diziden değer alamaz; her şema
+  sürümünün tablo kümeleri sabittir; çalışma dizini her çıkışta işaret dosyası en son silinecek
+  biçimde boşaltılır, böylece tutucusunu kaybettikten sonra yarıda kalan bir temizlik kurtarılıp
+  yeniden denenebilir; tutucunun kaldıramadığı bir kayıt kurtarma gerektiren kayıt olarak
+  bildirilir; bir çalışma sürecin umask değerini hiç değiştirmez, her dosyayı yalnız sahibine açık
+  oluşturur ve göç alt sürecini bayt kodu yazmadan çalıştırır; bir ayırma, başka oturumlara
+  bakmadan önce kendi denetleyici oturumunun bitmesini bekler; son şema sürümü doğrulayıcısının
+  bağlantı denemesi süreyle sınırlıdır.
+- Aşama II için paket ön denetimini ve boş kurulumu ayıran özel kilidi ekle.
+- Aşama II kurtarma günlüğünü kuruluma bağla; veritabanı ayarı, oturum açma olay tetikleyicisi
+  ya da güvenilmeyen tür işleyicisi olan hedefleri reddet ve hedef kataloğunun daha fazlasını karşılaştır.
+- Aşama II hedefini önce her temel kataloğun işleçsiz, önceden tanımlanmış okumalarıyla denetle ve
+  listelenmiş istisnalarla temiz örnekle karşılaştır; günlük dizinini bir depo kaydıyla kuruluma bağla,
+  günlük değişikliklerini ana makinede bir dosya kilidiyle sıraya koy ve yalnız eksiksiz kayıtları kaldır.
+- Aşama II hedef kataloğundaki her kimliği başvurduğu katalogda çöz: sabit doğal anahtarlar,
+  yordam bağımsız değişken kimlikleri ve yalnız doğrulanmış üretilmiş adlarla. Çözülemeyen ya da
+  çakışan anahtarları, önceki satırlardan kalan istatistikleri, UTF-8 olmayan hedefleri ve belirsiz
+  günlük dosyalarını reddet; başka veritabanlarının ve rollerin ayarlarını hiç okuma; kurtarma bir
+  kaydı yalnız ayırma kilidini hâlâ kanıtlarken kaldırsın.
+  Oturum ayırma kilidini hâlâ tutuyorsa, değişmiş günlük kaydıyla olağan çıkışı reddet.
+- Üretilmiş katalog adlarını her türlü düz addan ayrı tut, yabancı sütun seçeneklerini ve başka
+  veritabanlarının yapılandırmasını hiç okuma, denetimde bayt dizisi ve kayan sayı çıktısını sabitle
+  ve PostgreSQL 17 dışındaki her ana sürümü reddet.
+- Aşama II hedefinin tehdit modelini yaz: hedef PostgreSQL sunucusuna ve süper kullanıcısına
+  güvenilir; ön denetim kazalara karşı korur, süper kullanıcı olan bir saldırgana karşı değil.
+- Yükseltme notu: Aşama II'nin boş ve desteklenen son şema örneklerini belirlenen kurulumda bu
+  sürümle bağımsız olarak yeniden al; önceki bir sürümle alınan örnekler yeniden kullanılamaz ve
+  özetler yine bire bir eşleşmelidir. v0.3.0'da Aşama II yoktu; bu yalnız sonraki bir geliştirme
+  yapısıyla alınmış örnekleri etkiler.
+- Hedefi ayırmadan önce, PostgreSQL'in reddedeceği ya da değiştireceği korunan paket değerlerini
+  reddet: metinde NUL ve eşsiz vekil karakterler, sayısal aralık dışındaki jsonb sayıları, sabit
+  duyarlıklı sayılarda sonsuzluk, sıfıra düşen kayan sayılar, kısa sabit genişlikli dizgeler ve 4.096
+  düzeyden derin JSON.
+- Aşama II geri yükleme sözünü daralt: maskelenmiş Garmin belirteç alışverişi izleri ile eklenti
+  webhook teslimat izleri geri yüklenmeyecek; içe aktarma makbuzu ve raporu bunları her tablo için
+  sayısı ve gerekçesiyle “geri yüklenmedi” olarak gösterecek. Eklenti yeniden etkinleştirildikten
+  sonra gönderenin tekrarladığı bir webhook teslimatı yeniden işlenebilir.
+- Aşama II'ye hazırlık olarak v1 dışa aktarmalarına yalnız eklenebilen içe aktarma makbuzu kökenini
+  ekle. Güncellenen doğrulayıcı eski ve yeni v1 paketlerin ikisini de destekler (eski v1 paketleri
+  v0.3.0'dan sonraki geliştirme yapıları yazdı). Ayrıntılar
+  [dışa aktarma başvurusunda](docs/reference/export.md#türkçe--tüm-dönem-arşivini-dışa-aktarma).
+- İçe aktarma makbuzundaki kaynak sürümlerini ASCII harfleri, rakamlar ve `.`, `!`, `+`, `_`, `-`
+  karakterleriyle sınırla.
+- Bağımsız paket doğrulayıcısı, imzalı webhook yığını birden çok öğe taşıyan ya da ardından başka
+  bir yığın gelen geçerli bir pakette artık `io` ile bitmiyor; bozulmuş yığınlar yine reddedilir.
+  Bu, v0.3.0'dan sonraki bir geliştirme yapısının hatasıydı; v0.3.0'da bu doğrulayıcı yoktu.
+
+### Türkçe · Günlük değerlerin geçerliliği
+
+- Google, Garmin ve Apple için günlük seçimi düzelt. Negatif ölçümler ve sıfır dinlenme nabzı, HRV
+  ya da SpO₂ artık geçerli ölçümleri gizlemez. Sıfır adım ve pozitif bir aralıkta ölçülen sıfır
+  uyku sayılmaya devam eder. Ham kayıtlar değişmez.
+- Yeniden kurulan günler kesin aralık toplamlarını ve tutarlı eşitlik kurallarını kullanır. Adım
+  sayıları, uyku süresi, Apple HRV ve oksijen ortalamaları, alternatifler ve tamlık, yuvarlama
+  sınırlarının yakınında ya da ölçümler eşit olduğunda değişebilir. Tam üç saat otomatik ana uyku
+  sayılır. Önceden eşit kalan gecelerde başka bir oturum ana uyku görünebilir; seçtiğiniz ve hâlâ
+  geçerli olan ana uyku yerinde kalır.
+- Günlük sonuçlar yeni yöntemlerle önbelleğe alınır: kanonik günler `source-daily/14`, seçili
+  günler `source-daily/15` (`20261213_0063_daily_validity` göçü). Önceki `source-daily/12` ve
+  `source-daily/13` satırları veritabanında kalır, okunmaz ve dönüştürülmez; her gün ilk
+  okunduğunda yeniden kurulur. Yükseltmeden önce verilmiş bir Umay `baseline`, `analyze`,
+  `relationship`, `sleep` ya da `intraday` imleci (yalnız nabız içeren bir `intraday` imleci
+  dışında) `stale_cursor` döndürür. Yükseltme notu: hizmetleri durdurup bu göçü elle çalıştırın
+  ([runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped)); bunu kendiliğinden denetleyen
+  bir şey yok. Dışa aktarılmış paket saklıyorsanız, onları yazan Git commit'ini ve uygulama imajını
+  güncellemeden önce kaydedin. Göç sürerken yazmalar ve önbellekte olmayan okumalar bekler.
+  Bakımcının geliştirme makinesinde v0.3.0'dan tüm yükseltme (`0053`'ten `0063`'e, tek işlem) bir,
+  üç ve altı yıllık uydurma arşivlerde ve 1,58 milyon adım satırlı bir arşivde 0,7 ile 1,3 sn
+  sürdü; daha yavaş diskler ölçülmedi. Reddedilen bir yükseltme hiçbir şeyi değiştirmez: v0.3.0'dan
+  gelen veritabanı `0053`'te, bir geliştirme yapısından gelen `0062`'de kalır.
+- Bilinen sınır: Genel Bakış'ın verisi olan bir gün için temel değer karşılaştırması bu
+  değişiklikten hemen önceki geliştirme ağacına göre daha yavaştır (v0.3.0'ın kendisi ölçülmedi).
+  Bakımcının geliştirme makinesinde, bir, üç ve altı yıllık uydurma arşivlerde ilk okuma 11 ile 16
+  sn (önce 6 ile 9 sn), tekrarlanan okuma 4,4 ile 5,7 sn (önce yaklaşık 0,65 sn) sürdü; 1,58 milyon
+  adım satırlı bir arşivde 44 ile 48 sn ve 16 ile 17 sn (önce 21 ile 23 sn ve 1,6 sn). Daha yavaş
+  diskler ölçülmedi. Bir iyileştirme planlanıyor.
+- Bilinen sınır: Umay'ın günlük okumaları (`read_health`), soru çok günü kapsadığında bu
+  değişiklikten öncesine göre çok daha yavaştır. Bakımcının geliştirme makinesinde, yanında başka
+  işler çalışırken (bu yüzden üst sınırlar), üç yıllık uydurma bir arşivde 366 günlük okuma ilk kez
+  286 sn, tekrarda 201 sn sürdü (önce 114 sn ve 2,3 sn); günde yaklaşık 1.440 adım satırı olan bir
+  arşivde 90 günlük okuma 483 sn ve 471 sn sürdü (önce 33 sn ve 3,1 sn). Sohbet bir tur içinde 600
+  sn hiç ileti gelmezse vazgeçer ve böyle bir okuma ileti göndermez; bu yüzden daha yavaş bir
+  makinede yoğun veriyle uzun bir dönem hakkındaki soru başarısız olabilir. Daha kısa dönemler
+  hakkında sorun. Bir iyileştirme planlanıyor.
+- Paketler günlük bağlamı `dashboard_selected_days/2` olarak bildirir (`MANIFEST.json` içinde
+  `read_context.methods.daily`; ZIP `format_version` değeri 1 kalır). Daha önce bir geliştirme
+  yapısıyla yazılan (v0.3.0'da paket dışa aktarma yoktu), günlük bağlamı `/1` olan paket özgün özetiyle bütünlük doğrulamasını korur; bu sürüm onu bir hedef
+  ayırmadan önce yeniden üretmeyi reddeder. Hiçbir sürümde yayımlanmış bir geri yükleme komutu
+  yok; `/1` paketin kurtarılabilir tutulması
+  [dışa aktarma başvurusunda](docs/reference/export.md#türkçe--0063ten-önce-yazılan-paketler-günlük-bağlam-1).
+- PostgreSQL'de günlük bir girdinin READ COMMITTED olmayan bir işlemdeki yazımını
+  `derived day inputs are written under read committed only (this transaction: …)` iletisiyle
+  reddet (SQLSTATE `25000`); PostgreSQL'in READ COMMITTED olarak çalıştırdığı READ UNCOMMITTED
+  kabul edilir. Uygulamanın girişi için (sunucudan, veritabanından ya da o girişten gelen) başka bir
+  `default_transaction_isolation` değeri alım, eşitleme, içe aktarma ve elle girişi bu hatayla
+  durdurur. Sahip girişi için sunucudan, veritabanından ya da o girişten gelen böyle bir değerle
+  `migrate` 0063'ü reddeder; adayı yeni bir veritabanı olan paket yükleme ise adayın göçünde
+  yalnız değer sunucudan ya da sahip girişinin kendisinden geliyorsa durur
+  ([runbook](docs/RUNBOOK.md#writes-of-daily-inputs-need-read-committed)).
+- `healthos verify`, Google günlük özetlerinin sivil gün dizinini ve anahtarlarını hesaplayan
+  işlevi denetler; bozulmuş işlevi ya da eksik, eskimiş veya fazla anahtarları sayı olarak
+  bildirir. Onarım, HealthOS'un çalıştırmadığı operatör SQL'idir
+  ([runbook](docs/RUNBOOK.md#civil-day-index-of-google-daily-summaries)); o işlevde bilinen her
+  bozulmadan sonra, doğrulama dizin satırı göstermese bile çalıştırın.
+- Bilinen sınır: HealthOS kendi türetilmiş tablolarında elle yapılan her değişikliği fark etmez.
+  Başka bir tarihe taşınmış bir sivil gün dizini anahtarı (`healthos verify` bunu bildirir), geri
+  alınmış bir sürüm sayacı ya da kendi içinde tutarlı bir sonuçla değiştirilmiş kayıtlı bir günlük
+  sonuç, yanlış bir günü güncelmiş gibi gösterebilir. Ham kayıtlar etkilenmez ve olağan kullanım
+  buna yol açmaz; onarım [runbook](docs/RUNBOOK.md#civil-day-index-of-google-daily-summaries)
+  içinde.
+- Bilinen sınır: saati yerel gece yarısını geriye aşan bir saat diliminde (örneğin 2009'da
+  `America/Goose_Bay`) tek günlük okuma önceki tarihin tekrarlanan saatini kaçırır; birkaç günlük
+  aralık doğrudur. 02:00 ya da 03:00'te yapılan saat değişiklikleri etkilenmez.
 
 ## [0.3.0] - 2026-11-29
 

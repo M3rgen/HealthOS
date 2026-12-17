@@ -19,14 +19,13 @@ def activity_identifier_sql(body):
     The JSON arrow retains its original digits; only strings need unquoting.
     """
     text = cast(body.op("->")("activityId"), String)
+    # replace() and substr() compare case-sensitively on both engines; LIKE does not.
     integer = and_(
         func.substr(text, 1, 1).in_(tuple("0123456789-")),
-        ~text.contains("."),
-        ~text.contains("e"),
-        ~text.contains("E"),
+        *(func.replace(text, mark, "") == text for mark in (".", "e", "E")),
     )
     return case(
-        (text.startswith('"'), cast(body["activityId"].as_string(), String)),
+        (func.substr(text, 1, 1) == '"', cast(body["activityId"].as_string(), String)),
         (integer, text),
         else_=None,
     )

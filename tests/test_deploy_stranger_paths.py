@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 DEV = yaml.safe_load((ROOT / "docker-compose.dev.yml").read_text(encoding="utf-8"))
 APPLE = yaml.safe_load((ROOT / "docker-compose.apple.yml").read_text(encoding="utf-8"))
+READ_SOURCE = yaml.safe_load((ROOT / "docker-compose.read-source.yml").read_text(encoding="utf-8"))
+READ_SOURCE_CA = yaml.safe_load(
+    (ROOT / "docker-compose.read-source-ca.yml").read_text(encoding="utf-8")
+)
 # Settings Compose sets itself on the app service.
 PINNED = {
     "APP_ENV",
@@ -37,11 +41,19 @@ def test_the_app_container_gets_a_list_of_names_not_the_whole_env_file(service):
 def test_app_environment_passes_every_setting_the_app_reads():
     environment = COMPOSE["services"]["app"]["environment"]
     apple = APPLE["services"]["app"]["environment"]
+    read_source = READ_SOURCE["services"]["app"]["environment"]
     wanted = {name.upper() for name in Settings.model_fields} - PINNED
     receiver = {name for name in wanted if name.startswith("APPLE_RECEIVER_")}
     assert set(apple) == receiver
     assert not any(name.startswith("APPLE_RECEIVER_") for name in environment)
-    missing = sorted(wanted - set(environment) - set(apple))
+    assert set(read_source) == {"HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY"}
+    assert not set(read_source) & set(environment)
+    read_source_ca = READ_SOURCE_CA["services"]["app"]["environment"]
+    assert set(read_source_ca) == {"HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE"}
+    assert not set(read_source_ca) & (set(environment) | set(read_source))
+    missing = sorted(
+        wanted - set(environment) - set(apple) - set(read_source) - set(read_source_ca)
+    )
     assert not missing, f"Compose app environments omit {missing}"
 
 

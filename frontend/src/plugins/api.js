@@ -3,7 +3,7 @@ export { validPluginId } from './routes.js';
 import { validPluginId } from './routes.js';
 import { redirectToLogin } from '../api.js';
 
-/** @typedef {{method?: string, body?: unknown, candidate?: string, signal?: AbortSignal, query?: URLSearchParams}} JsonRequest */
+/** @typedef {{method?: string, body?: unknown, candidate?: string, sourceReview?: string, signal?: AbortSignal, query?: URLSearchParams}} JsonRequest */
 /** @typedef {{completed: number, total: number|null}} TransferProgress */
 /** @typedef {{signal?: AbortSignal, onProgress?: (value: TransferProgress) => void}} UploadOptions */
 
@@ -61,6 +61,7 @@ function requestOptions(options, signal) {
   if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new PluginApiError('invalid_method');
   if (method !== 'GET' && method !== 'HEAD') headers.set('X-HealthOS-Request', '1');
   if (options.candidate) headers.set('X-HealthOS-Candidate', options.candidate);
+  if (options.sourceReview) headers.set('If-Match', '"' + options.sourceReview + '"');
   if (options.body !== undefined) headers.set('Content-Type', 'application/json');
   const body = options.body === undefined || typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
   return /** @type {RequestInit} */ ({ method, headers, body, signal, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error' });

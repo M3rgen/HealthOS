@@ -20,6 +20,7 @@ LOCK_NAMESPACES = MappingProxyType(
         "identity_backfill": 0x48454932,  # HEI2; backfill and owner decisions
         "identity_deferrals": 0x48454933,  # HEI3; deferred-deletion bookkeeping
         "manual_flags": 0x48464C31,  # HFL1; measurement/flag pair
+        "sleep_choices": 0x48534331,  # HSC1; all main-sleep choices
         "plan": 0x48504C31,  # HPL1; private plan imports and UI state
         "credentials": 0x48454331,  # HEC1; OAuth writes
         "sync_run": 0x48455331,  # HES1; per Google data type
@@ -27,6 +28,7 @@ LOCK_NAMESPACES = MappingProxyType(
         "garmin": 0x47524D31,  # GRM1; per kind, including normalize
         "metric_history": 0x484D4831,  # HMH1; per plugin and owner
         "apple": 0x41505031,  # APP1; one owner for export and archive replay
+        "package_import": 0x48504931,  # HPI1; installation name on the maintenance database
     }
 )
 BIGINT_LOCKS = MappingProxyType(
@@ -46,6 +48,7 @@ DATA_TYPE_LOCK = LOCK_NAMESPACES["identity_data_type"]
 BACKFILL_LOCK = (LOCK_NAMESPACES["identity_backfill"], 1)
 DEFERRAL_LOCK = LOCK_NAMESPACES["identity_deferrals"]
 FLAG_WRITE_LOCK = LOCK_NAMESPACES["manual_flags"]
+SLEEP_CHOICE_LOCK = LOCK_NAMESPACES["sleep_choices"]
 CREDENTIAL_LOCK_NAMESPACE = LOCK_NAMESPACES["credentials"]
 CREDENTIAL_LOCK_KEY = 0
 RUN_NAMESPACE = LOCK_NAMESPACES["sync_run"]

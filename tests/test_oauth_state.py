@@ -187,6 +187,40 @@ async def test_other_or_missing_cookie_and_tampering_do_not_consume_valid_state(
         assert other_state != state
 
 
+async def test_start_never_reuses_a_browser_supplied_binding_cookie(application):
+    planted = "A" * 43  # well-formed, as a cookie tossed from a sibling host would be
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(application), base_url="http://localhost:8000"
+    ) as client:
+        response = await client.get(
+            "/auth/google/start",
+            headers={
+                "Authorization": "Bearer synthetic-ui-token",
+                "Cookie": f"{COOKIE_NAME}={planted}",
+            },
+        )
+        assert response.status_code == 307
+        state = parse_qs(urlsplit(response.headers["location"]).query)["state"][0]
+        issued = response.cookies[COOKIE_NAME]
+        assert issued != planted
+        stored = repr(application.state.oauth_states._pending)
+        assert hashlib.sha256(planted.encode()).hexdigest() not in stored
+        params = {"code": "synthetic-code", "state": state}
+        fixed = await client.get(
+            "/auth/google/callback",
+            params=params,
+            headers={"Cookie": f"{COOKIE_NAME}={planted}"},
+        )
+        assert fixed.status_code == 400
+        application.state.runtime.oauth.exchange_code.assert_not_awaited()
+        accepted = await client.get(
+            "/auth/google/callback",
+            params=params,
+            headers={"Cookie": f"{COOKIE_NAME}={issued}"},
+        )
+        assert accepted.status_code == 200
+
+
 async def test_state_remains_consumed_when_exchange_fails(application):
     exchange = application.state.runtime.oauth.exchange_code
     exchange.side_effect = RuntimeError("Synthetic provider failure")
@@ -243,7 +277,9 @@ async def test_pkce_is_s256_unique_and_bound_to_each_single_use_state(applicatio
                 challenges[code] = query["code_challenge"][0]
                 verifier = application.state.oauth_states._pending[states[code].split(".")[1]][2]
                 assert verifier not in response.headers["location"]
-                assert verifier not in response.headers["set-cookie"]
+                # The second start keeps the first start's binding and does not set it again.
+                assert ("set-cookie" in response.headers) == (code == "first")
+                assert verifier not in response.headers.get("set-cookie", "")
             assert challenges["first"] != challenges["second"]
             for code in ("second", "first"):
                 params = {"code": code, "state": states[code]}
@@ -272,6 +308,21 @@ def test_expiry_capacity_cleanup_and_restart_fail_closed():
     with pytest.raises(OAuthStateError):
         OAuthStateStore().consume(settings, state, "synthetic-cookie")
     store.consume(settings, state, "synthetic-cookie")
+
+
+def test_only_a_live_issued_binding_is_held():
+    now = 0
+    store = OAuthStateStore(clock=lambda: now)
+    settings = Settings(_env_file=None, google_token_encryption_key=Fernet.generate_key().decode())
+    assert not store.holds("synthetic-cookie")
+    state = store.issue(settings, "synthetic-cookie", code_verifier="synthetic-verifier")
+    assert store.holds("synthetic-cookie") and not store.holds("other-cookie")
+    assert not OAuthStateStore().holds("synthetic-cookie")  # a restart forgets every binding
+    now = STATE_TTL
+    assert not store.holds("synthetic-cookie")
+    now = 0
+    store.consume(settings, state, "synthetic-cookie")
+    assert not store.holds("synthetic-cookie")
 
 
 @pytest.mark.parametrize("legacy_key", ["", "current", "old"])

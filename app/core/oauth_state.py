@@ -57,6 +57,15 @@ class OAuthStateStore:
         self._pending[nonce] = (binding, now + STATE_TTL, code_verifier)
         return f"{payload}.{base64.urlsafe_b64encode(signature).decode().rstrip('=')}"
 
+    def holds(self, cookie: str) -> bool:
+        """Whether ``cookie`` binds a live pending state, i.e. this process issued it."""
+        binding = hashlib.sha256(cookie.encode()).hexdigest()
+        now = self.clock()
+        return any(
+            hmac.compare_digest(binding, entry[0]) and entry[1] > now
+            for entry in self._pending.values()
+        )
+
     def consume(self, settings: Settings, state: str, cookie: str | None) -> str:
         try:
             version, nonce, binding, signature = state.split(".")

@@ -1,5 +1,6 @@
 """CLI host composition honours safe mode and always shuts the plugin host down."""
 
+import hashlib
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -11,16 +12,20 @@ from app.cli.plugin_development import PluginCommandError
 from app.cli.plugin_operator import CoreRecovery
 from app.core.plugin_types import PluginStateError
 from app.services.operations.metric_history_store import MetricHistoryStore
+from app.services.umay.plugin_tools import ToolCatalog
+
+CATALOG = b'{"owners":[["example.daily","0.1.0"]],"sources":[],"tools":[]}'
 
 
 class Host:
     def __init__(self, load_error=None):
         self.load_error = load_error
+        self.catalog_error = None
         self.events = []
         self.operator = SimpleNamespace(name="operator")
         self.lifecycle = SimpleNamespace(name="lifecycle")
 
-    async def load_operator(self, owner):
+    async def load_operator(self, owner=None):
         self.events.append(("load", owner))
         if self.load_error is not None:
             raise self.load_error
@@ -31,6 +36,16 @@ class Host:
 
     async def shutdown(self):
         self.events.append("shutdown")
+
+    @property
+    def tools(self):
+        def snapshot():
+            self.events.append("snapshot")
+            if self.catalog_error is not None:
+                raise self.catalog_error
+            return ToolCatalog(CATALOG, {}, {})
+
+        return SimpleNamespace(snapshot=snapshot)
 
 
 @pytest.fixture
@@ -137,3 +152,33 @@ def test_bind_commands_keeps_existing_binding():
     ctx = SimpleNamespace(obj="unchanged", find_object=lambda kind: existing)
     plugin_host.bind_commands(ctx)
     assert ctx.obj == "unchanged"
+
+
+async def test_umay_catalog_loads_every_active_release_then_shuts_down(composition):
+    encoded, digest = await plugin_host.umay_catalog()
+    assert encoded == CATALOG
+    assert digest == hashlib.sha256(CATALOG).hexdigest()
+    assert composition.host.events == [("load", None), "snapshot", "shutdown"]
+    assert composition.built == [False]
+
+
+async def test_umay_catalog_refuses_safe_mode_busy_workers_and_invalid_catalogs(composition):
+    (composition.state / "safe-mode").touch()
+    with pytest.raises(PluginCommandError, match="^safe_mode_active$"):
+        await plugin_host.umay_catalog()
+    assert composition.built == []
+    (composition.state / "safe-mode").unlink()
+    composition.host.load_error = PluginStateError("worker_in_use")
+    with pytest.raises(PluginCommandError, match="^worker_in_use$"):
+        await plugin_host.umay_catalog()
+    composition.host.load_error = None
+    composition.host.catalog_error = ValueError("tool_catalog_invalid")
+    with pytest.raises(PluginCommandError, match="^tool_catalog_invalid$"):
+        await plugin_host.umay_catalog()
+    assert composition.host.events.count("shutdown") == 2
+
+
+def test_bound_commands_offer_the_umay_catalog():
+    ctx = SimpleNamespace(obj=None, find_object=lambda kind: None)
+    plugin_host.bind_commands(ctx)
+    assert ctx.obj.umay_catalog is plugin_host.umay_catalog

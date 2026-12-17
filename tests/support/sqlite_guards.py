@@ -2,21 +2,33 @@
 
 from importlib import import_module
 
-from sqlalchemy import DDL, REAL, BigInteger, Engine, Integer, Table, event, text
+from sqlalchemy import DDL, REAL, BigInteger, CheckConstraint, Engine, Integer, Table, event, text
 
 from app.db import guards
 from app.db.base import Base
+from app.models import context_journal, package_imports
 from app.models import derived_invalidation as derived_model
 from app.models import identity_guards as identity_model
 from app.models import plugin_metric_history as metric_model
 from app.models import raw_versions as raw_model
 from migrations.metric_history_schema import SQLITE_TRIGGERS as METRIC_TRIGGERS
 from migrations.versions import plugin_v1_tables
+from support.migration_chain import (
+    DAILY_VALIDITY_MIGRATION,
+    NO_REPLACE_MIGRATION,
+    PACKAGE_IMPORT_MIGRATION,
+    PLUGIN_NO_REPLACE_MIGRATION,
+)
 from support.sqlite_guard_helpers import append_only
 
 # The unit schema uses the migrations' frozen test DDL, rather than maintaining a second
 # implementation. These revisions have no runtime dependencies on app.models.
 SPECIAL = (
+    (package_imports.GUARDS, PACKAGE_IMPORT_MIGRATION._SQLITE_TRIGGERS),
+    (
+        context_journal.GUARDS,
+        import_module("migrations.versions.20261203_0056_context_journal")._SQLITE_TRIGGERS,
+    ),
     (metric_model.GUARDS, METRIC_TRIGGERS),
     (
         raw_model.GUARDS,
@@ -28,7 +40,7 @@ SPECIAL = (
     ),
     (
         derived_model.GUARDS,
-        import_module("migrations.versions.20261025_0018_derived_days").SQLITE_TRIGGER_SQL,
+        DAILY_VALIDITY_MIGRATION.SQLITE_TRIGGER_SQL,
     ),
 )
 
@@ -44,6 +56,18 @@ def definitions(declaration=None):
         if duplicate := triggers.keys() & sql.keys():
             raise ValueError(f"Duplicate archive guard definitions: {sorted(duplicate)}")
         triggers.update(sql)
+    # Per-model inventories compare against their original migrations. Install the later
+    # replacement guards once in the full inventory used for creating and verifying schemas.
+    if declaration is None:
+        tables = {table for table, _ in triggers.values()}
+        for migration in (NO_REPLACE_MIGRATION, PLUGIN_NO_REPLACE_MIGRATION):
+            triggers.update(
+                {
+                    name: (table, sql)
+                    for name, (table, sql) in migration.SQLITE_TRIGGER_SQL.items()
+                    if table in tables
+                }
+            )
     return triggers
 
 
@@ -93,6 +117,15 @@ def install():
     """Adapt only the test schema; PostgreSQL DDL stays identical before and after this call."""
     if not event.contains(Engine, "engine_connect", plugin_v1_tables.configure_sqlite):
         event.listen(Engine, "engine_connect", plugin_v1_tables.configure_sqlite)
+    if not event.contains(Engine, "engine_connect", DAILY_VALIDITY_MIGRATION.configure_sqlite):
+        event.listen(Engine, "engine_connect", DAILY_VALIDITY_MIGRATION.configure_sqlite)
+    receipts = package_imports.PackageImport.__table__
+    existing_sql = {
+        str(item.sqltext) for item in receipts.constraints if isinstance(item, CheckConstraint)
+    }
+    for name, sql in PACKAGE_IMPORT_MIGRATION._SQLITE_CHECKS.items():
+        if sql not in existing_sql:
+            receipts.append_constraint(CheckConstraint(sql, name=name).ddl_if(dialect="sqlite"))
     metric_table = Base.metadata.tables[metric_model.TABLE]
     metric_table.dialect_options["sqlite"]["autoincrement"] = True
     value = metric_table.c.value

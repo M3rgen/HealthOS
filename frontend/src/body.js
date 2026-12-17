@@ -7,8 +7,10 @@ import { createSkinDetail } from './body-detail.js';
 import { metricsToMorphs, DEFAULT_NORMAL_RELIEF, figureOf } from './body-metrics.js';
 import { MORPHS, prepareModel } from './body-model.js';
 import { createMorphAnimator } from './body-morphs.js';
+import { createClock, TWEEN_MS } from './body-pose.js';
 import { createStage } from './body-scene.js';
 import { createShape } from './body-shape.js';
+import { cleanPose } from './pose-choice.js';
 import { createSkinUniforms } from './body-skin.js';
 import './body.css';
 
@@ -16,44 +18,38 @@ import './body.css';
 export { metricsToMorphs, DEFAULT_NORMAL_RELIEF, normalReliefScale } from './body-metrics.js';
 
 // Locally bundled body models, one per figure (see public/models/PROVENANCE.md). glTF Y-up, feet at
-// y=0, facing +Z, 1.75 m at basis, carrying the morph targets below on every deforming mesh.
+// y=0, facing +Z, 1.75 m at basis, carrying the morph targets below on every deforming mesh, a
+// 31-joint skin and the five named poses as one-key animations (body-pose.js).
 // Meshopt-compressed (EXT_meshopt_compression + KHR_mesh_quantization, WebP textures); the file
 // names carry a content hash so /models can be cached as immutable. Rename one when its model changes.
 // Only the shown figure is fetched.
 /** @type {Readonly<Record<import('./body-metrics.js').Figure, string>>} */
 const MODEL_URLS = Object.freeze({
-  male: '/models/body-male.6d3e3553.glb',
-  female: '/models/body-female.02c401fc.glb',
+  male: '/models/body-male.c32cbaac.glb',
+  female: '/models/body-female.ad0140c7.glb',
 });
 const START_TURN = .35; // front three-quarter view (radians)
-
-const SILHOUETTE = 'M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10'
-  + 'l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z';
+// The side profile stands still, turned a little toward the camera (the pose itself faces +X).
+const SIDE_TURN = -.35;
 
 /** @typedef {import('./body-metrics.js').BodyMetrics} BodyMetrics */
 /** @typedef {import('./body-metrics.js').Figure} Figure */
+/** @typedef {import('./pose-choice.js').Pose} Pose */
 /**
  * @typedef {{setMotion: (value: boolean) => void, setBodyMetrics: (metrics: BodyMetrics) => void,
- *   setFigure: (figure: Figure) => void, dispose: () => void}} BodyViewer
+ *   setFigure: (figure: Figure) => void, setPose: (pose: Pose) => void, dispose: () => void}} BodyViewer
  */
 /** @typedef {{disposed: boolean, loaded: boolean, contextLost: boolean, dirty: boolean}} ViewerFlags */
 /** @typedef {ReturnType<typeof createStage>} Stage */
 /** @typedef {ReturnType<typeof createMorphAnimator>} MorphAnimator */
 
-/** @param {HTMLElement} container @returns {BodyViewer} */
+/**
+ * Without WebGL or a model, the page's own silhouette (index.html) stays as a still picture.
+ * @param {HTMLElement} container @returns {BodyViewer}
+ */
 function staticFallback(container) {
-  const fallback = document.createElement('div');
-  fallback.className = 'model-fallback';
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 120 280');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('fill', '#8d8b85');
-  path.setAttribute('d', SILHOUETTE);
-  svg.append(path);
-  fallback.append(svg);
-  container.replaceChildren(fallback);
-  return { setMotion() {}, setBodyMetrics() {}, setFigure() {}, dispose() {} };
+  container.querySelector('.model-loading')?.classList.remove('model-loading'); // the canvas is gone or never came
+  return { setMotion() {}, setBodyMetrics() {}, setFigure() {}, setPose() {}, dispose() {} };
 }
 
 /** @param {import('./body-types').Object3D} root a three.js object */
@@ -101,16 +97,17 @@ function configureRenderer(renderer) {
  * @param {() => void} parts.onFailed
  */
 function loadFigure({ figure, container, stage, skinUniforms, parts, flags, morphs, current, onLoaded, onFailed }) {
-  const { contacts, normalizer } = stage;
+  const { normalizer } = stage;
   // The meshopt decoder is bundled from three (WebAssembly, so the CSP needs 'wasm-unsafe-eval').
-  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(MODEL_URLS[figure], (/** @type {{scene: import('./body-types').Object3D}} */ { scene: model }) => {
+  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(MODEL_URLS[figure], (/** @type {{scene: any, animations?: any[]}} */ { scene: model, animations = [] }) => {
     if (!current()) { disposeTree(model); return; }
-    const { relief, found } = prepareModel(model, { normalizer, contacts, skinUniforms, figure: parts });
+    const { relief, found } = prepareModel(model, { normalizer, skinUniforms, figure: parts });
+    morphs.attach(model, animations);
     morphs.setRelief(relief);
     container.dataset.model = figure;
     container.dataset.morphTargets = [...found].join(',');
     if (found.size !== MORPHS.length) {
-      console.warn(`${MODEL_URLS[figure]} is missing morph targets: ${MORPHS.filter(name => !found.has(name)).join(', ')}`);
+      console.warn('Missing morph targets', MODEL_URLS[figure], MORPHS.filter(name => !found.has(name)));
     }
     normalizer.add(model);
     onLoaded(model);
@@ -152,6 +149,32 @@ function watchContext(renderer, container, stage, flags) {
 const turnAngle = elapsed => START_TURN + Math.PI * (1 - Math.cos(elapsed / 60000 * Math.PI * 2)) / 2;
 
 /**
+ * Eases the turntable to a resting angle the short way round: into the side profile, and out of it
+ * back to where the turn starts.
+ * @param {import('./body-types').Object3D} turntable @param {HTMLElement} container
+ */
+function createAim(turntable, container) {
+  let from = 0, target = 0;
+  const clock = createClock();
+  const show = () => { container.dataset.rotationDegrees = ((turntable.rotation.y - START_TURN) * 180 / Math.PI).toFixed(1); };
+  return {
+    show,
+    /** @param {number} angle @param {boolean} animate */
+    to(angle, animate) {
+      from = turntable.rotation.y;
+      target = angle + Math.PI * 2 * Math.round((from - angle) / (Math.PI * 2));
+      clock.start(animate);
+      if (!animate) { turntable.rotation.y = angle; show(); }
+    },
+    /** True while it turns (from the frame it starts on). @param {number} timestamp */
+    step(timestamp) {
+      if (clock.step(timestamp)) { turntable.rotation.y = from + (target - from) * clock.k; show(); return true; }
+      return clock.running;
+    },
+  };
+}
+
+/**
  * Keeps the canvas at its container's size and the skin detail fitted to it.
  * @param {HTMLElement} container @param {import('./body-types').Renderer} renderer three.js WebGLRenderer
  * @param {MorphAnimator} morphs @param {ReturnType<typeof createSkinDetail>} skinDetail @param {ViewerFlags} flags
@@ -170,8 +193,9 @@ function watchSize(container, renderer, morphs, skinDetail, flags) {
 
 /**
  * The render loop and the figure's rotation. Auto-rotation runs only when the System-page toggle
- * is on and the OS does not ask for reduced motion; otherwise the figure rests in the front
- * three-quarter view.
+ * is on, the OS does not ask for reduced motion and the pose is not the side profile (it would be
+ * a front view half the time); otherwise the figure rests in the front three-quarter view, or the
+ * side profile's own angle.
  * @param {object} parts
  * @param {import('./body-types').Renderer} parts.renderer three.js WebGLRenderer
  * @param {Stage} parts.stage
@@ -184,7 +208,9 @@ function watchSize(container, renderer, morphs, skinDetail, flags) {
 function startTurning({ renderer, stage, container, flags, morphs, reducedMotion, motionEnabled }) {
   const { scene, camera, turntable } = stage;
   let enabled = motionEnabled, elapsed = 0, last = 0, running = false, tweenUntil = 0, dirty = flags.dirty;
-  const rotates = () => flags.loaded && enabled && !reducedMotion.matches;
+  const aim = createAim(turntable, container);
+  const still = () => morphs.pose === 'side';
+  const rotates = () => flags.loaded && enabled && !reducedMotion.matches && !still();
   const visible = () => !flags.disposed && !flags.contextLost && !document.hidden && !!container.getClientRects().length;
   function syncLoop() {
     const next = visible() && (rotates() || dirty || tweenUntil !== 0);
@@ -196,36 +222,37 @@ function startTurning({ renderer, stage, container, flags, morphs, reducedMotion
   function frame(timestamp) {
     if (!visible()) { syncLoop(); return; }
     const delta = last ? Math.min(timestamp - last, 100) : 0; last = timestamp;
-    // A requested morph starts on its first frame and lasts 600 ms (body-morphs.js).
+    // A requested morph or pose (and the turn into or out of the side profile) starts on its first
+    // frame and lasts 600 ms (body-morphs.js, body-pose.js).
     // Keep its clock alive through the final frame, then release the animation loop entirely.
-    if (tweenUntil === -1) tweenUntil = timestamp + 600;
+    if (tweenUntil === -1) tweenUntil = timestamp + TWEEN_MS;
     morphs.step(timestamp);
-    const turning = rotates();
+    const aiming = aim.step(timestamp);
+    const turning = !aiming && rotates();
     if (turning) {
       elapsed += delta;
       turntable.rotation.y = turnAngle(elapsed);
-      container.dataset.rotationDegrees = ((turntable.rotation.y - START_TURN) * 180 / Math.PI).toFixed(1);
+      aim.show();
     }
-    if (turning || dirty) { renderer.render(scene, camera); flags.dirty = false; }
+    if (turning || aiming || dirty) { renderer.render(scene, camera); flags.dirty = false; }
     if (timestamp >= tweenUntil) tweenUntil = 0;
     syncLoop();
   }
-  function onReducedMotion() {
-    if (reducedMotion.matches) { elapsed = 0; turntable.rotation.y = START_TURN; container.dataset.rotationDegrees = '0.0'; }
-    flags.dirty = true;
-  }
+  /** Where the figure rests: the side profile's angle, or where the turn starts over. @param {boolean} animate */
+  function rest(animate) { elapsed = 0; aim.to(still() ? SIDE_TURN : START_TURN, animate); flags.dirty = true; }
+  const onReducedMotion = () => { if (reducedMotion.matches) rest(false); flags.dirty = true; };
   // Async model/texture loads, camera fits and metric changes already mark this shared flag.
   // Turning it into an invalidation signal avoids an idle rAF polling that flag forever.
   Object.defineProperty(flags, 'dirty', { get: () => dirty, set(value) { dirty = value; if (value) syncLoop(); } });
   reducedMotion.addEventListener('change', onReducedMotion);
   document.addEventListener('visibilitychange', syncLoop);
-  turntable.rotation.y = START_TURN;
-  container.dataset.rotationDegrees = '0.0';
+  rest(false);
   syncLoop();
   return {
     /** @param {boolean} value */
     setEnabled(value) { enabled = value; flags.dirty = true; },
     animate() { tweenUntil = -1; syncLoop(); },
+    rest,
     dispose() {
       renderer.setAnimationLoop(null);
       reducedMotion.removeEventListener('change', onReducedMotion);
@@ -250,6 +277,7 @@ function createFigureSwitch({ container, stage, skinUniforms, parts, flags, morp
     if (model) { stage.normalizer.remove(model); disposeTree(model); model = null; }
     parts.skinMaterials.length = 0; parts.reliefMaterials.length = 0; parts.bindings.length = 0;
     parts.shape = createShape();
+    morphs.detach();
     stage.contacts.forEach(decal => { decal.visible = false; });
     flags.loaded = false;
     delete container.dataset.modelLoaded;
@@ -272,11 +300,28 @@ function createFigureSwitch({ container, stage, skinUniforms, parts, flags, morp
 }
 
 /**
+ * Changing the pose: eased unless the model is still loading or the OS asks for reduced motion;
+ * the side profile also stops the turn, and leaving it starts the turn over.
+ * @param {{morphs: MorphAnimator, turning: ReturnType<typeof startTurning>, flags: ViewerFlags, reducedMotion: MediaQueryList}} parts
+ */
+function poseControl({ morphs, turning, flags, reducedMotion }) {
+  /** @param {Pose} value */
+  return value => {
+    const next = cleanPose(value), side = morphs.pose === 'side';
+    const animate = flags.loaded && !reducedMotion.matches;
+    morphs.setPose(next, animate);
+    if (side !== (next === 'side')) turning.rest(animate);
+    if (animate) turning.animate();
+  };
+}
+
+/**
  * @param {HTMLElement} container @param {boolean} motionEnabled
  * @param {Figure} [initialFigure] 'male' (default) or 'female'
+ * @param {Pose} [initialPose] 'relaxed' (default), 'flex', 'side', 'run' or 'walk'
  * @returns {BodyViewer}
  */
-export function createBody(container, motionEnabled, initialFigure = 'male') {
+export function createBody(container, motionEnabled, initialFigure = 'male', initialPose = 'relaxed') {
   /** @type {import('./body-types').Renderer} three.js WebGLRenderer */
   let renderer;
   try { renderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' }); }
@@ -303,6 +348,8 @@ export function createBody(container, motionEnabled, initialFigure = 'male') {
   const stopWatchingContext = watchContext(renderer, container, stage, flags);
   const resize = watchSize(container, renderer, morphs, skinDetail, flags);
   const turning = startTurning({ renderer, stage, container, flags, morphs, reducedMotion, motionEnabled });
+  const setPose = poseControl({ morphs, turning, flags, reducedMotion });
+  setPose(initialPose);
 
   function dispose() {
     if (flags.disposed) return;
@@ -343,6 +390,8 @@ export function createBody(container, motionEnabled, initialFigure = 'male') {
       figures.show(next);
       morphs.moveTo(metricsToMorphs(metrics, next), false);
     },
+    /** Eases the figure into one of the five poses (at once under reduced motion); anything else means 'relaxed'. */
+    setPose,
     dispose,
   };
 }

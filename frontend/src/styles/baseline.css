@@ -1,0 +1,143 @@
+@layer components {
+  /* A small vertical ruler beside each card's number: the comparison days' range (track), the
+     p10–p90 band in the card's own colour and, once allowed, the shown value. Drawn as the
+     number's ::after so it adds no height; the hidden #<card>-baseline line says it in words. */
+  .metric-card {
+    --baseline-track: color-mix(in srgb, var(--muted) 60%, var(--surface));
+  }
+
+  .steps-card {
+    --baseline-band: var(--step-icon);
+  }
+
+  .sleep-card {
+    --baseline-band: var(--sleep-icon);
+  }
+
+  .heart-card {
+    --baseline-band: var(--heart-icon);
+  }
+
+  #overview .metric-top strong[data-baseline="meter"]::after {
+    --baseline-band-layer:
+      linear-gradient(
+        to top,
+        transparent var(--baseline-lo),
+        var(--baseline-band) var(--baseline-lo) var(--baseline-hi),
+        transparent var(--baseline-hi)
+      )
+      center / 4px 100% no-repeat;
+    --baseline-track-layer:
+      linear-gradient(var(--baseline-track), var(--baseline-track)) center / 2px 100% no-repeat;
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 0.72em;
+    margin-inline-start: 6px;
+    vertical-align: baseline;
+    background: var(--baseline-band-layer), var(--baseline-track-layer);
+  }
+
+  #overview .metric-top strong[data-baseline="meter"][data-baseline-mark]::after {
+    --baseline-y: clamp(2px, var(--baseline-at), 100% - 2px);
+    background:
+      linear-gradient(
+        to top,
+        transparent calc(var(--baseline-y) - 2px),
+        var(--surface) calc(var(--baseline-y) - 2px) calc(var(--baseline-y) - 1px),
+        var(--text) calc(var(--baseline-y) - 1px) calc(var(--baseline-y) + 1px),
+        var(--surface) calc(var(--baseline-y) + 1px) calc(var(--baseline-y) + 2px),
+        transparent calc(var(--baseline-y) + 2px)
+      ),
+      var(--baseline-band-layer),
+      var(--baseline-track-layer);
+  }
+
+  /* Not enough days yet: the support count instead of a ruler. The empty alternative text keeps
+     it out of the number's accessible name; the description already says it. */
+  #overview .metric-top strong[data-baseline="count"]::after {
+    content: attr(data-baseline-count);
+    content: attr(data-baseline-count) / "";
+    margin-inline-start: 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: normal;
+    color: var(--muted);
+  }
+
+  /* baseline.js: the number fills its box here, so the mark steps aside (no sideways overflow). */
+  #overview .metric-top strong[data-baseline][data-baseline-cramped]::after {
+    display: none;
+  }
+
+  /* baseline-tip.js: a transparent button laid over the drawn mark (left, top, width and height
+     set there), out of flow, so the number, the mark and the card keep their size and place. It
+     is shown only while the mark is drawn. Above the card's history button, as the number is. */
+  .baseline-mark {
+    position: absolute;
+    z-index: 2;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: help;
+    pointer-events: auto;
+  }
+
+  #overview .metric-top strong:is(:not([data-baseline]), [data-baseline-cramped]) + .baseline-mark {
+    display: none;
+  }
+
+  /* The card's description line in a small bubble (top layer, so it moves nothing). */
+  .baseline-tip {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    width: max-content;
+    max-width: min(16rem, calc(100vw - 16px));
+    padding: 6px 9px;
+    border: 1px solid var(--edge-strong);
+    border-radius: 8px;
+    color: var(--text);
+    background: var(--surface-2);
+    box-shadow: var(--shadow-2);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
+  }
+
+  @media (forced-colors: active) {
+    #overview .metric-top strong[data-baseline="meter"]::after {
+      forced-color-adjust: none;
+      --baseline-band: CanvasText;
+      --baseline-track: GrayText;
+      --text: Highlight;
+      --surface: Canvas;
+    }
+  }
+
+  .metric-baseline-detail {
+    margin-top: 16px;
+  }
+
+  .metric-baseline-detail h3 {
+    font-size: 0.875rem;
+  }
+
+  .metric-baseline-detail h4 {
+    margin-top: 8px;
+    font-size: 0.8125rem;
+  }
+
+  .metric-baseline-detail p {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+}

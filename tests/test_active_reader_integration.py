@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from history_cache_archive import counted_reads, stable_history_snapshot, step_packet_gate
 from identity_records import HEART, STEPS, heart, steps, store
 from sqlalchemy import func, select, text
+from support.archive_evidence import opaque_label
 from support.postgres_reads import read_statements
 from test_garmin_normalize import DAY, archive_day, normalize_window
 from test_plugin_precedence import SOURCE, relayed_policy
@@ -33,6 +34,7 @@ from app.core.plugin_types import (
 from app.db.session import get_session
 from app.google_health.data_types import REGISTRY
 from app.models.health import Steps
+from app.models.identity_tables import RawSourceSighting
 from app.services.dashboard_views.active_readers import (
     ActiveReaderHost,
     ReadSnapshotMiddleware,
@@ -202,7 +204,7 @@ async def reads(sessions, monkeypatch):
         query = {"action": action}
         if action == "daily":
             query.update(start_date=DAY.isoformat(), end_date=DAY.isoformat())
-        return await read_health(sessions, query)
+        return await read_health(sessions, query, settings=app.state.settings)
 
     @app.get("/withdraw")
     async def withdraw():
@@ -282,7 +284,36 @@ async def test_published_reader_in_host_resolvers(reads, sessions, garmin):
     watch = next(d for d in report["devices"] if d["name"] == "Test Watch")
     assert watch["providers"] == ["GOOGLE", "DIRECT"]
     assert watch["model"] is None and watch["reports"][-1]["record_counts"] == {"steps": 1}
-    assert (await client.get("/umay/devices")).json()["devices"] == report["devices"]
+    umay = (await client.get("/umay/devices")).json()["devices"]
+    async with sessions() as session:
+        # Round 8: the key is applied to the full fingerprint; the dashboard shows 12 characters.
+        stored = await session.scalars(select(RawSourceSighting.fingerprint).distinct())
+        full = {value[:12]: value for value in stored}
+
+    def expected(row):
+        # Independently computed: a source-chain row's fingerprints are 12 hex of the keyed
+        # label of the dashboard values (finding 7); every other row and field, nested reports
+        # included, is the dashboard's.
+        def keyed(value):
+            fingerprint = "fingerprint:" + full[value]
+            label = opaque_label("device", fingerprint, settings=app.state.settings)
+            return label.removeprefix("device-")[:12]
+
+        if row["fingerprints"]:
+            prints = sorted(keyed(value) for value in row["fingerprints"])
+            # Round 7: the id is the smallest keyed fingerprint (chosen among keyed members).
+            row = row | {"id": prints[0], "fingerprints": prints}
+        if "reports" in row:
+            row = row | {"reports": [expected(report) for report in row["reports"]]}
+        return row
+
+    assert umay == [expected(row) for row in report["devices"]]
+    assert any(row["fingerprints"] for row in report["devices"])
+    assert any(
+        report_row["fingerprints"]
+        for row in report["devices"]
+        for report_row in row.get("reports", ())
+    ), "the merged device must hold a nested source-chain copy"
     assert (await client.get("/withdraw")).json() == ["direct"]
     assert (await client.get(path)).content == original
     with pytest.raises(PluginRuntimeError, match="plugin_unavailable"):

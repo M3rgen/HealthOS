@@ -307,7 +307,22 @@ warns, in its outcome and its dry run, that rows of one source whose reading the
 under the other are marked deleted by the next complete fetch: a mark is permanent. A decision that would make live chains fork or cycle
 is refused, naming the chain to reject first (for a cycle: the live chains already joining the two,
 the first of them to reject); `link` of two sources the owner decided distinct, or
-established distinct by evidence, is refused until `not-distinct`. A decision waits up to a minute
+established distinct by evidence, is refused until `not-distinct`. Read across the live
+chains of all data types together, a decision is also refused exactly when it makes the devices
+worse: when it joins into one device two sources the owner decided distinct that were not joined
+before (the whole planned device counts, so a `not-distinct` that revives a chain, a link
+elsewhere, or a `distinct` whose two sources stay joined through another data type all count), or
+when it makes a chain live (directly, or by changing a premise) whose end already leads back to
+its start through live chains, closing a cycle. A decision that only removes live chains (any
+`reject`, or a `distinct` after which its two sources are two devices) is never refused by this,
+whatever the chains already hold, so a history that holds such a device can be repaired by
+rejecting its chains one by one, as long as each chain's two sources are sighted in its own data
+type. A chain whose other source has no sighting there cannot be named by a decision: that is a
+damaged archive, which `healthos verify` reports (the chain "has no sightings for both sources");
+treat it as a verification finding ([integrity verification](data-safety.md#integrity-verification)). Until it is repaired, Umay's
+device list stays refused. A refused `distinct` was not saved: its message shows one path of live
+chains, with their data types, that still joins the two sources; reject the wrong chain there
+and decide `distinct` again (other paths may remain). A decision waits up to a minute
 for the single-run lock it shares with the reconciler (a nightly batch run), then is refused,
 naming who holds it (`healthos-identity-backfill` or `healthos-identity-decide` as the session's
 `application_name`) and since when. `--dry-run` reports the effect,
@@ -399,6 +414,66 @@ FROM raw_health_data_supersessions s JOIN raw_health_data n ON n.id = s.new_raw_
 WHERE s.old_google_data_point_id = 'synthetic:…';
 ```
 
+### Rule counters
+
+The System page counts these outcomes on request from the local database. The report stays local,
+and no counter is stored. `all_time` counts rows ever appended, `now` counts open deferrals, and
+`last_run` sums each data type's latest readable saved run in
+`identity_reconcile_state.last_result`. The latter returns null until at least one saved result
+contributes. The report also gives the sum of `runs` and the latest `last_finished_at` from that
+state table.
+
+| Group | Counter | Scope | Source |
+|---|---|---|---|
+| Chain rule | `chain-linked` | `all_time` | `raw_source_chains`, `decided_by` is `backfill` or `reconciler` |
+| Chain rule | `chain-linked-on-premise` | `all_time` | Same chains whose `evidence` contains `"premise"` |
+| Chain rule | `chain-refuted` | `all_time` | `raw_source_chain_events.event` is `refuted` |
+| Chain rule left open | `open-history-incomplete` | `last_run` | `open.ambiguous[].why`, history incomplete |
+| Chain rule left open | `open-overlaps-earlier` | `last_run` | `open.ambiguous[].why`, seen alongside an earlier form |
+| Chain rule left open | `open-gap-under-5-min` | `last_run` | `open.ambiguous[].why`, earlier source ended less than five minutes before |
+| Chain rule left open | `open-source-in-between` | `last_run` | `open.ambiguous[].why`, another source in between |
+| Chain rule left open | `open-several-predecessors` | `last_run` | `open.ambiguous[].why`, several predecessors |
+| Chain rule left open | `open-device-field-conflict` | `last_run` | `open.ambiguous[].why`, form factor or manufacturer conflict |
+| Chain rule left open | `open-link-rejected` | `last_run` | `open.ambiguous[].why`, rejected or refuted link |
+| Chain rule left open | `open-predecessor-taken` | `last_run` | `open.ambiguous[].why`, predecessor already continues as another source |
+| Chain rule left open | `open-several-successors` | `last_run` | `open.ambiguous[].why`, several successor candidates |
+| Chain rule left open | `open-seen-alongside` | `last_run` | `open.ambiguous[].why`, another source seen alongside |
+| Chain rule left open | `open-cycle` | `last_run` | `open.ambiguous[].why`, link would close a cycle |
+| Chain rule left open | `open-other` | `last_run` | Unrecognized reasons in `open.ambiguous` plus the positive difference between `ambiguous` and the number of listed entries |
+| Record matching | `display-name-change` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `package-suffix-change` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `source-change` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `interval-shape-change` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `growing-interval` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `duplicate` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `hollow-name` | `all_time` | `raw_health_data_supersessions.reason`, same id |
+| Record matching | `kept-differing` | `last_run` | `kept_differing` |
+| Record matching | `link-conflict` | `last_run` | `conflicts` |
+| Two-device evidence | `evidence-keys` | `all_time` | All rows in `raw_source_pairs` |
+| Two-device evidence | `review-distinct` | `last_run` | `review_distinct` |
+| Owner's decisions | `decision-link` | `all_time` | `raw_source_decisions.decision` is `link` |
+| Owner's decisions | `decision-reject` | `all_time` | `raw_source_decisions.decision` is `reject` |
+| Owner's decisions | `decision-confirm` | `all_time` | `raw_source_decisions.decision` is `confirm` |
+| Owner's decisions | `decision-distinct` | `all_time` | `raw_source_decisions.decision` is `distinct` |
+| Owner's decisions | `decision-not-distinct` | `all_time` | `raw_source_decisions.decision` is `not-distinct` |
+| Deletion marking | `deletion-deferred` | `all_time` | All rows in `identity_deferred_deletions` |
+| Deletion marking | `deletion-deferred-open` | `now` | Rows in `identity_deferred_deletions` with null `resolved_at` |
+| Deletion marking | `deletion-kept` | `last_run` | `deletions_kept` |
+| Deletion marking | `deletion-suspicious` | `last_run` | `deletions_suspicious` |
+
+#### Other archive details
+
+- Per-page write choices (reusing the row, creating a `v2s` row, using a spare id, and retrying
+  after `RECORD_BATCH_RESOLVED_AGAIN`) leave no rows of their own. Counting them would require a
+  scan of the raw archive or a write-time counter.
+- Aliases in `raw_health_data_identity` track keys and can be as large as the pre-v2 archive.
+- `raw_source_agreements` can hold one row per shared key. Its outcomes already appear in
+  `review-distinct` and `chain-refuted`.
+- Garmin exclusion sets quarantine independently of the identity rules. The quarantine column
+  has no index.
+- The reconciler stores only the latest summary per type, so earlier reasons for leaving a source
+  open are unavailable.
+
 ### Hollow Google names
 
 A Google `name` whose data point id is empty (`users/…/dataTypes/<type>/dataPoints/`) names the
@@ -436,8 +511,11 @@ archive has seen as one entry per **device**. A device is the set of source fing
 by live chain links (`raw_source_chains`, as the readers use them), across every data type:
 "Google Fitbit Air" and "Fitbit Air" are one watch, shown under its newest name with the older
 names in `previous_names`. A link the owner rejected, or one refuted by evidence, keeps the two
-forms as two devices. The read is otherwise built from `raw_source_sightings` only: nothing is
-written, there is no migration and no new table.
+forms as two devices. A link to or from a form with no sighting in any data type is ignored, as
+in Umay's device list: it joins nothing through that form, never makes a sighted form an older
+name (so re-fetching an old form cannot reverse a rename), a chain whose premise needs it is not
+live, and the unsighted form's fingerprint is not listed. The read is otherwise built from
+`raw_source_sightings` only: nothing is written, there is no migration and no new table.
 
 Per device: `name`, `platform`, `form_factor`, `manufacturer`, `application` (the package without
 Google's per-install suffix), `recording_method`, `data_types` and `data_type_count`,
@@ -625,6 +703,10 @@ later of a row's own value and its `raw_health_data_seen` row):
   jsonb cannot store unchanged (`unrepresentable`: a float written as `1e+16`, `-0.0`, a `\u0000`
   escape) are skipped and listed, without aborting the rest; `--dry-run` reports both too, and the
   command exits 1 so the dump is kept.
+- An imported payload is stored as the value decoded from the dump's text, so a number written
+  there with more digits than that value keeps (`1.50`, or a decimal past double precision) is
+  stored without them, silently; the stored body still matches its digest, which covers the
+  decoded value.
 
 Running it again adds nothing. Dumps are lossless when imported **newest first** (an older
 sighting then always lands at the old end of a timeline); `--from-db` may be repeated and the

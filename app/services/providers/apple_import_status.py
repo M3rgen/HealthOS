@@ -9,9 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.apple.records import EXPORT, HAE, KINDS
 from app.core.timeutil import as_utc
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord
-from app.schemas.apple import AppleImportRow, AppleProgress, AppleReceiverRow, AppleStatus
+from app.schemas.apple import (
+    AppleImportRow,
+    ApplePackage,
+    AppleProgress,
+    AppleReceiverRow,
+    AppleStatus,
+)
 from app.schemas.status import AppleHealth
-from app.services.providers import apple_archive
+from app.services.providers import apple_archive, apple_packages
 
 UPLOAD, CLI = "upload", "cli"
 IMPORT_ERRORS = {
@@ -57,11 +63,12 @@ def _safe_summary(value: object) -> dict:
     return summary
 
 
-def import_row(item: AppleImport) -> AppleImportRow:
+def import_row(item: AppleImport, package: ApplePackage | None = None) -> AppleImportRow:
     row = apple_archive.import_as_dict(item)
     row["filename"] = display_filename(item.filename)
     row["error"] = IMPORT_ERRORS.get(item.error, DEFAULT_ERROR) if item.error else None
     row["summary"] = _safe_summary(item.summary)
+    row["package"] = package
     return cast(AppleImportRow, row)
 
 
@@ -112,7 +119,9 @@ async def import_status(session: AsyncSession) -> AppleStatus:
         .order_by(AppleImport.started_at.desc(), AppleImport.id.desc())
         .limit(10)
     )
-    imports = [import_row(row) for row in rows]
+    recent = rows.all()
+    packages = await apple_packages.package_views(session, [row.id for row in recent])
+    imports = [import_row(row, packages.get(row.id)) for row in recent]
     running = next(
         (_progress(row) for row in imports if row["status"] == apple_archive.RUNNING), None
     )

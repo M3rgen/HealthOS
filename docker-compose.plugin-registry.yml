@@ -1,0 +1,26 @@
+# Optional local plugin registry (docs/reference/config.md#local-plugin-registry). Select it after
+# docker-compose.yml and set HEALTHOS_PLUGIN_REGISTRY_HOST_DIR to the absolute host directory
+# that holds index.json and archives/<sha256>.tar.gz. The app and the migration helper read it
+# read-only at the same path, and the catalog origin becomes that directory. The directory is a
+# trust root you choose: only reviewed archives belong in it.
+services:
+  app:
+    environment:
+      HEALTHOS_PLUGIN_REGISTRY: /srv/healthos-plugin-registry
+    volumes:
+      - type: bind
+        source: ${HEALTHOS_PLUGIN_REGISTRY_HOST_DIR:?Set the host directory of the local plugin registry}
+        target: /srv/healthos-plugin-registry
+        read_only: true
+        bind:
+          create_host_path: false
+  plugin-migrations:
+    environment:
+      HEALTHOS_PLUGIN_REGISTRY: /srv/healthos-plugin-registry
+    volumes:
+      - type: bind
+        source: ${HEALTHOS_PLUGIN_REGISTRY_HOST_DIR:?Set the host directory of the local plugin registry}
+        target: /srv/healthos-plugin-registry
+        read_only: true
+        bind:
+          create_host_path: false

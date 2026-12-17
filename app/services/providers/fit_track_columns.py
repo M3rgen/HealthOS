@@ -28,21 +28,31 @@ class TrackFormatError(ValueError):
         super().__init__("İz paketi okunamadı / Track package unreadable")
 
 
-def pieces(blob: bytes) -> Iterator[str]:
-    """Decompressed text in pieces of at most ``OUTPUT_PIECE`` characters."""
+def pieces(blob: bytes, *, whole: bool = False) -> Iterator[str]:
+    """Decompressed text in pieces of at most ``OUTPUT_PIECE`` characters.
+
+    Reading stops at the end of the first zlib stream: bytes after it are never decompressed
+    (they used to stay in ``unconsumed_tail`` and loop forever). ``whole`` (Umay's strict read)
+    also requires that the stream ends, its checksum included, and that nothing follows it."""
     stream, view = zlib.decompressobj(), memoryview(blob)
+    after = False
     try:
         for start in range(0, len(view), INPUT_PIECE):
             data: bytes | memoryview = view[start : start + INPUT_PIECE]
             while data:
+                if stream.eof:
+                    after = True
+                    break
                 text = stream.decompress(data, OUTPUT_PIECE)
                 data = stream.unconsumed_tail
                 if text:
                     yield text.decode("ascii")
-        if tail := stream.flush():
+        if not stream.eof and (tail := stream.flush()):
             yield tail.decode("ascii")
     except (zlib.error, UnicodeDecodeError):
         raise TrackFormatError() from None
+    if whole and (not stream.eof or after or stream.unused_data):
+        raise TrackFormatError()
 
 
 def column_names(blob: bytes) -> list[str]:

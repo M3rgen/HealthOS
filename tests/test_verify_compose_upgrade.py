@@ -9,12 +9,25 @@ from scripts import verify_compose as verifier
 SEED = "20261122_0047"
 REFUSAL = "provision-app-role: managed deployments require a separate application role and password"
 RUN = ("run", "--rm", "--no-deps", "-T")
+LEGACY = (*RUN, "migrate", "python", "-m", "scripts.provision_app_role")
+
+
+def legacy_result(command, seed, *, check, failure):
+    if seed.startswith("INSERT INTO installed_plugins"):
+        assert not check
+        code = 0 if failure == "accepted" else 2
+        return subprocess.CompletedProcess(command, code, "", "new install")
+    assert check and seed.startswith("INSERT INTO plugin_payload_chunks")
+    message = "" if failure == "unrecognized" else "existing install"
+    return subprocess.CompletedProcess(command, 0, message, "")
 
 
 @pytest.mark.parametrize(
     "service, result, failure",
     [
         ("", "", None),
+        ("legacy", "accepted", "legacy provisioning accepted"),
+        ("legacy", "unrecognized", "legacy provisioning did not recognize"),
         ("migrate", "accepted", "migrate did not refuse"),
         ("migrate", "wrong error", "migrate did not refuse"),
         ("migrate", "advanced", "migrate changed the archive revision"),
@@ -39,6 +52,10 @@ def test_existing_install_drill_checks_schema_and_role_before_start(
         status, stdout, stderr = 0, "", ""
         if arguments == (*RUN, "migrate", "alembic", "upgrade", SEED):
             revision = SEED
+        elif arguments == LEGACY:
+            assert revision == SEED and measurement_count == "0"
+            failure = result if service == "legacy" else ""
+            return legacy_result(command, commands[-2][-1], check=check, failure=failure)
         elif arguments in [(*RUN, name) for name in ("migrate", "provision-app-role")]:
             assert not check and measurement_count == "1"
             status, stderr = 2, REFUSAL
@@ -80,6 +97,8 @@ def test_existing_install_drill_checks_schema_and_role_before_start(
         runs = [command for command in commands if command[0] == "run"]
         assert runs == [
             (*RUN, "migrate", "alembic", "upgrade", SEED),
+            LEGACY,
+            LEGACY,
             (*RUN, "migrate"),
             (*RUN, "provision-app-role"),
         ]

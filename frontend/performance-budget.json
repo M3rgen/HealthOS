@@ -1,5 +1,5 @@
 {
-  "_note": "Target: ceil(measured * (1 + headroomPercent / 100)). Existing ceilings remain hard caps; css and deferredJs cannot currently fit the full 5% margin. Refresh measured from performance-budget-report.json after npm run build, review the diff; raising a ceiling needs maintainer approval.",
+  "_note": "Target: ceil(measured * (1 + headroomPercent / 100)). Existing ceilings remain hard caps; css and deferredJs cannot currently fit the full 5% margin. Refresh measured from performance-budget-report.json after npm run build, review the diff; raising a ceiling needs maintainer approval. figureAssets: 2680000 → 2960000 (28 Nov 2026) for the rigged figures, whose skin weights and five pose clips add about 135 KB to each file; a viewer still fetches only one.",
   "budgets": {
     "js": {
       "measured": 50560,
@@ -22,9 +22,9 @@
       "ceiling": 500
     },
     "figureAssets": {
-      "measured": 2546532,
+      "measured": 2817280,
       "headroomPercent": 5,
-      "ceiling": 2680000
+      "ceiling": 2960000
     }
   }
 }

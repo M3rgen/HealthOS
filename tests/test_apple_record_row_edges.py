@@ -83,7 +83,7 @@ def test_a_summarized_night_without_a_total_sums_its_stages():
     }
     ((model, values),) = candidate_rows(hae_metric("sleep_analysis", "hr", point))
     assert model is SleepSession
-    assert values["duration_seconds"] == Decimal(5.5 * 3600)
+    assert values["duration_seconds"] == Decimal.from_float(5.5 * 3600)
     no_stages = {"sleepStart": stamp(T), "sleepEnd": stamp(T + timedelta(hours=8)), "inBed": 8}
     ((_, empty),) = candidate_rows(hae_metric("sleep_analysis", "hr", no_stages))
     assert empty["duration_seconds"] is None

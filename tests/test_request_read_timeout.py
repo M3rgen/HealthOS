@@ -146,6 +146,7 @@ async def test_sqlite_adapter_sends_no_control_sql(sessions):
         "/api/sync/coverage?start_date=2026-11-01&end_date=2026-11-01&timezone=UTC",
         "/api/sync/reconciliation",
         "/api/devices",
+        "/api/identity/rules",
         "/api/settings/appearance",
         "/api/settings/display",
         "/api/demo",

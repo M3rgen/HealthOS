@@ -2,8 +2,8 @@
 # Encrypted, timestamped PostgreSQL backup for the Compose deployment.
 #
 # Runs on the Docker host (systemd timer: deploy/systemd/healthos-backup.timer).
-# The Compose `backup` profile streams `pg_dump --format=custom` to stdout and
-# this script encrypts the stream before anything touches the disk.
+# The script encrypts a custom-format pg_dump stream before it reaches disk.
+# The bundled PostgreSQL deployment also gets a same-snapshot inventory when available.
 #
 # Encryption key (never in .env, never next to the backups):
 #   1. BACKUP_AGE_RECIPIENT=age1...  -> age, public key only on the host (preferred)
@@ -42,6 +42,41 @@ set -euo pipefail
 umask 077
 # Host-side helpers must also work with a read-only source tree.
 export PYTHONDONTWRITEBYTECODE=1
+
+# Keep settings in the shell, but export only host runtime settings by default.
+# Compose gets the caller's interpolation inputs, including custom override variables.
+compose_exports=()
+while IFS= read -r name; do
+  case "$name" in
+    PATH | HOME | TMPDIR | LANG | LC_ALL | LC_CTYPE | TZ | PYTHONDONTWRITEBYTECODE) ;;
+    *) compose_exports+=("$name"); export -n "${name:?}" ;;
+  esac
+done < <(compgen -e)
+while IFS= read -r name; do
+  export -nf "${name:?}"
+done < <(compgen -A function)
+
+with_compose_environment() (
+  for name in ${compose_exports[@]+"${compose_exports[@]}"}; do
+    export "${name:?}"
+  done
+  if [ -n "${COMPOSE_FILE:-}" ]; then export COMPOSE_FILE; fi
+  "$@"
+)
+
+compose_inputs() {
+  local name
+  for name in ${compose_exports[@]+"${compose_exports[@]}"} COMPOSE_FILE; do
+    if [ -n "${!name+set}" ]; then printf '%s=%s\0' "$name" "${!name}"; fi
+  done
+}
+
+encrypt_stream() (
+  for name in GNUPGHOME GPG_TTY TERM XDG_CONFIG_HOME XDG_RUNTIME_DIR; do
+    if [ -n "${!name+set}" ]; then export "${name:?}"; fi
+  done
+  "${encrypt[@]}"
+)
 
 # shellcheck source=scripts/backup_env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/backup_env.sh"
@@ -124,7 +159,7 @@ if [ ! -e "$key_file" ]; then
 fi
 recipient="${BACKUP_AGE_RECIPIENT:-$(backup_env_value BACKUP_AGE_RECIPIENT)}"
 compose_file="$(backup_env_value COMPOSE_FILE)"
-if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$compose_file" ]; then export COMPOSE_FILE="$compose_file"; fi
+if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$compose_file" ]; then COMPOSE_FILE="$compose_file"; fi
 
 # The unit creates ./backups mode 700 owned by root and backup.env is mode 600, so a Docker-group
 # account cannot back up: rerun as root (the unit runs as root too) rather than fail half-way.
@@ -142,6 +177,10 @@ if [ "$(id -u)" != 0 ]; then
     blocked="$status_dir is writable only by root"
   fi
   if [ -n "$blocked" ]; then
+    if [ "${1:-}" = --pinned-handoff ]; then
+      echo "backup: $blocked; pinned recovery backup stopped / Sabitlenmiş kurtarma yedeği durdu." >&2
+      exit 1
+    fi
     echo "backup: $blocked; rerunning with sudo (the timer runs as root too)." >&2
     command -v sudo >/dev/null || {
       echo "backup: sudo is not installed; rerun this script as root." >&2
@@ -166,6 +205,8 @@ retention_label="never"
 pruned_count=0
 failure_reason=""
 status_written=0
+dump_published=0
+snapshot_pid=""
 
 json_string() {
   printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037')"
@@ -264,9 +305,12 @@ write_status() {
 
 on_exit() {
   local rc=$?
+  if [ "$rc" -ne 0 ] && [ -n "$snapshot_pid" ]; then
+    kill -TERM "$snapshot_pid" 2>/dev/null || true
+  fi
   [ -z "$partial" ] || rm -f "$partial"
   [ -z "$status_partial" ] || rm -f "$status_partial"
-  if [ "$rc" -ne 0 ] && [ "$status_written" = 0 ]; then
+  if [ "$rc" -ne 0 ] && [ "$status_written" = 0 ] && [ "$dump_published" = 0 ]; then
     write_status failure "${failure_reason:-backup.sh exited with status $rc}"
   fi
 }
@@ -375,36 +419,71 @@ if [ "$required_bytes" -gt 0 ]; then
   fi
 fi
 
+record_success() {
+  dump_published=1
+  size_bytes="$(wc -c <"$output" | tr -d ' ')"
+  # Opt-in and only after publication. Count successful dump unlinks, including
+  # when companion cleanup needs a later retry.
+  if [ -n "$retention_days" ]; then
+    pruned_count="$(backup_python "$ROOT/scripts/backup_files.py" prune "$output" "$retention_days")" \
+      || pruned_count=0
+    if [ "$pruned_count" -gt 0 ]; then
+      echo "backup: BACKUP_RETENTION_DAYS=$retention_days deleted $pruned_count old dump(s)" >&2
+    fi
+  fi
+  free_after="$(free_bytes_of "$backup_dir" || true)"
+  write_status success "backup written"
+}
+
+snapshot_job() {
+  local result=0
+  backup_python "$ROOT/scripts/backup_files.py" create "$output" --snapshot "$stamp" \
+    ${compose_env[@]+"${compose_env[@]}"} -- "${encrypt[@]}" < <(compose_inputs) || result=$?
+  printf 'status:%s\0' "$result"
+}
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 output="$backup_dir/health-$stamp.dump.$method"
-partial="$(backup_python "$ROOT/scripts/backup_files.py" create "$output")" \
-  || fail "cannot allocate a private encrypted dump file"
-
-if ! docker compose ${compose_env[@]+"${compose_env[@]}"} --profile backup run --rm -T backup \
-  | backup_python "$ROOT/scripts/backup_files.py" check-stream \
-  | "${encrypt[@]}" >"$partial"; then
-  fail "pg_dump failed or was empty, or encryption failed; no backup was written"
-fi
-[ -s "$partial" ] || fail "encrypted dump is empty; no backup was written"
-output="$(backup_python "$ROOT/scripts/backup_files.py" publish "$partial" "$output")" \
-  || fail "cannot publish encrypted dump; existing backups were preserved"
-partial=""
-size_bytes="$(wc -c <"$output" | tr -d ' ')"
-
-# Opt-in retention: only after a successful new backup, only health-* dumps
-# (including legacy plaintext ones). Off by default.
-if [ -n "$retention_days" ]; then
-  pruned="$(find "$backup_dir" -maxdepth 1 -type f \
-    \( -name 'health-*.dump' -o -name 'health-*.dump.age' -o -name 'health-*.dump.gpg' \) \
-    ! -path "$output" -mtime "+$retention_days" -print -delete)"
-  if [ -n "$pruned" ]; then
-    printf '%s\n' "$pruned" >&2
-    pruned_count="$(printf '%s\n' "$pruned" | wc -l | tr -d ' ')"
-    echo "backup: BACKUP_RETENTION_DAYS=$retention_days deleted $pruned_count old dump(s)" >&2
-  fi
-fi
-
-free_after="$(free_bytes_of "$backup_dir" || true)"
-write_status success "backup written"
+exec 3< <(snapshot_job)
+IFS= read -r -d '' snapshot_event <&3 || fail "cannot allocate a private encrypted dump file"
+case "$snapshot_event" in
+  published)
+    IFS= read -r -d '' output <&3
+    IFS= read -r -d '' snapshot_pid <&3
+    record_success
+    kill -USR1 "$snapshot_pid" 2>/dev/null || true
+    if IFS= read -r -d '' final_output <&3 && [[ "$final_output" == path:* ]]; then
+      if [ "${final_output#path:}" != "$output" ]; then
+        output="${final_output#path:}"
+        write_status success "backup written"
+      fi
+    else
+      echo "backup: inventory unavailable / yedek envanteri oluşturulamadı" >&2
+    fi
+    snapshot_pid=""
+    ;;
+  fallback)
+    IFS= read -r -d '' partial <&3
+    if [ "${1:-}" = --pinned-handoff ]; then
+      fail "verified snapshot required / doğrulanabilir anlık görüntü gerekli"
+    fi
+    if ! with_compose_environment docker compose ${compose_env[@]+"${compose_env[@]}"} --profile backup run --rm -T backup \
+      | backup_python "$ROOT/scripts/backup_files.py" check-stream \
+      | encrypt_stream >"$partial"; then
+      fail "pg_dump failed or was empty, or encryption failed; no backup was written"
+    fi
+    [ -s "$partial" ] || fail "encrypted dump is empty; no backup was written"
+    output="$(backup_python "$ROOT/scripts/backup_files.py" publish "$partial" "$output")" \
+      || fail "cannot publish encrypted dump; existing backups were preserved"
+    partial=""
+    record_success
+    ;;
+  status:3) fail "cannot publish encrypted dump; existing backups were preserved" ;;
+  status:4) fail "encrypted dump is empty; no backup was written" ;;
+  status:6) fail "pg_dump failed or was empty, or encryption failed; no backup was written" ;;
+  status:130 | status:143) exit "${snapshot_event#status:}" ;;
+  *) fail "cannot allocate a private encrypted dump file" ;;
+esac
+exec 3<&-
 echo "backup: wrote $output ($size_bytes bytes); free space in $backup_dir: $(human "${free_after:-0}")" >&2
 echo "$output"

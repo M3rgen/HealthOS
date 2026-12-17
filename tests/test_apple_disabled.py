@@ -7,6 +7,7 @@ import httpx
 from derived_records import sleep, store
 from identity_records import fitbit, phone, steps
 from sqlalchemy import func, select
+from support.selection_oracle import KeyedOracle
 
 from app import main
 from app.core.config import Settings, get_settings
@@ -87,6 +88,19 @@ async def test_apple_disabled_keeps_the_google_relay_and_existing_status(
     )
     [day] = dashboard["days"]
     [daily_day] = daily["days"]
+    selection = daily_day.pop("selection")
+    assert selection["steps"]["selected"] == {"source": "HEALTH_KIT", "provider": "GOOGLE"}
+    assert selection["steps"]["value"] == day["steps"]
+    assert selection["steps"]["evidence"]["count"] == 1
+    for metric, details in day["sources"].items():
+        if day[metric] is not None:
+            selected = details.pop("selected")
+            assert len(selected.pop("observation_id")) == 64
+            # P07/P08 (D3-A): Umay receives the keyed tag of the dashboard's plain digest.
+            plain = selected.pop("evidence_digest")
+            assert selected == selection[metric]["selected"]
+            tag = selection[metric]["evidence"]["digest"]
+            assert KeyedOracle(get_settings()).digest(plain) == tag
     assert day == daily_day
     assert day["steps"] == dashboard["charts"]["steps"][9] == 317
     assert day["sleep_seconds"] == 0

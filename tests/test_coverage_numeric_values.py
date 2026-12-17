@@ -18,6 +18,7 @@ from support.coverage_fixtures import PATH, QUERY, daily, fetch, query
 from support.coverage_fixtures import api as api
 from support.coverage_fixtures import archive as archive
 from support.postgres_reads import read_statements
+from support.umay_sources import as_plain
 from test_google_platform_daily import project
 
 from app.google_health.data_types import REGISTRY
@@ -112,6 +113,9 @@ async def test_final_unit_presence_preserves_archive(
     present = value in (0, "-0", "0e99999", "1234.56789", "5e-321", "1e308") or (
         value in ("1e309", 10**309) if kind == "height" else value == "5e-324"
     )
+    # A1 requires positive daily scalar values and allows eligible equivalent aliases.
+    if kind.startswith("daily-") and value in (0, "-0", "0e99999", "-1e-999999", "-1e999999"):
+        present = bool(fallback)
     async with sessions() as session:
         before = await snapshot(session)
         versions = (await session.scalars(select(RawHealthDataVersion))).all()
@@ -139,7 +143,9 @@ async def test_invalid_correction_keeps_other_valid_record_on_same_day(
     archive, api, sessions, kind, field, fallback, source
 ):
     seed = measurement(kind, field, 1234, fallback)
-    neighbor = measurement(kind, field, "0", fallback, "neighbor", source)
+    neighbor = measurement(
+        kind, field, 59 if kind.startswith("daily-") else "0", fallback, "neighbor", source
+    )
     await store(sessions, kind, seed, neighbor)
     current = measurement(kind, field, "NaN", fallback)
     await store(sessions, kind, current)
@@ -147,7 +153,8 @@ async def test_invalid_correction_keeps_other_valid_record_on_same_day(
         before = await snapshot(session)
     card, report = await reports(sessions, api, kind)
     assert_values(card, report, 1, 1)
-    assert card["source_regimes"] == report["source_regimes"]
+    # Umay names each source by its keyed label (P12a round 13); put back, the dashboard's.
+    assert await as_plain(sessions, card["source_regimes"]) == report["source_regimes"]
     assert card["source_regimes"][0]["platform"] == source["platform"]
     async with sessions() as session:
         assert await snapshot(session) == before
@@ -195,12 +202,21 @@ async def test_excluded_invalid_values_are_not_counted_twice(
         ("daily-oxygen-saturation", "percentage", "average"),
     ],
 )
-@pytest.mark.parametrize("value,present", [("sNaN", False), ("not numeric", True)])
-async def test_raw_daily_field_selection_precedes_validation(
-    sessions, archive, kind, preferred, fallback, value, present
+@pytest.mark.parametrize(
+    "value,alternate,present",
+    [
+        ("sNaN", 58, False),
+        ("not numeric", 58, True),
+        ("not numeric", 0, False),
+        (-1, 58, True),
+        (0, 58, True),
+    ],
+)
+async def test_raw_daily_field_selection_preserves_the_numeric_barrier(
+    sessions, archive, kind, preferred, fallback, value, alternate, present
 ):
     day = START.date()
-    await archive(daily(kind, "priority", day, {preferred: value, fallback: "0"}))
+    await archive(daily(kind, "priority", day, {preferred: value, fallback: alternate}))
     metric = (await read_health(sessions, query(day, day, data_type=kind)))["metrics"][0]
     assert metric["value_days"] == metric["sampling"]["sample_count"] == int(present)
     assert metric["exclusions"]["invalid_shape"] == int(not present)

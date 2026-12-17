@@ -68,6 +68,7 @@ def application_sessions(admin, application, runtime):
             f"GRANT SELECT, INSERT ON public.plugin_audit, public.plugin_versions TO {runtime}"
         )
         c.exec_driver_sql(f"GRANT SELECT ON public.plugin_settings TO {runtime}")
+        c.exec_driver_sql(f"GRANT SELECT, UPDATE ON public.plugin_read_source_grants TO {runtime}")
     engine = create_async_engine(application.url.set(drivername="postgresql+asyncpg"))
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 

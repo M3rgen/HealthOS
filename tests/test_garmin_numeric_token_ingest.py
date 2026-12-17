@@ -7,17 +7,29 @@ readers are safe only while the archive cannot hold a number beyond float range 
 integer beyond that limit. This pins that boundary at the HTTP decoder and the writer.
 """
 
+from dataclasses import replace
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from garmin_records import record_page
 from sqlalchemy import select
+from support import pg_backend
+from test_garmin_normalize import DAY, NOW
 from test_garmin_pull import STEPS_4_DAYS, TODAY, Clock, service
 from test_garmin_pull import fake as fake
 from test_garmin_pull import key_file as key_file
 
+from app.core.config import Settings
+from app.core.normalization import payload_hash
+from app.garmin.client import decode_response_body
 from app.models.garmin import GarminApiResponse, GarminRawRecord
+from app.services.providers import garmin_readers
 from app.services.providers.garmin_daily_summary import daily_summaries
+from app.services.providers.garmin_ingestion import GarminSource
+from app.services.providers.garmin_kinds import BY_NAME
+from app.services.providers.garmin_normalize import normalize_window
 
 FIRST = TODAY - timedelta(days=3)
 KEPT = b'{"calendarDate":"%s","totalSteps":10,"totalDistance":1.7976931348623157e308}' % (
@@ -68,3 +80,46 @@ async def test_an_integer_beyond_the_decoder_limit_refuses_the_whole_response(
     async with sessions() as session:
         assert (await session.scalars(select(GarminRawRecord.id))).all() == []
         assert raw in (await session.scalars(select(GarminApiResponse.body))).all()
+
+
+@pytest.mark.parametrize("number_text,zero", [(b"1e-1000", 0.0), (b"-1e-1000", -0.0)])
+async def test_binary64_underflow_number_arrives_as_zero_garmin(sessions, number_text, zero):
+    """A JSON number below binary64 range is archived as zero (a documented limit)."""
+    sources = {
+        "steps": ("totalSteps", b"[%s]"),
+        "heart-rate": ("restingHeartRate", b"%s"),
+        "hrv-summaries": ("lastNightAvg", b'{"hrvSummaries": [%s]}'),
+        "spo2": ("averageSpO2", b"%s"),
+    }
+    source = GarminSource(Settings(_env_file=None), sessions, clock=lambda: NOW)
+    async with sessions.begin() as session:
+        for kind, (member, envelope) in sources.items():
+            record = b'{"calendarDate": "%s", "%s": %s}' % (
+                str(DAY).encode(),
+                member.encode(),
+                number_text,
+            )
+            response = envelope % record
+            stream = BY_NAME[kind]
+            records = stream.records(decode_response_body(response))
+            assert repr(records[0][member]) == repr(zero)
+            page = record_page(kind, records, NOW)
+            (exchange,) = page.exchanges
+            await source.store_raw(
+                session, stream, replace(page, exchanges=[replace(exchange, body=response)])
+            )
+        await normalize_window(session, DAY, DAY)
+    async with sessions() as session:
+        rows = (await session.scalars(select(GarminRawRecord))).all()
+        assert sorted(row.kind for row in rows) == sorted(sources)
+        for row in rows:
+            member, _ = sources[row.kind]
+            # jsonb canonicalizes signed zero after the page writer hashes the raw record.
+            archived = 0.0 if pg_backend.BACKEND == "postgres" else zero
+            assert repr(row.body[member]) == repr(archived)
+            assert row.body_sha256 == payload_hash({**row.body, member: zero})
+        metrics = ("steps", "resting_bpm", "hrv_ms", "spo2")
+        days = await garmin_readers.daily_values(
+            session, DAY, DAY, ZoneInfo("UTC"), metrics=metrics
+        )
+        assert days == {DAY: {"steps": 0}}

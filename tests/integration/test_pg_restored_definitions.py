@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
-from support.migration_chain import PLUGIN_SENDING
+from support.migration_chain import APPLE_TABLES, PLUGIN_SENDING
 
 from app.db.guards import definitions
 from app.models.identity_constants import GUARDED_TABLES
@@ -153,8 +153,10 @@ def test_apple_upgrade_preserves_evidence_and_requires_resolved_revision(
                 text(
                     "SELECT tgname, tgenabled = 'A' FROM pg_trigger t JOIN pg_class c "
                     "ON c.oid = t.tgrelid "
-                    "WHERE starts_with(c.relname, 'apple_') AND NOT tgisinternal"
-                )
+                    "WHERE c.relnamespace = 'public'::regnamespace "
+                    "AND c.relname::text = ANY(:tables) AND NOT tgisinternal"
+                ),
+                {"tables": sorted(APPLE_TABLES)},
             ).all()
         assert sorted(triggers) == [
             ("apple_payloads_append_only", True),

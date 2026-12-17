@@ -6,11 +6,17 @@ session time zone (see conftest) this proves records land on the right civil day
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
+import json
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 
+from app.api.dashboard import ExportColumns, export
+from app.core.config import Settings
 from app.google_health.data_types import REGISTRY
 from app.models.state import RawHealthData
 from app.services.archive.storage import store_records
@@ -115,3 +121,44 @@ async def test_local_midnight_and_source_deleted_exclusion(pg_sessions) -> None:
     aug_2, aug_1 = valid_only["days"]
     assert (aug_1["steps"], aug_2["steps"]) == (130, 230)
     assert aug_2["resting_bpm"] is None
+
+
+async def test_csv_provenance_preserves_postgresql_window_and_plan(pg_sessions) -> None:
+    day = date(2026, 8, 2)
+    async with pg_sessions.begin() as session:
+        await store_records(
+            session,
+            REGISTRY["sleep"],
+            [
+                sleep("previous", "2026-08-01T14:00:00Z", "2026-08-01T20:59:59Z"),
+                sleep("midnight", "2026-08-01T21:00:00Z", "2026-08-02T03:00:00Z"),
+                sleep("overlap", "2026-08-02T02:00:00Z", "2026-08-02T04:00:00Z"),
+            ],
+        )
+    settings = Settings(_env_file=None, app_env="test", healthos_sources="google")
+    async with pg_sessions() as session:
+        normal = await export(1, day, ZONE, session, settings)
+        provenance = await export(
+            1, day, ZONE, session, settings, columns=ExportColumns(provenance=True)
+        )
+        traced = await export(1, day, ZONE, session, settings, columns=ExportColumns(evidence=True))
+        assert await session.scalar(text("SHOW plan_cache_mode")) == "force_custom_plan"
+        contributors = await session.execute(
+            select(RawHealthData.id, RawHealthData.payload_hash).where(
+                RawHealthData.google_data_point_id.in_(
+                    [f"{PREFIX}/sleep/dataPoints/{name}" for name in ("midnight", "overlap")]
+                )
+            )
+        )
+        ids = sorted(f"raw.google.{key}.{sha}" for key, sha in contributors)
+        expected = hashlib.sha256(json.dumps(["set", 1, ids], separators=(",", ":")).encode())
+    [original] = csv.DictReader(io.StringIO(normal.body.decode("utf-8-sig")))
+    [with_origins] = csv.DictReader(io.StringIO(provenance.body.decode("utf-8-sig")))
+    [row] = csv.DictReader(io.StringIO(traced.body.decode("utf-8-sig")))
+    assert json.loads(row.pop("evidence_digest"))["sleep_seconds"] == expected.hexdigest()
+    assert len(ids) == 2
+    assert row == with_origins
+    assert json.loads(row.pop("source"))["sleep_seconds"] == "GOOGLE"
+    assert json.loads(row.pop("provider"))["sleep_seconds"] == "GOOGLE"
+    assert row == original and row["date"] == str(day)
+    assert float(row["sleep_seconds"]) == 7 * 3600

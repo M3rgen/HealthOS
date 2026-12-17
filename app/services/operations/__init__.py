@@ -1,8 +1,7 @@
 """Public operations service modules, loaded only when requested."""
 
 from importlib import import_module
-from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from . import (
@@ -25,6 +24,7 @@ if TYPE_CHECKING:
         plugin_process,
         plugin_process_limits,
         plugin_process_watch,
+        plugin_read_sources,
         plugin_registry,
         plugin_restart,
         plugin_send_payload,
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         profile,
         settings,
     )
+    from .plugin_read_sources import read_source_bearers as read_source_bearers
 
 __all__ = [
     "backup_files",
@@ -62,6 +63,7 @@ __all__ = [
     "plugin_process",
     "plugin_process_limits",
     "plugin_process_watch",
+    "plugin_read_sources",
     "plugin_registry",
     "plugin_restart",
     "plugin_send_payload",
@@ -80,7 +82,12 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> ModuleType:
+_CONTRACT = {"read_source_bearers": "plugin_read_sources"}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _CONTRACT:
+        return getattr(import_module(f"{__name__}.{_CONTRACT[name]}"), name)
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module = import_module(f"{__name__}.{name}")

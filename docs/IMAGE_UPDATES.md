@@ -4,12 +4,12 @@ HealthOS frontend build image, resolved 2026-11-24:
 `node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9`.
 Node is used only during compilation; the production runtime remains Python.
 
-Resolved multi-architecture manifest-list digests recorded on 2026-08-25 (Python: 2026-11-08; uv: 2026-11-24):
+Resolved multi-architecture manifest-list digests recorded on 2026-08-25 (Python and uv: 2026-12-03):
 
 | Component | Pinned reference |
 | --- | --- |
-| Python | `python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df` |
-| uv build tool | `ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d` |
+| Python | `python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
+| uv build tool | `ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb` |
 | PostgreSQL/backup | `postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193` |
 | Caddy | `caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648` |
 

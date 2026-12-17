@@ -35,17 +35,17 @@ def test_clipped_transition_edges_progress_at_microsecond_resolution(
     # Bound iteration explicitly: a stuck microsecond edge fails without hanging.
     terms = list(islice(allocation.hourly_terms(ZoneInfo(zone_name)), 4))
     assert 1 <= len(terms) <= 2
-    expected = defaultdict(float)
+    expected = defaultdict(int)
     if left < 0:
-        expected[before] += -left / 1e6
+        expected[before] += -left
     if right > 0:
-        expected[after] += right / 1e6
-    durations = defaultdict(float)
+        expected[after] += right
+    durations = defaultdict(int)
     for local, (count, duration, divisor) in terms:
-        assert count == 120 and divisor == 7200 and duration > 0
+        assert count == 120 and divisor == 7_200_000_000 and duration > 0
         durations[local.hour] += duration
     assert dict(durations) == dict(expected)
-    assert sum(durations.values()) == (stop - start).total_seconds()
+    assert sum(durations.values()) == right - left
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -89,8 +89,8 @@ def test_fractional_offsets_and_microsecond_hour_edges(zone_name):
     allocation = StepWindow(start, stop, 2, start, stop)
     terms = list(islice(allocation.hourly_terms(zone), 4))
     assert [(local.hour, term) for local, term in terms] == [
-        (0, (2, 1e-6, 2e-6)),
-        (1, (2, 1e-6, 2e-6)),
+        (0, (2, 1, 2)),
+        (1, (2, 1, 2)),
     ]
 
 
@@ -98,7 +98,7 @@ def test_clipped_datetime_limit_does_not_add_beyond_stop():
     stop = datetime.max.replace(tzinfo=UTC)
     start = stop - timedelta(microseconds=1)
     terms = list(StepWindow(start, stop, 1, start, stop).hourly_terms(ZoneInfo("UTC")))
-    assert len(terms) == 1 and terms[0][1] == (1, 1e-6, 1e-6)
+    assert len(terms) == 1 and terms[0][1] == (1, 1, 1)
 
 
 def test_hour_split_probes_are_bounded_without_scanning_seconds():

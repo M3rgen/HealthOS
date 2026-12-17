@@ -7,6 +7,7 @@ from decimal import Context, Decimal, DecimalException, localcontext
 from typing import Any
 
 from app.core import normalization as numeric
+from app.core.daily_operands import sleep_operand
 from app.core.records import RecordType
 from app.parsers.common import (
     device_name,
@@ -14,7 +15,12 @@ from app.parsers.common import (
     source_id,
     temporal,
 )
-from app.parsers.google_daily import daily_spo2
+from app.parsers.google_daily import (
+    DAILY_SPO2_FIELDS,
+    daily_spo2,
+    daily_steps,
+    first_projection_operand,
+)
 from app.parsers.sleep import nonnegative_sleep_duration, sleep_period_seconds, sleep_stages
 
 
@@ -98,15 +104,16 @@ def _heart_rate(kind: str, payload: dict, common: dict, start: datetime) -> Norm
 def _heart_rate_variability(
     kind: str, payload: dict, common: dict, start: datetime
 ) -> NormalizedRecord | None:
-    rmssd = numeric.first_number(
-        payload,
-        (
-            "rootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "averageHeartRateVariabilityMilliseconds",
-            "deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "rmssd",
-        ),
+    fields = (
+        "rootMeanSquareOfSuccessiveDifferencesMilliseconds",
+        "averageHeartRateVariabilityMilliseconds",
+        "deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds",
+        "rmssd",
     )
+    if kind == "daily-heart-rate-variability":
+        rmssd = first_projection_operand(payload, fields)
+    else:
+        rmssd = numeric.first_number(payload, fields)
     return NormalizedRecord(
         "HeartRateVariability",
         {**common, "timestamp": start, "rmssd": rmssd, "metrics": payload},
@@ -118,10 +125,11 @@ def _oxygen_saturation(
 ) -> NormalizedRecord | None:
     if kind == "daily-oxygen-saturation":
         _, supplied = daily_spo2(payload)
-        # Validate before SQL rounding; a tiny negative must not become zero.
-        spo2 = numeric.number(supplied)
-        if spo2 is not None and spo2 < 0:
-            return None
+        spo2 = supplied
+        if spo2 is None:
+            # Keep the original zero projection as evidence when no alias qualifies.
+            previous = first_projection_operand(payload, DAILY_SPO2_FIELDS)
+            spo2 = previous if previous is not None and previous >= 0 else None
     else:
         spo2 = numeric.first_number(payload, ("percentage", "spo2", "averagePercentage", "average"))
     return (
@@ -132,13 +140,8 @@ def _oxygen_saturation(
 
 
 def _steps(payload: dict, common: dict, start: datetime, end: datetime) -> NormalizedRecord | None:
-    count = numeric.first_number(payload, ("count", "countSum", "steps"))
-    # Validate the selected Decimal before SQL scale rounding can turn a tiny
-    # negative into zero. Do not retry aliases; a correction may retain an old
-    # normalized row as evidence, but must not supply a new measurement.
-    if count is None:
-        return None
-    if count < 0:
+    _, count = daily_steps(payload)
+    if count is None or end <= start:
         return None
     return NormalizedRecord(
         "Steps", {**common, "start_time": start, "end_time": end, "count": count}
@@ -146,11 +149,7 @@ def _steps(payload: dict, common: dict, start: datetime, end: datetime) -> Norma
 
 
 def _sleep(payload: dict, common: dict, start: datetime, end: datetime) -> NormalizedRecord | None:
-    summary = payload.get("summary")
-    if isinstance(summary, dict):
-        asleep = numeric.number(summary.get("minutesAsleep"))
-        if asleep is not None:
-            nonnegative_sleep_duration(asleep)
+    efficiency = _sleep_efficiency(payload)
     stages = sleep_stages(payload, strict=True)
     return NormalizedRecord(
         "SleepSession",
@@ -158,13 +157,13 @@ def _sleep(payload: dict, common: dict, start: datetime, end: datetime) -> Norma
             **common,
             "start_time": start,
             "end_time": end,
-            "duration_seconds": sleep_period_seconds(payload, start, end)[0],
+            "duration_seconds": sleep_period_seconds(payload, start, end, for_storage=True)[0],
             "deep_sleep_seconds": stages.get("deep"),
             "light_sleep_seconds": stages.get("light"),
             "rem_sleep_seconds": stages.get("rem"),
             # A measured zero is kept: only a missing stage is unknown.
             "awake_seconds": stages["awake"] if "awake" in stages else stages.get("wake"),
-            "efficiency": _sleep_efficiency(payload),
+            "efficiency": efficiency,
         },
     )
 
@@ -198,7 +197,7 @@ def _exercise(
 def _resting_heart_rate(
     kind: str, payload: dict, common: dict, start: datetime
 ) -> NormalizedRecord | None:
-    bpm = numeric.number(payload.get("beatsPerMinute"))
+    bpm = first_projection_operand(payload, ("beatsPerMinute",))
     metadata = payload.get("dailyRestingHeartRateMetadata", {})
     return (
         NormalizedRecord(
@@ -362,8 +361,10 @@ def _sleep_efficiency(payload: dict) -> Decimal | None:
     summary = payload.get("summary", {})
     if not isinstance(summary, dict):
         return None
-    asleep = numeric.number(summary.get("minutesAsleep"))
-    period = numeric.number(summary.get("minutesInSleepPeriod"))
+    asleep = sleep_operand(summary.get("minutesAsleep"), allow_binary64_overflow=True)
+    if asleep is not None:
+        nonnegative_sleep_duration(asleep)
+    period = sleep_operand(summary.get("minutesInSleepPeriod"), allow_binary64_overflow=True)
     if asleep is None or period is None or period == 0:
         return None
     try:

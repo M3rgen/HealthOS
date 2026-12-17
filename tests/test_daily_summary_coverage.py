@@ -27,13 +27,15 @@ async def test_negative_summary_is_invalid_at_its_source_and_recovers(
         assert response.status_code == 200, response.text
         report = response.json()["types"][0]
         umay = coverage_of(await call(sessions, "coverage", data_type=kind), key)
-        assert report["days"][0]["has_value"] is (value != negative)
+        # A1 requires positive daily scalars, including after a raw correction.
+        present = value in (60, "1e-100", "1e100")
+        assert report["days"][0]["has_value"] is present
         assert report["days"][0]["retrieval"] == "completed_with_records"
-        assert umay["value_days"] == umay["sampling"]["sample_count"] == int(value != negative)
+        assert umay["value_days"] == umay["sampling"]["sample_count"] == int(present)
         assert (
             umay["exclusions"]["invalid_shape"]
             == report["exclusions"]["invalid_shape"]
-            == int(value == negative)
+            == int(not present)
         )
         async with sessions() as session:
             assert await snapshot(session) == before
@@ -49,9 +51,14 @@ async def test_negative_summary_is_invalid_at_its_source_and_recovers(
         summary(kind, "phone", source=PHONE, **{fields[0]: 80}),
     )
     metric = coverage_of(await call(sessions, "coverage", data_type=kind), key)
-    assert metric["exclusions"]["invalid_shape"] == 1
-    assert metric["sampling"]["sample_count"] == metric["value_days"] == 1
-    assert [r["platform"] for r in metric["source_regimes"]] == ["HEALTH_KIT"]
+    # A1 permits equivalent HRV and oxygen aliases after a rejected sign.
+    fallback = key != "resting_bpm"
+    assert metric["exclusions"]["invalid_shape"] == int(not fallback)
+    assert metric["sampling"]["sample_count"] == 1 + int(fallback)
+    assert metric["value_days"] == 1
+    assert sorted(r["platform"] for r in metric["source_regimes"]) == (
+        ["FITBIT", "HEALTH_KIT"] if fallback else ["HEALTH_KIT"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -62,31 +69,39 @@ async def test_negative_summary_is_invalid_at_its_source_and_recovers(
     ],
 )
 @pytest.mark.parametrize(
-    "first", [-5, "-1e-999999", "NaN", "sNaN", "-Infinity", "1e1000", 91, "broken", "missing"]
+    "first,expected",
+    [
+        (-5, 95),
+        ("-1e-999999", 95),
+        (0, 95),
+        ("-0", 95),
+        ("NaN", None),
+        ("sNaN", None),
+        ("-Infinity", None),
+        ("1e1000", None),
+        (91, 91),
+        ("broken", 95),
+        ("missing", 95),
+    ],
 )
-async def test_an_alias_never_rescues_a_rejected_field_in_any_reader(
-    sessions, monkeypatch, kind, key, primary, alias, first
+async def test_sign_and_zero_allow_an_alias_but_numeric_barriers_do_not(
+    sessions, monkeypatch, kind, key, primary, alias, first, expected
 ):
-    """The dashboard, coverage, the canonical day and Umay judge one record alike.
-
-    A rejected number (negative or nonfinite) keeps the alias out; only a missing
-    or non-numeric field falls through to it (maintainer, 2026-11-13)."""
     fields = {primary: first, alias: 91 if first == 91 else 95}
     if first == "missing":
         del fields[primary]
     await store(sessions, kind, summary(kind, **fields))
-    expected = {91: 91, "broken": 95, "missing": 95}.get(first)
     day, _ = await project(sessions, monkeypatch)
     umay = await call(sessions, "baseline", metric=key, end_date=str(DAY + timedelta(days=1)))
     [stream] = streams(await read(sessions), key)
     assert day[key] == stream["value"] == umay["summaries"][0]["value"] == expected
     observed = sorted(o["field"] for o in stream["observations"])
     assert observed == sorted(
-        [alias if first in ("missing", "broken") else primary]
+        [alias if expected == 95 else primary]
         if key == "spo2"
         else [alias]
         if first == "missing"
-        else [primary, alias][: 1 + (first in (91, "broken"))]
+        else [primary, alias][: 1 + (expected is not None)]
     )
     metric = coverage_of(await call(sessions, "coverage", data_type=kind), key)
     assert metric["value_days"] == int(expected is not None)

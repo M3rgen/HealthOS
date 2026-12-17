@@ -3,12 +3,15 @@
 import json
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from derived_records import DAY
 from support.input_latency import raw_rows, synthetic_session
 
+from app.core.daily_operands import exact_json_loads
+from app.core.normalization import canonical_json
 from app.services.interpretation import interpretation_inputs as inputs
 from app.services.shared.query_ranges import CivilDateRange
 
@@ -56,7 +59,8 @@ async def test_worker_canonical_utf8_budget_rejection_propagates(monkeypatch):
     rows = raw_rows(1)
     session, _ = synthetic_session(rows)
     payload = rows[0].raw_json
-    byte_size = len(inputs.canonical_json(payload).encode())
+    monkeypatch.setattr(inputs, "set_committed_value", setattr)
+    byte_size = len(canonical_json(payload).encode())
     monkeypatch.setattr(inputs, "MAX_INPUT_BYTES", byte_size - 1)
     with pytest.raises(inputs.BudgetError, match="input_budget_exceeded"):
         await inputs.load_inputs(session, {"steps"}, dates=CivilDateRange(DAY, DAY, "UTC"))
@@ -72,16 +76,23 @@ def test_44000_database_rows_hydrate_in_batches_between_loop_yields():
 
 
 @pytest.mark.parametrize("count", [0, 1, 44_000])
-def test_streamed_signature_preserves_canonical_hash_bytes(count):
+def test_streamed_signature_preserves_canonical_hash_bytes(count, monkeypatch):
     signature = {
         "raw": [
             [str(i), {"Türkçe": "ölçüm", "escape": '\\"'}, None, False, 1.25] for i in range(count)
         ],
-        "manual": [],
+        "manual": [
+            [-17, int("9" * 4096), -int("8" * 4300), ["\0", "Türkçe", -0.0, 1.25, True, None]]
+        ],
         "workouts": [],
         "flags": [["1", "mark"], ["2", "unmark"]],
         "devices": [["steps", "synthetic", "cihaz", 1]],
     }
-    assert inputs._signature_hash(
-        {key: iter(rows) for key, rows in signature.items()}
-    ) == inputs.payload_hash(signature)
+    expected = sha256(canonical_json(signature).encode()).hexdigest()
+    retained = canonical_json(signature["manual"][0])
+    with monkeypatch.context() as context:
+        context.setattr(sys, "get_int_max_str_digits", lambda: 640)
+        signature["manual"] = [exact_json_loads(retained, retain_wire_types=True)]
+        assert (
+            inputs._signature_hash({key: iter(rows) for key, rows in signature.items()}) == expected
+        )

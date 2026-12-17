@@ -4,15 +4,22 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import DecimalException
+from decimal import Decimal, DecimalException
+from fractions import Fraction
 from itertools import pairwise
 from typing import Any
 
-from app.core.timeutil import as_utc
+from app.core.daily_operands import finite_sleep_seconds
+from app.core.timeutil import as_utc, microseconds
 from app.models.health import SleepSession
 from app.parsers.common import parse_datetime
-from app.parsers.sleep import sleep_minutes_seconds, sleep_stages
-from app.services.shared import finite_difference, finite_number, finite_sum
+from app.parsers.sleep import (
+    nonnegative_sleep_duration,
+    sleep_duration_operand,
+    sleep_minutes_seconds,
+    sleep_stages,
+)
+from app.services.shared import finite_calculation, finite_number
 
 STAGES = {"awake", "wake", "restless", "asleep", "light", "deep", "rem"}
 
@@ -25,21 +32,40 @@ class SleepTimelineAccumulator:
     stages: list[tuple[datetime, datetime, str]] = field(default_factory=list)
     details: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     reasons: set[str] = field(default_factory=set)
+    supplied: dict[str, list[Decimal | None]] = field(default_factory=lambda: defaultdict(list))
 
     def add(
-        self, row: SleepSession, payload: dict[str, Any] | None, *, tie_breaker: str = ""
+        self,
+        row: SleepSession,
+        payload: dict[str, Any] | None,
+        *,
+        tie_breaker: str = "",
+        admitted: bool = True,
     ) -> None:
         spans, stages, details, reasons = _session_evidence([(row, payload)])
-        self.spans.extend(spans)
-        self.stages.extend(stages)
-        self.details.extend((tie_breaker, detail) for detail in details)
+        if admitted:
+            self.spans.extend(spans)
+            self.stages.extend(stages)
+            for item in details:
+                for label, seconds in item["stage_totals_seconds"].items():
+                    self.supplied["awake" if label == "wake" else label].append(seconds)
+        point = tie_breaker or getattr(row, "google_data_point_id", "") or ""
+        self.details.extend((point, detail) for detail in details)
         self.reasons.update(reasons)
 
     def result(self) -> dict[str, Any]:
-        # Canonical days previously sorted sessions by interval and record ID before
-        # the stable detail sort. Preserve that tie order without retaining records.
-        details = [detail for _, detail in sorted(self.details, key=lambda item: item[0])]
-        return _finish_timeline(self.spans, self.stages, details, self.reasons.copy())
+        details = [detail for _, detail in sorted(self.details, key=_detail_order)]
+        return _finish_timeline(
+            self.spans, self.stages, details, self.reasons.copy(), self.supplied
+        )
+
+
+def _detail_order(entry: tuple[str, dict[str, Any]]) -> tuple:
+    point, detail = entry
+    totals = tuple(
+        (label, value is None, value) for label, value in detail["stage_totals_seconds"].items()
+    )
+    return detail["start"], detail["end"], totals, point
 
 
 def sleep_timeline(
@@ -65,6 +91,7 @@ def _finish_timeline(
     stages: list[tuple[datetime, datetime, str]],
     details: list[dict[str, Any]],
     reasons: set[str],
+    supplied: dict[str, list[Decimal | None]],
 ) -> dict[str, Any]:
     episodes = []
     spans.sort()
@@ -73,9 +100,8 @@ def _finish_timeline(
             episodes[-1][1] = max(episodes[-1][1], right)
         else:
             episodes.append([left, right])
-    details.sort(key=lambda item: (item["start"], item["end"], str(item["stage_totals_seconds"])))
     result = {
-        "sessions": details,
+        "sessions": [_publish_detail(item) for item in details],
         "episodes": [{"start": a.isoformat(), "end": b.isoformat()} for a, b in episodes],
         "timeline": None,
         "reason_codes": sorted(reasons),
@@ -83,45 +109,77 @@ def _finish_timeline(
     cells, totals, unknown, conflict, covered, overlap, session_overlap, gaps = _sweep(
         spans, stages
     )
-    supplied = defaultdict(list)
-    for item in details:
-        for label, seconds in item["stage_totals_seconds"].items():
-            supplied["awake" if label == "wake" else label].append(seconds)
     differences = {}
     for label, values in sorted(supplied.items()):
-        total = finite_sum(values) if None not in values else None
-        difference = finite_difference(totals.get(label, 0), total) if total is not None else None
+        difference = _stage_difference(totals.get(label, 0), values)
         if difference is None:
             reasons.add("numeric_overflow:stage_total_difference:" + label)
         differences[label] = difference
     result.update(
         timeline=cells if stages else None,
-        timeline_stage_seconds=dict(sorted(totals.items())) if stages else None,
+        timeline_stage_seconds={
+            label: micros / 1_000_000 for label, micros in sorted(totals.items())
+        }
+        if stages
+        else None,
         stage_total_differences_seconds=differences if stages else None,
         reason_codes=sorted(reasons),
-        unknown_seconds=unknown,
-        known_seconds=sum(totals.values()),
-        conflict_seconds=conflict,
-        covered_session_seconds=covered,
-        session_total_seconds=sum(item["interval_seconds"] for item in details),
-        stage_overlap_seconds=overlap if stages else None,
-        session_overlap_seconds=session_overlap,
-        between_sessions_seconds=gaps,
+        unknown_seconds=unknown / 1_000_000,
+        known_seconds=sum(totals.values()) / 1_000_000 if totals else 0,
+        conflict_seconds=conflict / 1_000_000,
+        covered_session_seconds=covered / 1_000_000,
+        session_total_seconds=(
+            sum(item["interval_seconds"] for item in details) / 1_000_000 if details else 0
+        ),
+        stage_overlap_seconds=overlap / 1_000_000 if stages else None,
+        session_overlap_seconds=session_overlap / 1_000_000,
+        between_sessions_seconds=gaps / 1_000_000,
     )
     return result
+
+
+def _stage_difference(micros: int, values: list[Decimal | None]) -> float | None:
+    if None in values:
+        return None
+    supplied = sum((Fraction(value) for value in values if value), Fraction())
+    difference = Fraction(micros, 1_000_000) - supplied
+    return finite_calculation(0.0, lambda: difference)
+
+
+def _publish_detail(item: dict[str, Any]) -> dict[str, Any]:
+    return item | {
+        "interval_seconds": item["interval_seconds"] / 1_000_000,
+        "stage_totals_seconds": {
+            label: float(value) if value is not None else None
+            for label, value in item["stage_totals_seconds"].items()
+        },
+        "supplied_asleep_seconds": finite_number(item["supplied_asleep_seconds"]),
+        "payload_period_seconds": finite_number(item["payload_period_seconds"]),
+    }
+
+
+def _supplied_period(value: object, reasons: set[str]) -> Decimal | None:
+    try:
+        period = sleep_duration_operand(value)
+        if period is not None:
+            return nonnegative_sleep_duration(finite_sleep_seconds(period))
+    except DecimalException:
+        pass
+    if value is not None:
+        reasons.add("unsupported_or_missing_value:period_seconds")
+    return None
 
 
 def _session_evidence(sessions: Sequence[tuple[SleepSession, dict[str, Any] | None]]):
     spans, stages, details = [], [], []
     reasons = set()
 
-    def supplied_number(value: object, field: str):
-        result = finite_number(value)
-        if result is not None and result < 0:
-            result = None
-        if value is not None and result is None:
-            reasons.add("unsupported_or_missing_value:" + field)
-        return result
+    def stage_total(value: Decimal, label: str) -> Decimal | None:
+        try:
+            return nonnegative_sleep_duration(finite_sleep_seconds(value))
+        except DecimalException:
+            reasons.add("unsupported_or_missing_value:stage_total:" + label)
+            return None
 
     for row, payload in sessions:
         start, end = as_utc(row.start_time), as_utc(row.end_time)
@@ -133,8 +191,7 @@ def _session_evidence(sessions: Sequence[tuple[SleepSession, dict[str, Any] | No
         timed = _timed_stages(payload, start, end, reasons)
         stages.extend(timed)
         totals = {
-            key: supplied_number(value, "stage_total:" + key)
-            for key, value in sorted(sleep_stages(payload).items())
+            key: stage_total(value, key) for key, value in sorted(sleep_stages(payload).items())
         }
         summary = payload.get("summary")
         try:
@@ -146,20 +203,14 @@ def _session_evidence(sessions: Sequence[tuple[SleepSession, dict[str, Any] | No
         except DecimalException:
             supplied_asleep = None
             reasons.add("unsupported_or_missing_value:asleep_seconds")
-        supplied_asleep = supplied_number(supplied_asleep, "asleep_seconds")
-        supplied_period = payload.get("duration")
-        if isinstance(supplied_period, str) and supplied_period.endswith("s"):
-            supplied_period = supplied_period[:-1]
         details.append(
             {
                 "start": start.isoformat(),
                 "end": end.isoformat(),
-                "interval_seconds": (end - start).total_seconds(),
+                "interval_seconds": microseconds(end - start),
                 "stage_totals_seconds": totals,
                 "supplied_asleep_seconds": supplied_asleep,
-                "payload_period_seconds": supplied_number(supplied_period, "period_seconds")
-                if supplied_period is not None
-                else None,
+                "payload_period_seconds": _supplied_period(payload.get("duration"), reasons),
                 "timeline": [
                     {"start": left.isoformat(), "end": right.isoformat(), "stage": label}
                     for left, right, label in sorted(timed)
@@ -200,6 +251,21 @@ def _timed_stages(
     return timed
 
 
+def timed_stages(
+    payload: dict[str, Any], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime, str]]:
+    """The admitted timed stage boundaries of one session (no cell, no detail)."""
+    return _timed_stages(payload, start, end, set())
+
+
+def interval_stages(payload: dict[str, Any], start: datetime, end: datetime) -> list[dict] | None:
+    timed = _timed_stages(payload, start, end, set())
+    return [
+        {"start": left.isoformat(), "end": right.isoformat(), "stage": label}
+        for left, right, label in sorted(timed)
+    ] or None
+
+
 def _sweep(spans: list[tuple[datetime, datetime]], stages: list[tuple[datetime, datetime, str]]):
     events: dict[datetime, list[tuple[int, str]]] = defaultdict(list)
     for left, right in spans:
@@ -208,10 +274,10 @@ def _sweep(spans: list[tuple[datetime, datetime]], stages: list[tuple[datetime, 
     for left, right, label in stages:
         events[left].append((1, label))
         events[right].append((-1, label))
-    cells, totals = [], defaultdict(float)
+    cells, totals = [], defaultdict(int)
     active = stage_count = 0
     counts: dict[str, int] = defaultdict(int)
-    unknown = conflict = covered = overlap = session_overlap = gaps = 0.0
+    unknown = conflict = covered = overlap = session_overlap = gaps = 0
     for left, right in pairwise(sorted(events)):
         # Remove endings before starts at the boundary, preserving half-open cells.
         for delta, label in sorted(events[left]):
@@ -223,7 +289,7 @@ def _sweep(spans: list[tuple[datetime, datetime]], stages: list[tuple[datetime, 
                 # Presence denotes an active label, not evidence from an earlier cell.
                 if not counts[label]:
                     del counts[label]
-        duration = (right - left).total_seconds()
+        duration = microseconds(right - left)
         # At most the supported stage vocabulary plus "unknown", regardless of
         # duplicate samples. Multiplicity is retained separately in stage_count.
         distinct = sorted(counts)

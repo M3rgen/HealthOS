@@ -160,7 +160,7 @@ async def test_a_growing_period_of_the_old_name_counts_at_its_full_length(sessio
     """Review 1 #2 (identity.py:310-313): a sedentary period in progress at the rename; its
     old form comes back grown. The grown period is what counts: visible at once (a row of its
     own: its own row is hidden behind the shorter end), and alone once the complete fetch
-    that returned it marks the end it no longer returned (lane AB: a row with another end is
+    that returned it marks the end it no longer returned (a row with another end is
     another value, never linked to it, so that end coming back is never hidden either)."""
 
     def period(minutes: int, name: str) -> dict:
@@ -501,7 +501,7 @@ async def test_a_watch_worn_alongside_does_not_block_the_bands_rename(sessions) 
 async def test_deciding_a_watch_distinct_lets_the_rename_chain_and_links_at_once(sessions):
     """B8 with a later full run: the watch was seen with the band's new name in no page
     together, so nothing proves it another device and the rename stays open. The owner says
-    the watch is another device: the decision records only that (lane AB, AB5: a chain it
+    the watch is another device: the decision records only that (AB5: a chain it
     makes possible is listed for the next reconciler run, which decides it with the normal
     review), and the next nightly run chains the rename and links its rows (every row since
     the later source was first seen, not only those written since its checkpoint)."""

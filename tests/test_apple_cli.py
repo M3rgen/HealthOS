@@ -1,14 +1,15 @@
 """The flat Apple commands use the same settings, archive and status as HTTP."""
 
 import asyncio
+import hashlib
 import json
 import stat
 from unittest.mock import Mock
 
 import pytest
 from cli_records import cli_database as cli_database
-from sqlalchemy import select
-from support.apple_import import HEAD, TAIL, count, xml, zipped
+from sqlalchemy import select, text
+from support.apple_import import HEAD, PRIVATE_ROUTE, TAIL, count, xml, zipped
 from support.apple_receiver import AUTH, UI_TOKEN, build, client, payload
 from typer.testing import CliRunner
 
@@ -185,6 +186,7 @@ def test_replay_pending_phone_body_once(
     "kind, expected",
     [
         ("malformed", "dışa aktarması okunamadı"),
+        ("missing-main", "dışa aktarması okunamadı"),
         ("upload", "yükleme boyutu"),
         ("decompressed", "Açılan dosya boyut"),
     ],
@@ -197,6 +199,7 @@ def test_cli_failure_exposes_no_input_paths_or_xml(
     large = HEAD + b" " * 2**20 + TAIL
     body = {
         "malformed": b"<HealthData><ConfidentialFixture></HealthData>",
+        "missing-main": zipped(b"<gpx/>", PRIVATE_ROUTE),
         "upload": large,
         "decompressed": zipped(large),
     }[kind]
@@ -205,6 +208,52 @@ def test_cli_failure_exposes_no_input_paths_or_xml(
     assert result.exit_code == 1
     assert expected in result.stderr
     assert "ConfidentialFixture" not in result.output and str(tmp_path) not in result.output
+    assert (
+        PRIVATE_ROUTE not in result.output and hashlib.sha256(body).hexdigest() not in result.output
+    )
     result = RUNNER.invoke(cli.app, ["apple-status"])
     status = json.loads(result.stdout)
     assert status["running"] is None and status["imports"][0]["status"] == "failed"
+
+
+def test_cli_prints_the_package(select_source, cli_database, tmp_path):
+    select_source()
+    path = tmp_path / "fixture-package.xml"
+    body = xml(2)
+    path.write_bytes(body)
+    first_run = RUNNER.invoke(cli.app, ["apple-import", str(path)])
+    assert first_run.exit_code == 0, first_run.output
+    first = json.loads(first_run.stdout)
+    assert first["package"]["sha256"] == hashlib.sha256(body).hexdigest()
+    assert first["package"]["byte_size"] == len(body)
+    assert first["package"]["previous"] is None
+    repeat_run = RUNNER.invoke(cli.app, ["apple-import", str(path)])
+    assert repeat_run.exit_code == 0, repeat_run.output
+    repeat = json.loads(repeat_run.stdout)
+    assert repeat["package"]["previous"] == {
+        "import_id": first["id"],
+        "started_at": first["started_at"],
+        "count": 1,
+    }
+
+
+def test_verify_package_guard_error_omits_member_names_and_digest(
+    select_source, cli_database, tmp_path
+):
+    select_source()
+    path = tmp_path / "synthetic.zip"
+    body = zipped(b"<gpx/>", PRIVATE_ROUTE)
+    path.write_bytes(body)
+    assert RUNNER.invoke(cli.app, ["apple-import", str(path)]).exit_code == 1
+    guard = "apple_import_package_members_no_update"
+
+    async def remove_guard():
+        async with cli_database.begin() as session:
+            await session.execute(text(f"DROP TRIGGER {guard}"))
+
+    asyncio.run(remove_guard())
+    result = RUNNER.invoke(cli.app, ["verify"])
+    assert result.exit_code == 1
+    assert f"protective trigger missing: apple_import_package_members.{guard}" in result.stderr
+    assert PRIVATE_ROUTE not in result.output
+    assert hashlib.sha256(body).hexdigest() not in result.output

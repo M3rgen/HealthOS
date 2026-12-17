@@ -31,6 +31,7 @@ from app.services.operations.plugin_export import (
     PluginExport,
     open_attachment,
 )
+from app.services.operations.plugin_read_sources import ApprovedReadHttp
 from app.services.operations.plugin_registry import PluginRegistrations, RegisteredDescriptor
 from app.services.operations.plugin_sending import PluginSending, SendReceipt, SendRequest
 from app.services.operations.plugin_settings import ReceiverGrant
@@ -95,6 +96,9 @@ class PluginExtensions:
     ) = None
     receiver_status: Callable[[str], Awaitable[OperatorStatusFields]] | None = None
     sources: Callable[[str], SourceMetadata | Awaitable[SourceMetadata]] | None = None
+    read_source: (
+        Callable[[PluginRegistrations, float], Awaitable[ApprovedReadHttp | None]] | None
+    ) = None
 
 
 def extensions(scope: Scope) -> PluginExtensions:
@@ -196,7 +200,12 @@ def query_fields(raw: bytes, schema: Mapping | None) -> dict[str, str]:
 
 
 async def route_call(
-    request: Request, services: PluginExtensions, match: RouteMatch, limit: int
+    request: Request,
+    services: PluginExtensions,
+    match: RouteMatch,
+    limit: int,
+    *,
+    deadline: float | None = None,
 ) -> SimpleNamespace:
     if services.context is None:
         raise ExtensionError(503, "extension_unavailable")
@@ -239,6 +248,11 @@ async def route_call(
         call.archive = SimpleNamespace(daily=base.archive.daily, query=base.archive.query)
         if services.readonly_db is not None:
             call.db = services.readonly_db(match.owner.plugin_id)
+        if deadline is not None and request.method == "GET" and services.read_source is not None:
+            approved = await services.read_source(match.owner, deadline)
+            if approved is not None:
+                call.read_source_url = approved.binding.endpoint
+                call.http = approved
     else:
         call.db, call.jobs, call.metrics, call.http = base.db, base.jobs, base.metrics, base.http
     if (health := getattr(base, "health", None)) is not None:
@@ -337,7 +351,13 @@ async def dispatch(request: Request, plugin_id: str, local_path: str) -> Respons
             runtime.admit(plugin_id, expected=match.owner, timeout_seconds=timeout) as admission,
             AsyncExitStack() as stack,
         ):
-            call = await route_call(request, services, match, runtime.budgets.json_input_bytes)
+            call = await route_call(
+                request,
+                services,
+                match,
+                runtime.budgets.json_input_bytes,
+                deadline=admission.deadline,
+            )
             result = await route_result(stack, match, call, admission.deadline)
             head = request.method == "HEAD"
             if isinstance(result, Download):

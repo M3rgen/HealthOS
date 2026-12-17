@@ -9,6 +9,7 @@ import hashlib
 import json
 
 import pytest
+from support.refusals import refused
 from test_branch_scripts import ROOT, Repo
 from test_branch_scripts import repo as repo
 
@@ -172,9 +173,11 @@ def test_dry_run_stops_without_printing_the_value(repo: Repo) -> None:
     before = repo.git("rev-parse", "github-main"), repo.git("write-tree")
     for arguments in (("--dry-run",), ("--dry-run", "--allow-references"), ()):
         result = repo.run("github_snapshot.sh", *arguments)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert f"location '{path}' line 1: {BARE}" in result.stderr
-        assert LAT not in result.stdout + result.stderr
+        assert refused(result, "github_snapshot", "locations", status=1)
+        assert f"location, {BARE}: 1" in repo.diagnostics(result)
+        assert path not in result.stdout + result.stderr
+        assert f"location '{path}' line 1: {BARE}" in repo.diagnostics(result)
+        assert LAT not in result.stdout + result.stderr + repo.diagnostics(result)
     assert before == (repo.git("rev-parse", "github-main"), repo.git("write-tree"))
     repo.commit("invented location", {path: f"Start: {ILAT}, {ILON}\n"})
     assert repo.run("github_snapshot.sh", "--dry-run").returncode == 0

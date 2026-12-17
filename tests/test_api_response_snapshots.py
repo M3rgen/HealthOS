@@ -6,6 +6,7 @@ non-ASCII text. HTTP stays in-process; no sockets or external providers are used
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -16,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import update
 from support.clock import freeze_app_clock
-from test_dashboard_characterization import seed
+from test_dashboard_characterization import seed, strip_displayed_selections
 
 from app.api import (
     backfill,
@@ -257,6 +258,10 @@ async def test_frozen_http_json(sessions, monkeypatch, tmp_path, populated, unlo
                 expected["/api/garmin/status"] = json.loads(
                     snapshot.with_name("api-garmin-status-populated.json").read_text()
                 )
+            board = actual["/api/dashboard?end_date=2026-09-29&days=3"]
+            selection_key = board.pop("selection_key")
+            assert isinstance(selection_key, str) and re.fullmatch(r"[0-9a-f]{16}", selection_key)
+            strip_displayed_selections(board, providers={"GOOGLE", "GARMIN"})
             assert json.dumps(actual, sort_keys=True, ensure_ascii=False) == json.dumps(
                 expected, sort_keys=True, ensure_ascii=False
             )

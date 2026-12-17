@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import subprocess
 from pathlib import Path
 
@@ -35,6 +36,41 @@ def test_only_the_tags_this_run_built_are_removed(monkeypatch):
     assert calls[0][:2] == ("image", "ls")
     assert f"reference={run}-*" in calls[0]
     assert calls[1] == ("image", "rm", f"{run}-app:latest", f"{run}-existing-migrate:latest")
+
+
+def test_cold_cleanup_removes_only_recorded_volume_identity(monkeypatch, tmp_path):
+    env = {"DOCKER_HOST": "unix:///fixture.sock"}
+    target = verifier.ColdSmoke(tmp_path / "install", env, "fixture-app")
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(target, "state", lambda: state)
+    monkeypatch.setattr(
+        target,
+        "project_resources",
+        lambda kind: ["fixture-container"] if kind == "container" else [],
+    )
+    target.baseline_volumes = {"foreign"}
+    recorded = {"Name": "owned", "CreatedAt": "fixture-created"}
+    replaced = {"Name": "replaced", "CreatedAt": "fixture-old"}
+    (state / "handoff.json").write_text(json.dumps({"storage": {"pgdata": recorded}}))
+    target.owned_volumes["replaced"] = replaced
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        fixtures = {
+            "owned": recorded,
+            "replaced": {**replaced, "CreatedAt": "fixture-new"},
+        }
+        output = json.dumps([fixtures[args[-1]]]) if args[:2] == ("volume", "inspect") else ""
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(verifier, "docker", docker)
+    target.cleanup()
+    assert [call for call in calls if call[:2] == ("volume", "rm")] == [
+        ("volume", "rm", "owned"),
+    ]
+    assert not any("foreign" in call for call in calls)
 
 
 def test_nothing_is_removed_when_the_run_built_nothing(monkeypatch):
@@ -87,3 +123,18 @@ def test_bridge_unit_allows_exactly_the_sandbox_address_families():
         "AF_NETLINK",
     }
     assert service["Type"] == "notify" and service["NotifyAccess"] == "main"
+
+
+def test_recovery_oracle_uses_independent_identity_and_row_evidence():
+    counts = [{"schema": "test", "name": "example", "rows": 1}]
+    source = ("source-id", ["1000", "health", "1"], counts, {"test.example": "value-a"})
+    correct = ("target-id", ["2000", "health", "1"], counts, {"test.example": "value-a"})
+    verifier._assert_drill_matches(source, correct)
+    for wrong in (
+        source,
+        ("target-id", ["1000", "health", "2"], counts, {"test.example": "value-a"}),
+        ("target-id", ["2000", "health", "1"], counts, {"test.example": "value-b"}),
+        ("target-id", ["2000", "health", "1"], [], {"test.example": "value-a"}),
+    ):
+        with pytest.raises(RuntimeError, match="frozen source"):
+            verifier._assert_drill_matches(source, wrong)

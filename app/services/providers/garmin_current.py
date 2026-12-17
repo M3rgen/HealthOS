@@ -2,19 +2,40 @@
 
 from collections.abc import Iterable
 from datetime import date, datetime
+from json import loads
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, Text, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.daily_operands import bounded_json_integer, exact_json_loads
+from app.db.dialect import PostgreSQL, database
 from app.models.garmin import GarminRawRecord, GarminRecordObservation
 
 from .garmin_activity_identity import activity_identifier_sql, activity_key
 from .garmin_activity_state import completed_activity_versions
+from .garmin_daily_numbers import parsed_leaf
 from .garmin_daily_state import INPUTS, daily_projection_pending
 from .garmin_membership import heart_set_pending
 from .garmin_time_state import time_choice_pending
+
+_SLEEP_KINDS = INPUTS["sleep"]
+_SLEEP_FIELDS = (
+    "sleepTimeSeconds",
+    "deepSleepSeconds",
+    "lightSleepSeconds",
+    "remSleepSeconds",
+    "awakeSleepSeconds",
+)
+_DAILY_LEAVES = {
+    "daily-summaries": ("heartRate", "restingValue"),
+    "heart-rate": ("restingHeartRate",),
+    "steps": ("totalSteps",),
+    "hrv-summaries": ("lastNightAvg",),
+    "hrv": ("hrvSummary", "lastNightAvg"),
+    "spo2": ("averageSpO2",),
+}
 
 
 def activity_identity(record=GarminRawRecord):
@@ -119,7 +140,7 @@ def current_record_ids(
     return query
 
 
-def pending_daily_days(*criteria: ColumnElement[bool]):
+def pending_daily_days(*criteria: ColumnElement[bool], adapter: PostgreSQL | None = None):
     """Select pending calendar keys in SQL without loading any archived bodies.
 
     A changed projection, heart set or nearest time choice makes the whole day pending.
@@ -137,13 +158,66 @@ def pending_daily_days(*criteria: ColumnElement[bool]):
         .where(
             raw.id.in_(ids),
             or_(
-                daily_projection_pending(),
+                daily_projection_pending(adapter=adapter),
                 heart_set_pending(),
                 time_choice_pending(current_record_ids(raw.kind == "heart-rate")),
             ),
         )
         .distinct()
         .order_by(raw.key)
+    )
+
+
+def _daily_columns(adapter: PostgreSQL, names: list[str]):
+    raw = GarminRawRecord
+    leaves = []
+    bodies = []
+    for kind, path in _DAILY_LEAVES.items():
+        if kind not in names:
+            continue
+        member = raw.body
+        for field in path:
+            member = member.op("->")(field)
+        present = (raw.kind == kind) & member.is_not(None)
+        leaves.append((present, member))
+        bodies.append((present, adapter.json_without_member(raw.body, *path)))
+    if not leaves:
+        return (raw.body,)
+    return case(*bodies, else_=raw.body).label("body"), cast(case(*leaves), Text).label(
+        "daily_leaf"
+    )
+
+
+def _exact_daily_body(kind: str, body: Any, leaf: str | None) -> Any:
+    if leaf is None or not isinstance(body, dict):
+        return body
+    field, *nested = _DAILY_LEAVES[kind]
+    if not nested:
+        return {**body, field: parsed_leaf(leaf)}
+    if isinstance(body.get(field), dict):
+        return {**body, field: {**body[field], nested[0]: parsed_leaf(leaf)}}
+    return body
+
+
+def _exact_sleep_body(document: str) -> Any:
+    # Keep epoch milliseconds and the remaining metadata in their original types.
+    body = loads(document, parse_int=bounded_json_integer)
+    if isinstance(body, dict):
+        decoded = exact_json_loads(document, reject_unrepresentable=True)
+        body.update((name, decoded[name]) for name in _SLEEP_FIELDS if name in decoded)
+    return body
+
+
+def _normalization_columns(session: AsyncSession, names: list[str]):
+    raw = GarminRawRecord
+    body, *daily = _daily_columns(database(session), names)
+    if not set(_SLEEP_KINDS).intersection(names):
+        return (body, *daily)
+    sleep = raw.kind.in_(_SLEEP_KINDS)
+    return (
+        case((sleep, None), else_=body).label("body"),
+        *daily,
+        cast(case((sleep, raw.body)), Text).label("sleep_body"),
     )
 
 
@@ -172,14 +246,18 @@ async def newest_records(
         ids = current_record_ids(
             *criteria, seen_since=seen_since if activities else None, activities=activities
         )
-        rows = await session.execute(
-            select(
-                GarminRawRecord.kind, GarminRawRecord.key, GarminRawRecord.body, GarminRawRecord.id
-            ).where(GarminRawRecord.id.in_(ids))
-        )
-        for kind, key, body, identifier in rows:
+        raw = GarminRawRecord
+        body, *operand_columns = _normalization_columns(session, names)
+        query = select(raw.kind, raw.key, body, raw.id, *operand_columns).where(raw.id.in_(ids))
+        rows = await session.execute(query)
+        for result in rows:
+            kind, key, body, identifier, *operands = tuple(result)
             if activities:
                 key = activity_key(body) or key
+            if kind in _SLEEP_KINDS:
+                body = _exact_sleep_body(operands[-1])
+            elif operands:
+                body = _exact_daily_body(kind, body, operands[0])
             latest[kind][key] = body
             if record_ids is not None:
                 record_ids[kind, key] = identifier

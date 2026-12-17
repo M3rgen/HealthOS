@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from secrets import token_hex
-from typing import Literal, cast
+from typing import ClassVar, Literal, cast
 from zoneinfo import ZoneInfo
 
 from app.core import plugin_evidence_codec as codec
@@ -41,13 +41,13 @@ instant_us = codec.instant_us
 HEALTH_RESPONSE_BYTES = 256 * 1024
 MAX_SLEEP_ROWS = 256
 MAX_READS = 32
-HEALTH_CONTEXTS = ("metric", "job", "route")
+HEALTH_CONTEXTS = ("metric", "job", "route", "read_tool")
 READER_DAILY_METHOD = "plugin/daily/1"
 DailyMetric = Literal["resting_bpm", "hrv_ms", "steps", "spo2"]
 HealthMetric = Literal[DailyMetric, "sleep_sessions"]
 DAILY_METRICS = ("resting_bpm", "hrv_ms", "steps", "spo2")
 _PROVIDER_ORIGIN_METRICS = ("steps", "spo2")
-HealthContext = Literal["metric", "job", "route"]
+HealthContext = Literal["metric", "job", "route", "read_tool"]
 Ref = str
 HealthErrorCode = Literal[
     "unsupported_contract",
@@ -217,6 +217,8 @@ class Day(WireValue):
 
 @dataclass(frozen=True, slots=True)
 class Sleep(WireValue):
+    _wire_optional_nulls: ClassVar[tuple[str, ...]] = ("role", "main_by")
+
     session_id: str
     start: str
     end: str
@@ -230,6 +232,8 @@ class Sleep(WireValue):
     missing_reason: MissingCode | None
     evidence: Evidence
     ref: Ref
+    role: Literal["main", "additional"] | None = None
+    main_by: Literal["rule", "user"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,6 +628,8 @@ class Invocation:
 
 @dataclass(frozen=True, slots=True)
 class Member(WireValue):
+    _wire_optional_nulls: ClassVar[tuple[str, ...]] = ("role", "main_by")
+
     metric: HealthMetric
     window: CivilWindow
     scope: Scope
@@ -641,6 +647,8 @@ class Member(WireValue):
     missing_reason: MissingCode | None
     evidence: Evidence
     validation_branch: ValidationBranch | None = None
+    role: Literal["main", "additional"] | None = None
+    main_by: Literal["rule", "user"] | None = None
 
 
 def _check_core_witnesses(
@@ -716,6 +724,8 @@ def _member(header: ReadHeader, row: HealthRow, branch: ValidationBranch | None)
         row.missing_reason,
         row.evidence,
         branch,
+        sleep.role if sleep else None,
+        sleep.main_by if sleep else None,
     )
 
 

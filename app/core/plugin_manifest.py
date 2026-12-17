@@ -241,6 +241,25 @@ def validate_public_receivers(
             fail("receiver_secret")
 
 
+def validate_read_source(manifest: Mapping) -> None:
+    source = manifest.get("read_source")
+    if source is None:
+        return
+    if not manifest["permissions"]["secrets"] or not {"routes", "umay_tools"}.intersection(
+        manifest["extensions"]
+    ):
+        fail("read_source_permissions")
+    secret = next(
+        (item for item in manifest.get("secrets", []) if item["name"] == source["secret"]), None
+    )
+    if (
+        secret is None
+        or secret.get("required_for_activation", False)
+        or any(item["secret"] == source["secret"] for item in manifest.get("public_receivers", []))
+    ):
+        fail("read_source_secret")
+
+
 class ManifestConstraints(TypedDict, total=False):
     """Typed optional ownership and deadline constraints shared by both entry points."""
 
@@ -308,6 +327,7 @@ def manifest_semantics(
     if secrets and not manifest["permissions"]["secrets"]:
         fail("undeclared_secrets")
     validate_public_receivers(manifest, receiver_owners=constraints.get("receiver_owners"))
+    validate_read_source(manifest)
     requirements = [canonical_package(x) for x in manifest.get("requires_packages", [])]
     if len(set(requirements)) != len(requirements):
         fail("duplicate_package")

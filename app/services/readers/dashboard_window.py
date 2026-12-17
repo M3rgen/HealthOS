@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,7 @@ class DashboardWindow:
     following: date
     start: datetime
     stop: datetime
+    wake_ranges: tuple[tuple[datetime, datetime], ...] = field(default=(), kw_only=True)
 
 
 def civil_window(first: date, following: date, zone: ZoneInfo) -> DashboardWindow:

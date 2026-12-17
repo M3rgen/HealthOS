@@ -5,7 +5,7 @@ Part of the [technical reference](../REFERENCE.md).
 ## Requirements
 
 - Docker Engine with Docker Compose, or Python 3.12 or 3.13 and PostgreSQL 15+
-- `uv` 0.13.9 for deterministic native dependency installation
+- `uv` 0.13.12 for deterministic native dependency installation
 - A Google Cloud project with Google Health API access, only for the Google source (not needed for Garmin, development or tests)
 - For webhooks: a domain/public HTTPS URL that routes to `/webhooks/google-health`
 
@@ -15,7 +15,7 @@ By setup:
 | --- | --- |
 | **Recommended: Docker** | Git, Docker Engine or Docker Desktop, Docker Compose v2, and a modern browser with WebGL. Docker builds the frontend, so the host needs no Node.js. |
 | **Backups** | Python 3.11+ on the host for `make backup` and the backup timer. |
-| **Native development** | `uv` 0.13.9, PostgreSQL, and Node.js 26 for frontend builds ([Development](../DEVELOPMENT.md)). The shipped Compose stack uses PostgreSQL 17. |
+| **Native development** | `uv` 0.13.12, PostgreSQL, and Node.js 26 for frontend builds ([Development](../DEVELOPMENT.md)). The shipped Compose stack uses PostgreSQL 17. |
 | **Garmin** | A Garmin Connect account and a Personal API key ([Garmin](garmin.md#garmin-connect-personal-api)). |
 | **Google synchronization** | An eligible Google Cloud project, Google Health API access, an OAuth web client, and a linked Google Health account. |
 | **Server deployment** | A Linux server (Debian is documented) with Docker Engine; see [Deployment](../DEPLOYMENT.md). |
@@ -138,7 +138,11 @@ Do this only after local tests pass. Exact Google Console labels can evolve; fol
 
 HealthOS uses the authorization-code flow with PKCE (`S256`); the code verifier stays in memory with the pending `state`.
 
-1. Confirm Google Health API access is available to your project, then create or select the project and enable the API. As of October 3, 2026, Google states that new projects are not being onboarded; see the [official setup guide](https://developers.google.com/health/setup).
+You can create a new Google Cloud project for the Google Health API. Google Health scopes are
+restricted and require Google's review. HealthOS has not tested whether Google accepts a new
+project.
+
+1. Select the Google Cloud project you want to use and enable the API.
 2. In **Google Auth Platform > Audience**, initially leave the personal integration in Testing and add the Google account used by Fitbit as a test user.
 3. In **Google Auth Platform > Data Access**, add the read-only Google Health scopes required by the enabled data types. With the default registry these are `googlehealth.activity_and_fitness.readonly`, `googlehealth.health_metrics_and_measurements.readonly`, `googlehealth.sleep.readonly`, `googlehealth.nutrition.readonly`, `googlehealth.ecg.readonly`, `googlehealth.irn.readonly`, and `googlehealth.settings.readonly`. Set `ENABLED_DATA_TYPES` first if you want a smaller consent surface.
 4. Create an OAuth 2.0 **Web application** client.
@@ -184,7 +188,7 @@ healthos status
 
 ## Google Health with Docker
 
-The README's quickstart path for Google, in full. Only with a project that already has API access.
+The README's quickstart path for Google, in full. Sync requires Google Health API access.
 Add `google` to `HEALTHOS_SOURCES` once the values below are in `.env`: in production the app
 refuses to start without them.
 

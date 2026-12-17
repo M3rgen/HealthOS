@@ -86,15 +86,19 @@ async def test_ties_refetch_and_field_priority_survive_batch_boundaries(
     for record, expected in (
         (None, 70),
         (older, 60),
-        (summary(kind, "a", **{f: "NaN" if i == 0 else 91 for i, f in enumerate(fields)}), None),
+        (summary(kind, "a", **{f: "NaN" if i == 0 else 91 for i, f in enumerate(fields)}), 70),
         *(
-            (summary(kind, "a", **{f: v if i == 0 else 91 for i, f in enumerate(fields)}), None)
+            (
+                summary(kind, "a", **{f: v if i == 0 else 91 for i, f in enumerate(fields)}),
+                91 if len(fields) > 1 else 70,
+            )
             for v in (-1, "-1", "-1e-999999", "-1e999999")
         ),
         *(
-            (summary(kind, "a", **dict.fromkeys(fields, v)), float(v))
-            for v in (0, "0", "-0", "-0e999999", "1e-100", "1e100")
+            (summary(kind, "a", **dict.fromkeys(fields, v)), 70)
+            for v in (0, "0", "-0", "-0e999999")
         ),
+        *((summary(kind, "a", **dict.fromkeys(fields, v)), float(v)) for v in ("1e-100", "1e100")),
     ):
         if record is not None:
             clock.advance(seconds=1)

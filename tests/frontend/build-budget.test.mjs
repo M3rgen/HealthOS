@@ -81,7 +81,7 @@ test('exact gzip limits pass; one byte over JS or CSS fails with measurement and
 });
 
 test('fixed repository limits are numeric and enforcement uses gzip rather than raw bytes', () => {
-  assert.deepEqual(limits, { js: 53088, css: 20000, deferredJs: 170000, deferredCss: 137, figureAssets: 2673859 });
+  assert.deepEqual(limits, { js: 53088, css: 20000, deferredJs: 170000, deferredCss: 137, figureAssets: 2958144 });
   const bundle = fixture();
   bundle['assets/entry.js'].code = 'a'.repeat(1000000);
   const report = measureBudget(bundle);

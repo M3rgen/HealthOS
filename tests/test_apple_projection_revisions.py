@@ -4,9 +4,11 @@ import pytest
 from apple_fixtures import hae_body, hae_metric
 from apple_norm_records import activity_summary
 from sqlalchemy import select
+from support import pg_backend
 from test_apple_readers import BAND, DAY, ZONE, at
 
 from app.apple.hae import parse_hae
+from app.apple.records import body_digest
 from app.models.apple import AppleRawRecord
 from app.models.health import ScalarMetric, Steps
 from app.services.providers import apple_archive, apple_readers
@@ -26,6 +28,39 @@ async def _daily_steps(sessions):
             session, daily_window(DAY, 1, ZONE), ZONE, ("steps",)
         )
     return days
+
+
+@pytest.mark.parametrize("number_text,zero", [(b"1e-1000", 0.0), (b"-1e-1000", -0.0)])
+async def test_binary64_underflow_number_arrives_as_zero_hae(sessions, number_text, zero):
+    """A JSON number below binary64 range is archived as zero (a documented limit)."""
+    measurements = (
+        ("step_count", "count", 0),
+        ("resting_heart_rate", "count/min", 8),
+        ("heart_rate_variability", "ms", 8),
+        ("blood_oxygen_saturation", "%", 8),
+    )
+    body = hae_body(
+        metrics=[
+            hae_metric(
+                name, unit, {"date": at(hour).isoformat(), "qty": "underflow", "source": BAND}
+            )
+            for name, unit, hour in measurements
+        ]
+    ).replace(b'"underflow"', number_text)
+    assert await receive_hae(sessions, body, {"Automation-Aggregation": "days"}) == "ok"
+    async with sessions() as session:
+        rows = (await session.scalars(select(AppleRawRecord))).all()
+        assert sorted(row.type for row in rows) == sorted(name for name, _, _ in measurements)
+        for row in rows:
+            point = row.body["point"]
+            # jsonb canonicalizes signed zero after the receiver hashes the raw record.
+            archived = 0.0 if pg_backend.BACKEND == "postgres" else zero
+            assert repr(point["qty"]) == repr(archived)
+            assert row.body_sha256 == body_digest({**row.body, "point": {**point, "qty": zero}})
+        window = daily_window(DAY, 1, ZONE)
+        metrics = ("steps", "resting_bpm", "hrv_ms", "spo2")
+        days, _ = await apple_readers.daily_values(session, window, ZONE, metrics)
+        assert days == {DAY: {"steps": 0}}
 
 
 @pytest.mark.parametrize("incremental", [True, False], ids=["receiver", "clean-replay"])

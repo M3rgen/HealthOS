@@ -46,6 +46,12 @@ run(async () => {
       const box = await about.boundingBox();
       assert.ok(box.y >= 0 && box.y < viewport.height, `about panel reachable: ${JSON.stringify(box)}`);
       assert.ok(await page.locator('#system').evaluate(el => el.scrollTop > 0 || el.scrollHeight <= el.clientHeight));
+      // What the context journal sends is its own card below, reachable the same way.
+      const journal = page.locator('#system .about-journal-panel');
+      assert.match((await journal.innerText()).replace(/\s+/g, ' '), /UTC kayıt zamanını \(entered_at\)/);
+      await journal.scrollIntoViewIfNeeded();
+      const journalBox = await journal.boundingBox();
+      assert.ok(journalBox.y >= 0 && journalBox.y < viewport.height, `journal card reachable: ${JSON.stringify(journalBox)}`);
       await contained(page);
       await page.screenshot({ path: shot(`about-${name}.png`) });
       assert.deepEqual(errors, []);

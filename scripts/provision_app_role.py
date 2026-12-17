@@ -54,6 +54,19 @@ ARCHIVE_TABLES = (
     "garmin_heart_members",
     "garmin_daily_projections",
     "garmin_activity_results",
+    "apple_payloads",
+    "apple_raw_records",
+    "apple_imports",
+    "apple_sources",
+    "apple_import_packages",
+    "apple_import_package_members",
+    "plugin_payloads",
+    "plugin_payload_chunks",
+    "plugin_import_operations",
+    "plugin_records",
+    "plugin_observations",
+    "plugin_legacy_archives",
+    "plugin_metric_results",
 )
 ROLE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 PASSWORD_PATTERN = re.compile(r"^[A-Za-z0-9_.~-]{24,512}$")

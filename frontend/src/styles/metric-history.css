@@ -248,7 +248,6 @@ body.metric-history-open {
   display: block;
   flex: none;
   background: currentColor;
-  -webkit-mask: var(--art) center/contain no-repeat;
   mask: var(--art) center/contain no-repeat;
   width: clamp(96px, 18dvh, 150px);
   aspect-ratio: 4/3;

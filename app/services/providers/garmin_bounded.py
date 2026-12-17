@@ -19,13 +19,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.contracts import TransactionSessions
+from app.db.dialect import database
 from app.models.garmin import GarminRawRecord
 from app.models.health import ExerciseSession
 
 from .garmin_activity_identity import activity_key
 from .garmin_activity_state import inherit_activity_quarantine, write_activity_results
 from .garmin_current import activity_identity, current_record_ids, pending_daily_days
-from .garmin_normalize import build_activity_rows, normalize_window, write_rows
+from .garmin_normalize import build_activity_rows, normalize_values, normalize_window, write_rows
 from .garmin_normalize_types import NormalizeStats
 from .garmin_time import index_time_evidence
 
@@ -54,6 +55,8 @@ class ActivityWindow:
     end: date
     device: str
     seen_since: datetime | None = None
+    # A package rebuild converts every archived activity and writes values only.
+    rebuild: bool = False
 
 
 async def normalize_activities_page(
@@ -100,14 +103,15 @@ async def normalize_activities_page(
         window.end,
         window.device,
         activity_results=activity_results,
-        restrict_window=window.seen_since is None,
+        restrict_window=window.seen_since is None and not window.rebuild,
     )
     page = sorted(rows, key=lambda row: row["google_data_point_id"])
     if page:
         await inherit_activity_quarantine(session, page, bodies)
         inserted, updated, unchanged = await write_rows(session, ExerciseSession, page)
         stats.note(ExerciseSession.__tablename__, inserted, updated, unchanged)
-    await write_activity_results(session, record_ids, activity_results)
+    if not window.rebuild:
+        await write_activity_results(session, record_ids, activity_results)
     return stats, keys[-1][0] if len(keys) == size else None
 
 
@@ -178,6 +182,7 @@ async def recover_daily(
                             GarminRawRecord.key < start.isoformat(),
                             GarminRawRecord.key > end.isoformat(),
                         ),
+                        adapter=database(session),
                     ).limit(CHUNK_DAYS)
                 )
             )
@@ -193,3 +198,44 @@ async def recover_daily(
         if len(keys) < CHUNK_DAYS:
             return total
         after = keys[-1]
+
+
+async def rebuild_values(sessions: TransactionSessions, *, device: str) -> NormalizeStats:
+    """Normalize every archived Garmin day and activity again, values only (package rebuild).
+
+    Days are paged by calendar key and converted one day at a time with the same converter as
+    ``recover_daily``; activities are paged by identity with no window. Nothing archived is
+    written: heart sets, time evidence, daily projections and activity results stay as restored.
+    """
+    total = NormalizeStats()
+    after = ""
+    while True:
+        async with sessions.begin() as session:
+            keys = list(
+                await session.scalars(
+                    select(GarminRawRecord.key)
+                    .where(GarminRawRecord.kind != "activities", GarminRawRecord.key > after)
+                    .group_by(GarminRawRecord.key)
+                    .order_by(GarminRawRecord.key)
+                    .limit(CHUNK_DAYS)
+                )
+            )
+            for key in keys:
+                try:
+                    day = date.fromisoformat(key)
+                except ValueError:
+                    continue  # malformed calendar keys stay archived, as in recover_daily
+                total.add(await normalize_values(session, day, day, device=device))
+        if len(keys) < CHUNK_DAYS:
+            break
+        after = keys[-1]
+    window = ActivityWindow(date.min, date.max, device, rebuild=True)
+    cursor: str | None = None
+    while True:
+        async with sessions.begin() as session:
+            stats, cursor = await normalize_activities_page(
+                session, window, after=cursor, size=ACTIVITIES_PER_TRANSACTION
+            )
+        total.add(stats)
+        if cursor is None:
+            return total

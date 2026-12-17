@@ -25,6 +25,11 @@ const health = {
   status: 'healthy', database: 'healthy', scheduler: 'running', configuration: 'healthy',
   checked_at: '2026-10-16T14:28:00Z', last_sync_success: '2026-10-16T14:15:00Z',
   latest_health_write: '2026-10-16T14:15:00Z', last_backup_success: '2026-10-16T03:30:00Z', last_webhook_received: '2026-10-16T13:58:00Z',
+  recovery_drill: { status: 'available', kinds: { backup_restore: {
+    last_attempt: { result: 'passed', finished_at: '2026-10-12T05:10:00Z',
+      backup_created_at: '2026-10-12T03:31:00Z', reason: null, duration_seconds: 2400 },
+    last_passed_at: '2026-10-12T05:10:00Z',
+  } } },
   data_freshness: { heart_rate: '2026-10-16T14:05:00Z', steps: '2026-10-16T14:10:00Z' },
   pending_notifications: 0, failed_notifications: 0, failed_syncs: 0, stale_streams: [],
   reasons: [], active_sources: ['google'], service: 'healthos', ui_login_disabled: false,
@@ -37,13 +42,28 @@ const health = {
 const PRECEDENCE = { activity: ['GARMIN', 'FITBIT', 'HEALTH_KIT'], health: ['FITBIT', 'GARMIN', 'HEALTH_KIT'] };
 const SOURCE_LABELS = { FITBIT: 'Fitbit', GARMIN: 'Garmin', HEALTH_KIT: 'Apple Sağlık', MANUAL: 'Manuel' };
 const METRICS = ['steps', 'sleep_seconds', 'resting_bpm', 'hrv_ms', 'spo2'];
+const BOARD_SELECTION = '1234567890abcdef';
+const GOOGLE_FITBIT = { source: 'FITBIT', provider: 'GOOGLE' };
+const fixtureHash = value => require('node:crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const fixtureEvidence = (row, metric, pair) => {
+  const versions = { GOOGLE: '00000000-0000-4000-8000-000000000003', GARMIN: '3', APPLE: '3' };
+  const id = pair && versions[pair.provider];
+  const ids = id ? [`raw.${pair.provider.toLowerCase()}.${id}.${fixtureHash([row.date, metric, row[metric], pair])}`] : [];
+  return { ids, count: ids.length, digest: fixtureHash(['set', 1, ids]), complete: true, unavailable: null };
+};
+const selectedFor = (row, metric, pair = GOOGLE_FITBIT) => ({
+  ...pair,
+  evidence_digest: fixtureEvidence(row, metric, pair).digest,
+  observation_id: require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(['observation', row.date, metric, row[metric], pair])).digest('hex'),
+});
 // Default: every value comes from the Fitbit alone, so no cell carries a badge.
 const sourcesOf = (row) => Object.fromEntries(METRICS.map((metric) => [metric,
-  row[metric] == null ? { source: null, label: null, alternatives: [] } : { source: 'FITBIT', label: 'Fitbit', alternatives: [] }]));
+  row[metric] == null ? { source: null, label: null, alternatives: [] } : { source: 'FITBIT', label: 'Fitbit', alternatives: [], selected: selectedFor(row, metric) }]));
 // Garmin also measured steps and sleep on this day; the Fitbit stays first, Garmin is listed under it.
 const withGarmin = (row) => ({ ...row, sources: { ...row.sources,
-  steps: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin', value: row.steps - 700 }] },
-  sleep_seconds: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin', value: row.sleep_seconds + 1500 }] } } });
+  steps: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin', value: row.steps - 700 }], selected: selectedFor(row, 'steps') },
+  sleep_seconds: { source: 'FITBIT', label: 'Fitbit', alternatives: [{ source: 'GARMIN', label: 'Garmin', value: row.sleep_seconds + 1500 }], selected: selectedFor(row, 'sleep_seconds') } } });
 
 // One seed per calendar date, so the dashboard, its past windows and the metric history all show
 // the same value for the same day. It equals the day of the month in TODAY's month (16 Oct -> 16).
@@ -80,6 +100,7 @@ function dashboard(params) {
     },
     days: rows,
     precedence: PRECEDENCE,
+    selection_key: BOARD_SELECTION,
     charts: {
       steps: Array.from({ length: 24 }, (_, h) => end === TODAY && h > 14 ? null
         : daytime(h) ? Math.round(420 + Math.max(0, wave(h, 7)) * 900 + (h === 8 || h === 18 ? 1100 : 0)) : (h === 6 ? 60 : 0)),
@@ -105,9 +126,12 @@ function dashboardWithSdnn(params) {
   const apple = { source: 'HEALTH_KIT', label: SOURCE_LABELS.HEALTH_KIT, provider: 'APPLE' };
   const hrv = (row, evidence) => ({ ...row, sources: { ...row.sources, hrv_ms: evidence } });
   return { ...data, days: data.days.map(row => {
-    if (row.date === TODAY) return hrv({ ...row, hrv_ms: 72.375, hrv_definition: 'SDNN' }, {
-      ...apple, alternatives: [],
-    });
+    if (row.date === TODAY) {
+      const selected = { ...row, hrv_ms: 72.375, hrv_definition: 'SDNN' };
+      return hrv(selected, {
+        ...apple, alternatives: [], selected: selectedFor(selected, 'hrv_ms', { source: apple.source, provider: apple.provider }),
+      });
+    }
     if (row.date === minus(TODAY, 1)) return hrv(row, {
       ...row.sources.hrv_ms, provider: 'GOOGLE', alternatives: [
         { source: 'GARMIN', label: 'Garmin', provider: 'GARMIN', value: 29.625, hrv_definition: 'RMSSD' },
@@ -135,6 +159,82 @@ function history(params) {
     metric, page, total_pages: 7, start_date: minus(end, 29), end_date: end,
     earliest_date: minus(TODAY, 200), latest_date: TODAY, timezone: 'UTC', days,
   };
+}
+
+function localSleepTime(value, timezone) {
+  const parts = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'longOffset',
+  }).formatToParts(new Date(value));
+  const field = type => parts.find(part => part.type === type).value;
+  const offset = field('timeZoneName').slice(3) || '+00:00';
+  return `${field('year')}-${field('month')}-${field('day')}T${field('hour')}:${field('minute')}:${field('second')}${offset}`;
+}
+
+function sleepRow(date, timezone, hour, seconds, role, reason = null) {
+  let end = `${date}T${hour}:00:00Z`;
+  const wakeDate = localSleepTime(end, timezone).slice(0, 10);
+  if (wakeDate !== date) end = `${minus(date, wakeDate < date ? -1 : 1)}T${hour}:00:00Z`;
+  const start = new Date(Date.parse(end) - seconds * 1000).toISOString();
+  const key = `sleep.${(date.replaceAll('-', '') + hour).padStart(32, '0')}`;
+  return { key, start, end, start_local: localSleepTime(start, timezone), end_local: localSleepTime(end, timezone),
+    asleep_seconds: seconds, elapsed_seconds: seconds, role, overlaps_main: false, choosable: reason === null,
+    unchoosable_reason: reason, assumptions: [], method_version: 'google/sleep/estimate/1' };
+}
+
+function sleepDay(date, timezone, choice) {
+  const offset = Math.round((civil(TODAY) - civil(date)) / 86400000);
+  const row = day(date), value = offset % 11 === 7 ? null : row.sleep_seconds;
+  const result = { date, partial: row.partial, total_seconds: value, source: null,
+    sessions_state: 'none', main_by: null, choice_stale: false, sessions: [], other_sources: [] };
+  if (value === null) return result;
+
+  const nap = offset % 3 === 0;
+  const duplicate = offset === 3 || offset === 6;
+  const reason = duplicate ? 'duplicate_key' : offset === 2 ? 'source_too_long' : null;
+  const main = sleepRow(date, timezone, '07', value - (nap ? 5400 : 0), 'main', reason);
+  const sessions = [main];
+  if (duplicate) sessions.push({ ...main, role: 'additional', asleep_seconds: null, overlaps_main: true });
+  if (nap) {
+    const extra = sleepRow(date, timezone, '15', 5400, 'additional', offset === 6 ? reason : null);
+    sessions.push(extra);
+    if (offset === 6) sessions.push({ ...extra, asleep_seconds: null });
+  }
+  if (offset === 3) sessions.push({ ...sleepRow(date, timezone, '18', 1800, 'additional'), asleep_seconds: null });
+  if (offset === 4) sessions.push({ ...sleepRow(date, timezone, '15', 0, 'additional', 'invalid_interval'), asleep_seconds: null });
+  if (choice && choice !== 'auto') {
+    sessions.sort((a, b) => Number(b.key === choice) - Number(a.key === choice));
+    sessions.forEach((session, i) => {
+      session.role = i === 0 ? 'main' : 'additional';
+      session.overlaps_main = i > 0 && Date.parse(session.start) < Date.parse(sessions[0].end)
+        && Date.parse(sessions[0].start) < Date.parse(session.end);
+    });
+  }
+  return { ...result, source: { source: reason === 'source_too_long' ? 'FITBIT'.repeat(26) : 'FITBIT',
+    label: 'Fitbit', provider: 'google' }, sessions_state: 'listed',
+    main_by: choice && choice !== 'auto' ? 'user' : 'rule', choice_stale: duplicate && !choice, sessions };
+}
+
+function sleepSessions(params, choices = {}) {
+  const days = Math.max(1, Math.min(31, Number(params.get('days') || 7)));
+  const end = params.get('end_date') || TODAY;
+  const timezone = params.get('timezone') || 'UTC';
+  return { timezone, start_date: minus(end, days - 1), end_date: end, main_sleep_rule: 'main_sleep/1',
+    main_sleep_min_seconds: 10800, days: Array.from({ length: days }, (_, i) => {
+      const date = minus(end, i);
+      return sleepDay(date, timezone, choices[date]);
+    }) };
+}
+
+function sleepChoice({ date, timezone, key, choice }, choices) {
+  const current = sleepDay(date, timezone, choices[date]);
+  const session = current.sessions.find(row => row.key === key);
+  if (!session) return { status: 404, body: { detail: 'Bu uyku oturumu bulunamadı.' } };
+  if (!session.choosable) return { status: session.unchoosable_reason === 'source_too_long' ? 422 : 409,
+    body: { detail: 'Bu uyku oturumu seçilemez.' } };
+  const changed = choice === 'main' ? choices[date] !== key : current.choice_stale || current.main_by === 'user';
+  if (changed) choices[date] = choice === 'main' ? key : 'auto';
+  return { status: changed ? 201 : 200, body: { changed, day: sleepDay(date, timezone, choices[date]) } };
 }
 
 const measurements = [
@@ -251,6 +351,47 @@ const webhookStatus = { checked_at: '2026-10-16T14:28:00Z', receiver: { configur
   subscription: { status: 'unknown', renewal_status: 'unknown', last_renewed_at: null, basis: 'no_subscription_client_or_evidence' },
   last_error: null };
 
+const identityRules = {
+  checked_at: NOW, runs: 18, last_run_at: '2026-10-16T13:55:00Z',
+  rules: [
+    { group: ' chain', rule: 'chain-linked', scope: 'all_time', count: 1234 },
+    { group: ' chain', rule: 'chain-linked-on-premise', scope: 'all_time', count: 17 },
+    { group: ' chain', rule: 'chain-refuted', scope: 'all_time', count: 5 },
+    { group: ' chain-open', rule: 'open-history-incomplete', scope: 'last_run', count: null },
+    { group: ' chain-open', rule: 'open-overlaps-earlier', scope: 'last_run', count: 2 },
+    { group: ' chain-open', rule: 'open-gap-under-5-min', scope: 'last_run', count: 0 },
+    { group: ' chain-open', rule: 'open-source-in-between', scope: 'last_run', count: 3 },
+    { group: ' chain-open', rule: 'open-several-predecessors', scope: 'last_run', count: 5 },
+    { group: ' chain-open', rule: 'open-device-field-conflict', scope: 'last_run', count: 6 },
+    { group: ' chain-open', rule: 'open-link-rejected', scope: 'last_run', count: 2 },
+    { group: ' chain-open', rule: 'open-predecessor-taken', scope: 'last_run', count: 1 },
+    { group: ' chain-open', rule: 'open-several-successors', scope: 'last_run', count: 0 },
+    { group: ' chain-open', rule: 'open-seen-alongside', scope: 'last_run', count: 2 },
+    { group: ' chain-open', rule: 'open-cycle', scope: 'last_run', count: 0 },
+    { group: ' chain-open', rule: 'open-other', scope: 'last_run', count: 4 },
+    { group: ' link', rule: 'display-name-change', scope: 'all_time', count: 12 },
+    { group: ' link', rule: 'package-suffix-change', scope: 'all_time', count: 72 },
+    { group: ' link', rule: 'source-change', scope: 'all_time', count: 0 },
+    { group: ' link', rule: 'interval-shape-change', scope: 'all_time', count: 136 },
+    { group: ' link', rule: 'growing-interval', scope: 'all_time', count: 16 },
+    { group: ' link', rule: 'duplicate', scope: 'all_time', count: 5 },
+    { group: ' link', rule: 'hollow-name', scope: 'all_time', count: 1 },
+    { group: ' link', rule: 'kept-differing', scope: 'last_run', count: 3 },
+    { group: ' link', rule: 'link-conflict', scope: 'last_run', count: 0 },
+    { group: ' evidence', rule: 'evidence-keys', scope: 'all_time', count: 21 },
+    { group: ' evidence', rule: 'review-distinct', scope: 'last_run', count: 2 },
+    { group: ' owner', rule: 'decision-link', scope: 'all_time', count: 12 },
+    { group: ' owner', rule: 'decision-reject', scope: 'all_time', count: 5 },
+    { group: ' owner', rule: 'decision-confirm', scope: 'all_time', count: 7 },
+    { group: ' owner', rule: 'decision-distinct', scope: 'all_time', count: 2 },
+    { group: ' owner', rule: 'decision-not-distinct', scope: 'all_time', count: 1 },
+    { group: ' deletion', rule: 'deletion-deferred', scope: 'all_time', count: 15 },
+    { group: ' deletion', rule: 'deletion-deferred-open', scope: 'now', count: 3 },
+    { group: ' deletion', rule: 'deletion-kept', scope: 'last_run', count: 6 },
+    { group: ' deletion', rule: 'deletion-suspicious', scope: 'last_run', count: 4 },
+  ],
+};
+
 // GET /api/devices: the archive's devices (app/services/devices.py). The watch was renamed by
 // Google ("Google Fitbit Air" -> "Fitbit Air"): one row, the old name under previous_names.
 // Each device carries its provider, source code and precedence (activity / health rank). The Garmin
@@ -326,6 +467,7 @@ const appleDone = {
   id: 81, channel: 'export', origin: 'upload', status: 'done', filename: 'fixture-export.zip',
   started_at: '2026-10-16T14:20:00Z', finished_at: appleHealth.last_import_at, bytes_read: 4096,
   records_read: 17, records_new: 17, rows_written: 15, export_date: null, error: null, summary: { format: 'zip' },
+  package: null,
 };
 const appleRunning = {
   import_id: 82, origin: 'upload', filename: 'fixture-retry.xml', started_at: NOW, bytes_read: 5242880,
@@ -409,7 +551,7 @@ function scenario(name) {
     const sampled = (params) => {
       const data = dashboard(params);
       return { ...data, profile: { weight: { ...data.profile.weight, source: 'Örnek veri' } },
-        days: data.days.map((row) => ({ ...row, sources: Object.fromEntries(METRICS.map((metric) => [metric, row[metric] == null ? sourcesOf(row)[metric] : demo])) })),
+        days: data.days.map((row) => ({ ...row, sources: Object.fromEntries(METRICS.map((metric) => [metric, row[metric] == null ? sourcesOf(row)[metric] : { ...demo, selected: selectedFor(row, metric, { source: 'DEMO', provider: 'DEMO' }) }])) })),
         charts: { ...data.charts, sources: { heart_rate: demo, steps: demo } } };
     };
     return { health: { ...health, active_sources: [], last_sync_success: null, latest_health_write: null, data_freshness: {} },
@@ -466,4 +608,198 @@ const plan = { plan: require('../../docs/examples/plan.sample.json'), version: 1
 const { workoutTrack } = require('./track-fixture.cjs');
 const mapTiles = null;
 
-module.exports = { plugins, pluginInventory:plugins.emptyInventory, pluginReceiver:plugins.emptyReceiver, workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, dashboardWithSources, history, measurements, syncStatus, workouts, coverage, webhookStatus, devices, sevenRecords, chatAnswer, chatTransfer, scenario, appearanceSettings, userProfile, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg, appleHealth, appleDone, appleStatus, appleBusy, appleDevices };
+function baseline(params, board = dashboard(params), indices = {}) {
+  const { selection_key: expected, timezone, days: [day] } = board;
+  const { date } = day;
+  const rows = [
+    ['hrv_ms', 'daily_rmssd', 'ms', 'civil_day_summary', 4],
+    ['resting_bpm', 'daily_resting', 'bpm', 'civil_day_summary', 2],
+    ['sleep_seconds', 'session_asleep_estimate', 's', 'wake_day', 900],
+    ['spo2', 'daily_average', '%', 'civil_day_summary', 1],
+    ['steps', 'interval_count_prorated', 'count', 'interval_allocation', 1400],
+  ].map(([metric, definition, unit, time_basis, spread]) => {
+    const value = day[metric];
+    const missing = value === null;
+    const eligible = date !== TODAY && !missing;
+    const median = missing ? 96 : value - spread / 4;
+    const reason_codes = ['missing_comparable_days'];
+    if (date === TODAY) reason_codes.push('partial_day');
+    if (missing) reason_codes.push('evaluated_value_unavailable', 'missing_observations', 'no_value');
+    return {
+      state: 'available', metric, source: 'synthetic-band', definition, unit, time_basis,
+      method_version: 'source-daily/14',
+      method_details: { measurementMethod: null, measurementLocation: null, recordingMethod: null },
+      reason_codes: reason_codes.sort(), date, value, eligible,
+      support_days: 52, expected_days: 56, minimum_support: 14,
+      statistics: {
+        count: 52, median, mad: spread, minimum: median - 2 * spread,
+        maximum: median + 2 * spread, p10: median - (missing ? 2 : 1.5) * spread,
+        p90: median + (missing ? 2 : 1.5) * spread,
+      },
+      percentile: eligible ? 60 : null, robust_z: eligible ? 0.34 : null,
+    };
+  });
+  const key = params.get('selection_key');
+  const shown = params.get('displayed_sources');
+  const selection = {};
+  if (key && shown) {
+    const displayed = JSON.parse(shown);
+    const not_comparable = {};
+    for (const [metric, winner] of Object.entries(displayed)) {
+      const selected = day.sources[metric]?.selected;
+      const core = ['GOOGLE', 'GARMIN', 'FIT', 'APPLE', 'DEMO'].includes(winner.provider);
+      if (!core) not_comparable[metric] = 'plugin_reader_not_cached';
+      else if (key !== expected || selected?.source !== winner.source || selected?.provider !== winner.provider
+        || !winner.evidence_digest || selected?.evidence_digest !== winner.evidence_digest
+        || !winner.observation_id || selected?.observation_id !== winner.observation_id)
+        not_comparable[metric] = 'displayed_selection_changed';
+    }
+    if (Object.keys(not_comparable).length || !Object.keys(displayed).length) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (!displayed[row.metric] || not_comparable[row.metric]) rows.splice(i, 1);
+      }
+      Object.assign(selection, { basis: 'streams', selection_key: expected, not_comparable });
+    }
+    rows.forEach((row, i) => {
+      if (displayed[row.metric] && !not_comparable[row.metric]) indices[row.metric] = i;
+    });
+  }
+  return {
+    ...selection,
+    date, timezone, state: 'ready', refusal: null, method: 'median-mad-linear-quantile-midrank/2',
+    band: 'p10_p90', lookback_days: 56, required_days: 28, rows,
+    provider_scope: { version: 'provider_scope/1', parts: [{
+      surface: 'interpretation_daily', included: ['google'],
+      excluded: ['garmin', 'fit', 'apple', 'demo', 'manual', 'plugin']
+        .map(provider => ({ provider, reason: 'not_read_by_surface' })),
+    }] },
+  };
+}
+
+function baselineReply(params, board) {
+  const indices = {};
+  const json = baseline(params, board, indices);
+  return { json, headers: { 'X-HealthOS-Baseline-Rows': JSON.stringify(indices) } };
+}
+
+// Each captured fixture is bound to the exact board object returned by this mock.
+function explanationMock() {
+  const boards = new Map(), crypto = require('node:crypto');
+  const units = { steps: 'count', sleep_seconds: 's', resting_bpm: 'bpm', hrv_ms: 'ms', spo2: 'percent' };
+  const definition = (metric, row) => ({
+    steps: 'daily_step_total', sleep_seconds: 'estimated_asleep_duration',
+    resting_bpm: 'resting_heart_rate', hrv_ms: row.hrv_definition, spo2: 'daily_average',
+  })[metric];
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const refuse = (status, detail) => ({ status, headers, json: { detail } });
+  return {
+    board(request, json) {
+      if (request.headers()['x-healthos-explain'] !== '1') return { json };
+      const ref = crypto.randomBytes(16).toString('hex');
+      if (boards.size === 16) boards.delete(boards.keys().next().value);
+      boards.set(ref, structuredClone(json));
+      return { json, headers: { 'Cache-Control': 'private, no-store', 'X-HealthOS-Board': ref } };
+    },
+    detail(request, query) {
+      const ref = request.headers()['x-healthos-board'];
+      const metric = query.get('metric'), day = query.get('day'), timezone = query.get('timezone');
+      const selection = query.get('selection_key'), offset = Number(query.get('offset') ?? '0');
+      const names = new Set(['day', 'timezone', 'metric', 'selection_key', 'offset']);
+      if ([...query.keys()].some(name => !names.has(name) || query.getAll(name).length !== 1) ||
+          !/^[0-9a-f]{32}$/.test(ref) || !METRICS.includes(metric) ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(day) || !timezone || !/^[0-9a-f]{16}$/.test(selection) ||
+          !Number.isInteger(offset) || offset < 0 || offset > 2147483647) {
+        return refuse(422, 'Girdi geçersiz. Lütfen değerleri kontrol edin.');
+      }
+      const board = boards.get(ref);
+      if (!board) return refuse(410, 'board_unavailable');
+      const row = board.days.find(item => item.date === day);
+      if (!row || timezone !== board.timezone || selection !== board.selection_key) {
+        return refuse(409, 'displayed_selection_changed');
+      }
+      const value = row[metric], source = row.sources[metric], measured = value !== null;
+      const winner = measured ? source.selected : null;
+      const all = (measured ? source.alternatives : []).map(item => ({
+        source: item.source, provider: item.provider ?? item.source, value: item.value,
+        definition: metric === 'hrv_ms' ? item.hrv_definition ?? null : definition(metric, row),
+        rule: item.source === source.source ? 'stable_tie' : 'configured',
+      }));
+      if (offset > 0 && offset >= all.length) return refuse(422, 'invalid_page');
+      const alternatives = all.slice(offset, offset + 16);
+      const pair = winner ? { source: winner.source, provider: winner.provider } : null;
+      const evidence = fixtureEvidence(row, metric, pair);
+      return { headers, json: {
+        day, timezone, metric, selection_key: selection,
+        state: measured ? 'selected' : 'empty', reason: measured ? null : 'no_selected_measurement',
+        displayed: { value, source: winner?.source ?? null, provider: winner?.provider ?? null,
+          origin_kind: measured ? 'core' : null, unit: units[metric],
+          definition: measured ? definition(metric, row) : null,
+          method_version: measured ? 'synthetic_daily/1' : null,
+          observation_id: winner?.observation_id ?? null },
+        rule: measured ? all[0]?.rule ?? 'single' : 'empty', google_rivals: null,
+        alternatives, alternatives_total: all.length,
+        next_offset: offset + alternatives.length < all.length ? offset + alternatives.length : null,
+        evidence,
+        history: [], history_more: false, history_coverage: {
+          corrections: 'recorded', quarantine: 'partial', sleep_choices: 'inapplicable', budgets: 'unavailable',
+        }, sleep: null,
+      } };
+    },
+  };
+}
+
+const contextJournalLabels = { labels: [
+  { id: '00000000-0000-4000-8000-000000000001', kind: 'medication', name: 'fixture-label-qz7', created_at: NOW },
+] };
+const contextJournalEntry = {
+  id: '00000000-0000-4000-8000-000000000002', kind: 'medication', answer: 'value',
+  event_at: NOW, window_start: null, window_end: null, score: null, label_id: contextJournalLabels.labels[0].id,
+  precision: 'exact', timezone: 'UTC', utc_offset_minutes: 0, supersedes_id: null, entered_at: NOW,
+};
+
+function contextJournalPage(query, entries = [contextJournalEntry]) {
+  const start = query.get('start'), end = query.get('end');
+  const since = Date.parse(start), until = Date.parse(end);
+  const overlaps = entry => entry.event_at
+    ? Date.parse(entry.event_at) >= since && Date.parse(entry.event_at) < until
+    : Date.parse(entry.window_start) < until && (!entry.window_end || Date.parse(entry.window_end) > since);
+  return { start, end, entries: entries.filter(overlaps), history: [] };
+}
+
+function contextJournalMock() {
+  let entries = [contextJournalEntry];
+  const labels = [...contextJournalLabels.labels];
+  return (request, url) => {
+    const root = '/api/context-journal';
+    const path = url.pathname, method = request.method();
+    if (method === 'GET' && path === root + '/entries') return { json: contextJournalPage(url.searchParams, entries) };
+    if (method === 'GET' && path === root + '/labels') return { json: { labels } };
+    if (method !== 'POST') return undefined;
+    if (path === root + '/labels') {
+      const body = request.postDataJSON();
+      const name = body.name.trim();
+      const found = labels.find(label => label.name.toLowerCase() === name.toLowerCase());
+      if (found) return { status: 200, json: found };
+      const label = { ...body, name, id: require('node:crypto').randomUUID(), created_at: NOW };
+      labels.push(label);
+      return { status: 201, json: label };
+    }
+    const change = /^\/api\/context-journal\/entries\/([\da-f-]+)\/(correct|withdraw)$/.exec(path);
+    if (path !== root + '/entries' && !change) return undefined;
+    const original = change && entries.find(entry => entry.id === change[1]);
+    if (change && !original) return { status: 404, json: { detail: { code: 'entry_not_found' } } };
+    const json = { ...contextJournalEntry, event_at: null, label_id: null, precision: null,
+      supersedes_id: original?.id ?? null, ...request.postDataJSON() };
+    if (original) entries = entries.filter(entry => entry.id !== original.id);
+    if (change?.[2] === 'withdraw') {
+      json.kind = original.kind;
+      json.answer = 'withdrawn';
+    } else {
+      entries.push(json);
+    }
+    return { status: 201, json };
+  };
+}
+
+module.exports = { plugins, pluginInventory:plugins.emptyInventory, pluginReceiver:plugins.emptyReceiver, workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, dashboardWithSources, history, sleepSessions, sleepChoice, measurements, syncStatus, workouts, coverage, webhookStatus, identityRules, devices, sevenRecords, chatAnswer, chatTransfer, scenario, appearanceSettings, userProfile, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg, appleHealth, appleDone, appleStatus, appleBusy, appleDevices, baseline, baselineReply, explanationMock, contextJournalPage, contextJournalLabels, contextJournalMock };

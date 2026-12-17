@@ -12,12 +12,6 @@
   justify-content: center;
   padding: 8px;
 }
-.assistant-launcher span,
-.assistant-launcher svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
 #assistant-dialog {
   position: fixed;
   inset: auto 20px 20px auto;
@@ -86,6 +80,8 @@
     transform var(--dur-fast);
   padding: 9px;
 }
+.assistant-launcher span,
+.assistant-launcher svg,
 .assistant-icon span,
 .assistant-icon svg {
   display: block;
@@ -427,13 +423,19 @@
 .assistant-intro {
   display: none;
 }
+/* The welcome fills what the data notice leaves (not the whole log), so a longer notice
+   cannot push its last line out of a phone's sheet. */
+#assistant-messages:not(:has(.chat-message)) {
+  display: flex;
+  flex-direction: column;
+}
 #assistant-messages:not(:has(.chat-message)) .assistant-intro {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 100%;
+  flex: 1;
   padding: 12px 16px;
   text-align: center;
   color: var(--muted);

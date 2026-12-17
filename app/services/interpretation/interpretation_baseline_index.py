@@ -46,15 +46,19 @@ class MethodIndex:
     """
 
     def __init__(self, series: DailySeries, selected: dict[SeriesKey, DayIndex]) -> None:
-        pairs = {key[:2] for key in selected}
+        pairs = {self.group(key) for key in selected}
         dates = defaultdict(list)
         for key, days in series.items():
-            if key[:2] in pairs:
-                dates[key[:2]].extend(days)
+            if (group := self.group(key)) in pairs:
+                dates[group].extend(days)
         self.dates = {pair: sorted(days) for pair, days in dates.items()}
 
+    @staticmethod
+    def group(key: SeriesKey) -> tuple[str, ...]:
+        return key[:1] if len(key) == 8 and key[7] else key[:2]
+
     def has_break(self, key: SeriesKey, own_dates: list[date], start: date, day: date) -> bool:
-        dates = self.dates[key[:2]]
+        dates = self.dates[self.group(key)]
         all_count = bisect_left(dates, day) - bisect_left(dates, start)
         own_count = bisect_left(own_dates, day) - bisect_left(own_dates, start)
         return all_count > own_count

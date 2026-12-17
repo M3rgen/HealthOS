@@ -26,8 +26,6 @@
   align-items: flex-start;
 }
 .metric-top svg {
-  width: 30px;
-  height: 30px;
   flex-shrink: 0;
 }
 .steps-card {
@@ -96,16 +94,6 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
-.metric-icon {
-  display: inline-flex;
-  width: 34px;
-  height: 34px;
-  flex: none;
-}
-.metric-icon svg {
-  width: 100%;
-  height: 100%;
-}
 #steps-chart {
   color: var(--step-chart);
 }
@@ -117,21 +105,16 @@
 }
 #overview .metric-top {
   display: block;
-  position: static;
-  padding-left: 0;
   text-align: center;
 }
 #overview .metric-top > div {
   display: contents;
 }
 #overview .metric-top .metric-icon {
-  position: static;
-  display: inline-flex;
   vertical-align: middle;
-  margin: 0 5px 0 0;
+  margin: 0 7px 0 0;
   width: 26px;
   height: 26px;
-  margin-right: 7px;
   border-radius: 8px;
   background: color-mix(in srgb, currentColor 14%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
@@ -143,7 +126,6 @@
 }
 #overview .metric-top strong {
   margin: 10px 0 0;
-  text-align: center;
 }
 .metric-open {
   position: absolute;
@@ -201,7 +183,6 @@
   display: block;
   flex: none;
   background: currentColor;
-  -webkit-mask: var(--art) center/contain no-repeat;
   mask: var(--art) center/contain no-repeat;
   height: min(100%, 34px);
   aspect-ratio: 4/3;
@@ -226,9 +207,6 @@
   .metric-top {
     gap: 7px;
   }
-  .metric-top svg {
-    width: 24px;
-  }
   .metric-top strong {
     font-size: 1.375rem;
   }
@@ -245,9 +223,6 @@
   }
   .metric-top h2 {
     font-size: 0.875rem;
-  }
-  .metric-top svg {
-    width: 30px;
   }
   .metric-card {
     padding: 18px;
@@ -279,11 +254,6 @@
   .metric-top {
     display: block;
   }
-  .metric-top svg {
-    width: 24px;
-    height: 24px;
-    margin-bottom: 6px;
-  }
   .metric-top h2 {
     font-size: 0.75rem;
   }
@@ -310,11 +280,6 @@
   }
   .chart {
     height: 36px;
-  }
-  .metric-icon {
-    width: 26px;
-    height: 26px;
-    margin-bottom: 6px;
   }
   /* Narrow cards: the "Gün devam ediyor" pill and long values wrap instead of spilling out of
     the card. */
@@ -345,11 +310,6 @@
   }
   .metric-top {
     gap: 8px;
-  }
-  .metric-icon,
-  .metric-top svg {
-    width: 24px;
-    height: 24px;
   }
   .metric-top h2 {
     font-size: 0.75rem;
@@ -421,30 +381,21 @@
   .metric-card {
     padding: 16px;
   }
+  /* The heading's layout comes from #overview .metric-top above. Here the heading is the
+     number's size container: on narrow, tall desktops (901 px up to about 1340 px) the card is
+     too narrow for the height-based size, so the number also stays within 18% of the card's
+     width. The longest value ("105 atım/dk") then fits, and a usual one leaves room for the
+     baseline mark (baseline.css). */
   .metric-top {
-    display: block;
-    position: relative;
-    padding-left: 36px;
-  }
-  .metric-top .metric-icon {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 26px;
-    height: 26px;
-  }
-  .metric-top svg {
-    width: 26px;
-    height: 26px;
+    container-type: inline-size;
   }
   .metric-top h2 {
     font-size: 0.8125rem;
     line-height: 1.625rem;
   }
   .metric-top strong {
-    font-size: clamp(1.75rem, 3.4dvh, 2.125rem);
+    font-size: min(clamp(1.75rem, 3.4dvh, 2.125rem), 18cqi);
     line-height: 1.2;
-    margin: 10px 0 0 -36px;
   }
   .metric-note {
     font-size: 0.75rem;

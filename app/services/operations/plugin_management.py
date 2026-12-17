@@ -41,6 +41,12 @@ from .plugin_activation_records import ActivationAction, ActivationRequest
 from .plugin_catalog import await_worker
 from .plugin_install import PluginPreflight, Preview, PreviewMaterial
 from .plugin_lifecycle import PluginLifecycle
+from .plugin_read_sources import (
+    PluginReadSources,
+    ReadSourceBinding,
+    ReadSourceRevision,
+    ReadSourceView,
+)
 from .plugin_sending import PluginSending
 from .plugin_settings import (
     CandidateConfiguration,
@@ -99,6 +105,7 @@ class PluginManagement:
         self.preflight, self.lifecycle, self.policy = preflight, lifecycle, policy
         self.grants, self.sending = grants, sending
         self.state, self.config = lifecycle.state, lifecycle.configuration
+        self.read_sources = PluginReadSources(self.state.sessions, self.config.secret_root)
         self.development_status: Callable[[bool], Awaitable[DevelopmentStatus | None]] | None = None
         self.source_status: Callable[[str], Awaitable[Literal["off", "ok"] | None]] | None = None
         self.supported: Callable[[str], Awaitable[bool]] | None = None
@@ -414,6 +421,7 @@ class PluginManagement:
         if req.action in {"disable", "remove"}:
             if handle is not None:
                 raise ManagementError("unexpected_candidate")
+            self.read_sources.withdraw(req.plugin_id)
             admission = await self.state.admit(req, boot_generation=self.lifecycle.boot_generation)
         else:
             if self.lifecycle.safe_mode:
@@ -442,6 +450,7 @@ class PluginManagement:
             config = await self.config.candidate_configuration(scope)
 
             async def claim(identity: CandidateIdentity, key: str):
+                self.read_sources.withdraw(req.plugin_id)
                 return await self.state.admit(
                     replace(req, candidate=identity, prepare_configuration=True),
                     boot_generation=self.lifecycle.boot_generation,
@@ -562,6 +571,49 @@ class PluginManagement:
             "effective_requests_per_minute": info.effective_requests_per_minute,
             "confirmation": token if confirm is None else None,
         }
+
+    async def read_source(self, plugin_id: str, session: str) -> ReadSourceView:
+        view, binding = await self.read_sources.view(plugin_id)
+        if binding is not None and not self.lifecycle.safe_mode:
+            view["confirmation"] = self.confirmation(session, "read_source", asdict(binding))
+        return view
+
+    def read_source_confirmation(
+        self, session: str, token: str | None
+    ) -> Callable[[ReadSourceBinding], None]:
+        if token is None:
+            raise ManagementError("confirmation_unavailable")
+
+        def verify(binding: ReadSourceBinding) -> None:
+            self.confirmation(session, "read_source", asdict(binding), token)
+
+        return verify
+
+    async def change_read_source(
+        self,
+        plugin_id: str,
+        session: str,
+        action: Literal["save", "approve", "revoke"],
+        revision: ReadSourceRevision,
+    ) -> ReadSourceView:
+        if action == "revoke":
+            await self.read_sources.revoke(plugin_id, revision)
+        elif self.lifecycle.safe_mode:
+            raise ManagementError("safe_mode")
+        elif action == "save":
+            await await_worker(self.read_sources.save(plugin_id, revision))
+        else:
+            verify = self.read_source_confirmation(session, revision.confirmation)
+            await self.read_sources.approve(plugin_id, revision, verify)
+        return await self.read_source(plugin_id, session)
+
+    async def read_source_credential(
+        self, plugin_id: str, session: str, name: str, change: SecretWrite | None, token: str | None
+    ) -> None:
+        if self.lifecycle.safe_mode:
+            raise ManagementError("safe_mode")
+        verify = self.read_source_confirmation(session, token)
+        await await_worker(self.read_sources.credential(plugin_id, name, change, verify))
 
     async def purge(self, plugin_id: str, session: str, *, confirm: str | None = None) -> dict:
         plan = await self.config.preview_purge(plugin_id)

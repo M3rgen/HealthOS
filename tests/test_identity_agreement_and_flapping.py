@@ -1,4 +1,4 @@
-"""Review 6 of the record identities (lane AB). No value here is real health data.
+"""Review 6 of the record identities. No value here is real health data.
 
 AB1: one night's sample of the keys two sources share replaced the archive-wide agreement
 count, so a decided rename was refuted (and deletions marked) on a partial count. AB2: a

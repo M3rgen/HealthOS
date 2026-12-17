@@ -3,8 +3,9 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
-from functools import cached_property
+from decimal import Context, Decimal, localcontext
+from fractions import Fraction
+from functools import cache, cached_property
 from typing import Any
 
 from sqlalchemy.orm import DeclarativeBase
@@ -20,8 +21,16 @@ from app.apple.records import (
     AppleRecord,
     parse_apple_date,
 )
-from app.core.normalization import civil_bounds
+from app.core.daily_operands import (
+    OperandIssue,
+    export_quantity_operand,
+    round_microseconds,
+    wire_operand,
+)
+from app.core.daily_validity import eligible_daily
+from app.core.normalization import civil_bounds, terminating_decimal
 from app.core.providers import APPLE, apple_record_key
+from app.core.timeutil import microseconds
 from app.models.health import (
     Distance,
     EnergyExpenditure,
@@ -38,25 +47,32 @@ from app.models.health import (
     Vo2Max,
     Weight,
 )
+from app.services.shared import finite_number
 
-from .apple_normalize_validation import RejectedRow
+from .apple_normalize_validation import RejectedRow, prepare_measurements
 from .apple_normalize_values import (
     ACTIVITY_UNITS,
+    HAE_END_FIELDS,
     KCAL,
     KILOGRAMS,
     METERS,
-    MILLISECONDS,
     NIGHT,
     SECONDS,
     SLEEP_STAGES,
     STAGE_COLUMN,
+    SleepPart,
     celsius,
     convert,
     interval,
+    millisecond_exponent,
+    night_total,
     number,
     percent,
     point_of,
     record_timezone,
+    shift_quantity,
+    sleep_part,
+    sleep_seconds,
     validate_interval,
 )
 from .apple_step_buckets import step_interval
@@ -68,6 +84,9 @@ HK_QUANTITY = "HKQuantityTypeIdentifier"
 HK_CATEGORY = "HKCategoryTypeIdentifier"
 HK_WORKOUT = "HKWorkoutActivityType"
 SCALAR_PREFIX = "apple:"
+# The released percent multiplication rounded this negative midpoint to signed
+# zero in the default Decimal context. Preserve the projection without admitting a day.
+_EXPORT_OXYGEN_ZERO_TIE = Decimal("-5e-1000027")
 
 # Target of each record type (export identifiers without the prefix, and HAE names).
 STEPS, DISTANCE, ENERGY, HEART, RESTING, HRV, SPO2 = (
@@ -203,16 +222,24 @@ def _sleep_rows(record: AppleRecord, context: _Context) -> list[Row]:
     stage = SLEEP_STAGES.get(raw) if isinstance(raw, str) else None
     if stage is None and isinstance(raw, str):
         stage = SLEEP_STAGES.get(raw.strip().casefold())
+    start, end = interval(record, infer_bucket=False)
+    if stage is None or start is None or record.kind != HAE_METRIC and end == start:
+        return []
+    if end == start and record.kind == HAE_METRIC:
+        if record.end is not None or any(name in point for name in HAE_END_FIELDS):
+            return []
     start, end = interval(record)
-    if stage is None or start is None:
+    if start is None:
         return []
     if end is None or end <= start:
-        hours = number(point.get("qty")) if record.kind == HAE_METRIC else None
-        seconds = convert(hours, record.body.get("units"), SECONDS, default="hr")
-        if seconds is None or seconds <= 0:
+        quantity = sleep_seconds(point.get("qty"), record.body.get("units"))
+        if quantity is None or quantity <= 0:
             return []
-        end = start + timedelta(seconds=float(seconds))
-    seconds = Decimal(str((end - start).total_seconds()))
+        inferred = round_microseconds(quantity)
+        if not inferred:
+            return []
+        end = start + timedelta(microseconds=inferred)
+    seconds = terminating_decimal(Fraction(microseconds(end - start), 1_000_000))
     values: dict[str, Any] = {
         **context.common(detail=stage),
         "start_time": start,
@@ -237,14 +264,11 @@ def _summarized_night(record: AppleRecord, point: dict[str, Any], context: _Cont
         return []
     units = record.body.get("units")
 
-    def seconds(name: str) -> Decimal | None:
-        return convert(number(point.get(name)), units, SECONDS, default="hr")
+    @cache
+    def stage(name: str) -> SleepPart:
+        return sleep_part(point.get(name), units)
 
-    total = seconds("totalSleep")
-    if total is None:
-        parts = [seconds(name) for name in ("asleep", "core", "deep", "rem")]
-        known = [part for part in parts if part is not None]
-        total = sum(known, Decimal(0)) if known else None
+    total = night_total(point, units, stage=stage)
     return [
         (
             SleepSession,
@@ -253,25 +277,152 @@ def _summarized_night(record: AppleRecord, point: dict[str, Any], context: _Cont
                 "start_time": start,
                 "end_time": end,
                 "duration_seconds": total,
-                "deep_sleep_seconds": seconds("deep"),
-                "light_sleep_seconds": seconds("core"),
-                "rem_sleep_seconds": seconds("rem"),
-                "awake_seconds": seconds("awake"),
+                "deep_sleep_seconds": stage("deep").seconds,
+                "light_sleep_seconds": stage("core").seconds,
+                "rem_sleep_seconds": stage("rem").seconds,
+                "awake_seconds": stage("awake").seconds,
                 "efficiency": None,
             },
         )
     ]
 
 
-def _measurement_rows(record: AppleRecord, target: str, context: _Context) -> list[Row]:
-    value, unit = _value_and_unit(record)
+_DAILY_QUANTITIES = {
+    STEPS: ("steps", Steps, "count"),
+    RESTING: ("resting_bpm", RestingHeartRate, "bpm"),
+    HRV: ("hrv_ms", HeartRateVariability, "metrics"),
+    SPO2: ("spo2", OxygenSaturation, "spo2"),
+}
+
+
+HAE_DAILY_TYPES = tuple(
+    prefix + name
+    for name, target in TARGETS.items()
+    if target in _DAILY_QUANTITIES
+    for prefix in ("", HK_QUANTITY, HK_CATEGORY, HK_WORKOUT)
+)
+HAE_SLEEP_TYPES = tuple(
+    prefix + name
+    for name, target in TARGETS.items()
+    if target == SLEEP
+    for prefix in ("", HK_QUANTITY, HK_CATEGORY, HK_WORKOUT)
+)
+
+
+def _quantity_in_target_unit(target: str, value: Decimal, hrv_places: int) -> Decimal | None:
     if target == HRV:
-        scale = convert(Decimal(1), unit, MILLISECONDS)
-        if scale is None:
-            raise RejectedRow("projection_unit")
-        if value is not None:
-            value *= scale
+        return shift_quantity(value, hrv_places)
+    if target == SPO2:
+        return percent(value)
+    return value
+
+
+def _admitted_quantity(target: str, converted: Decimal) -> Decimal | None:
+    metric, model, column = _DAILY_QUANTITIES[target]
+    if target == HRV:
+        sdnn_ms = float(converted)
+        prepare_measurements(model, {column: {"sdnn_ms": sdnn_ms}})
+        return converted if eligible_daily(metric, number(sdnn_ms)) else None
+    values = {column: converted}
+    with localcontext(Context()):
+        prepare_measurements(model, values)
+    if target == STEPS and finite_number(converted) is None:
+        return None
+    fitted = values[column]
+    return fitted if eligible_daily(metric, fitted) else None
+
+
+def hae_quantity_choice(
+    target: str, avg: object, qty: object, unit: object = None, *, reject_overflow: bool = False
+) -> tuple[str | None, Decimal | None]:
+    """Return the eligible field and target-unit value, or the legacy projection alone."""
+    places = millisecond_exponent(unit) if target == HRV else 0
+    if places is None:
+        raise RejectedRow("projection_unit")
+    metric = _DAILY_QUANTITIES[target][0]
+    legacy = None
+    overflow = False
+    for field, raw in (("Avg", avg), ("qty", qty)):
+        value = wire_operand(raw)
+        if value is OperandIssue.POSITIVE_OVERFLOW:
+            overflow = True
+            break
+        if value is OperandIssue.POSITIVE_UNDERFLOW:
+            continue  # Allow the other field without creating a legacy step zero.
+        if not isinstance(value, Decimal):
+            continue
+        if legacy is None:
+            legacy = value
+        if not eligible_daily(metric, value):
+            continue
+        converted = _quantity_in_target_unit(target, value, places)
+        if converted is None:
+            continue
+        try:
+            admitted = _admitted_quantity(target, converted)
+            if admitted is not None:
+                return field, admitted
+        except RejectedRow:
+            # A positive primary rejected by storage keeps its original rejection.
+            break
+    evidence = _quantity_in_target_unit(target, legacy, places) if legacy is not None else None
+    if overflow and evidence is None and reject_overflow:
+        raise RejectedRow("projection_range")
+    return None, evidence
+
+
+def export_step_quantity(raw: object) -> tuple[Decimal | None, bool]:
+    """Fit the archived quantity and decide day eligibility before storage rounding."""
+    return _export_quantity_choice(STEPS, raw, None)
+
+
+def _export_quantity_choice(target: str, raw: object, unit: object) -> tuple[Decimal | None, bool]:
+    """Unreadable input can fall back to a generic row; failed conversion rejects the row."""
+    places = millisecond_exponent(unit) if target == HRV else 0
+    if places is None:
+        raise RejectedRow("projection_unit")
+    value = export_quantity_operand(raw)
+    if value in (OperandIssue.UNREADABLE, OperandIssue.NONFINITE):
+        return None, False
+    if not isinstance(value, Decimal):
+        raise RejectedRow("projection_range")
+    converted = value if value.is_zero() else _quantity_in_target_unit(target, value, places)
+    if converted is None:
+        raise RejectedRow("unrepresentable_measurement")
+    if target == SPO2 and _EXPORT_OXYGEN_ZERO_TIE <= converted < 0:
+        return Decimal("-0"), False
+    if target != STEPS:
+        return converted, False
+    values = {"count": value}
+    with localcontext(Context()):
+        prepare_measurements(Steps, values)
+    admitted = eligible_daily("steps", value) and (float(value) != 0 or value.is_zero())
+    return values["count"], admitted
+
+
+def _measurement_value(record: AppleRecord, target: str) -> tuple[Decimal | None, object]:
+    if record.kind == HAE_METRIC and target in _DAILY_QUANTITIES:
+        point = point_of(record)
+        unit = record.body.get("units")
+        _, value = hae_quantity_choice(
+            target, point.get("Avg"), point.get("qty"), unit, reject_overflow=True
+        )
+        return value, unit
+    if target == STEPS:
+        value, _ = export_step_quantity(record.body.get("value"))
+        return value, record.body.get("unit")
+    if target in (HRV, SPO2):
+        unit = record.body.get("unit")
+        value, _ = _export_quantity_choice(target, record.body.get("value"), unit)
+        return value, unit
+    return _value_and_unit(record)
+
+
+def _measurement_rows(record: AppleRecord, target: str, context: _Context) -> list[Row]:
+    value, unit = _measurement_value(record, target)
     start, end = step_interval(record) if target == STEPS else interval(record)
+    if record.kind == QUANTITY and target in (STEPS, HRV, SPO2) and value is None:
+        return _generic_export_rows(record, context, (start, end), value)
     if value is None or start is None or end is None:
         return []
     common = context.common()
@@ -309,7 +460,7 @@ def _measurement_rows(record: AppleRecord, target: str, context: _Context) -> li
             )
         ]
     if target == SPO2:
-        return [(OxygenSaturation, {**common, "timestamp": start, "spo2": percent(value)})]
+        return [(OxygenSaturation, {**common, "timestamp": start, "spo2": value})]
     if target == RESPIRATORY:
         return [
             (
@@ -437,15 +588,27 @@ def _generic_rows(record: AppleRecord, context: _Context) -> list[Row]:
                 _scalar(context, f"{record.type}:{name}", (start, end), value, units, {}, name)
             )
         return rows
+    return _generic_export_rows(record, context, (start, end), number(record.body.get("value")))
+
+
+def _generic_export_rows(
+    record: AppleRecord,
+    context: _Context,
+    span: tuple[datetime | None, datetime | None],
+    value: Decimal | None,
+) -> list[Row]:
+    start, end = span
+    if start is None:
+        return []
     body = record.body
     metadata = body.get("metadata")
     attributes: dict[str, Any] = {}
     if isinstance(metadata, dict) and metadata:
         attributes["metadata"] = metadata
     raw = body.get("value")
-    value = number(raw)
-    if record.kind == CATEGORY or (value is None and isinstance(raw, str) and raw.strip()):
-        if not isinstance(raw, str) or not raw.strip():
+    has_text = isinstance(raw, str) and bool(raw) and not raw.isspace()
+    if record.kind == CATEGORY or (value is None and has_text):
+        if not has_text:
             return []
         attributes["value"] = raw
         return [_scalar(context, record.type, (start, end), value, body.get("unit"), attributes)]
@@ -498,7 +661,8 @@ def _quantity(value: object) -> tuple[Decimal | None, object]:
     if isinstance(value, dict):
         return number(value.get("qty")), value.get("units")
     if isinstance(value, list):
-        total, units = Decimal(0), None
+        context = Context()
+        total, units = Decimal(0, context=context), None
         found = False
         for item in value:
             if not isinstance(item, dict):
@@ -509,7 +673,7 @@ def _quantity(value: object) -> tuple[Decimal | None, object]:
             if units is not None and item.get("units") != units:
                 return None, None
             units = item.get("units")
-            total += amount
+            total = context.add(total, amount)
             found = True
         return (total, units) if found else (None, None)
     return number(value), None
@@ -559,11 +723,11 @@ def _workout_row(record: AppleRecord, context: _Context) -> list[Row]:
     if start is None:
         return []
     if end is None or end == start:
-        if duration is None or duration <= 0:
+        if duration is None or duration.is_signed() or duration.is_zero():
             return []
         end = start + timedelta(seconds=float(duration))
     if duration is None:
-        duration = Decimal(str((end - start).total_seconds()))
+        duration = Decimal(str((end - start).total_seconds()), context=Context())
     return [
         (
             ExerciseSession,
@@ -592,7 +756,7 @@ def candidate_rows(record: AppleRecord) -> list[Row]:
         return _sleep_rows(record, context)
     if target is not None and record.kind in (QUANTITY, HAE_METRIC):
         rows = _measurement_rows(record, target, context)
-        if rows:
+        if rows or (record.kind == QUANTITY and target in (STEPS, HRV, SPO2)):
             return rows
     if record.kind == RECORD and isinstance(record.body.get("records"), list):
         return []  # a Correlation: its child records are normalized on their own

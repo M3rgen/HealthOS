@@ -2,8 +2,8 @@
 
 # pyright: strict
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import InitVar, dataclass, field
 from datetime import date, datetime
 from typing import Literal, NotRequired, Protocol, TypedDict
 from zoneinfo import ZoneInfo
@@ -13,10 +13,11 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.schemas.dashboard import HrvDefinition
 
+from .daily_admission import CellKey
 from .dashboard_queries import CalendarRead
 from .dashboard_sources import DashboardSources
 from .dashboard_window import DashboardWindow
-from .health_evidence import ArchiveTrace
+from .health_evidence import ArchiveTrace, DailyInputBudget
 
 
 class WorkoutRecord(TypedDict):
@@ -39,6 +40,21 @@ class DailyValue:
     source: str
     provider: str
     sleep_assumptions: tuple[str, ...] = ()
+    platform: InitVar[str | None] = None
+    decision: InitVar[CellKey | None] = field(default=None, kw_only=True)
+
+    def __post_init__(self, platform: str | None, decision: CellKey | None) -> None:
+        self._reported_platform: str | None
+        self._decision: CellKey | None
+        object.__setattr__(self, "_reported_platform", platform)
+        object.__setattr__(self, "_decision", decision)
+
+    def admitted_cell(self) -> CellKey | None:
+        return self._decision
+
+    def reported_platform(self) -> str | None:
+        """The original spelling used internally to derive the source alias."""
+        return self._reported_platform
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -155,6 +171,10 @@ class TracedArchiveReaders(ArchiveReaders):
     """A core archive that can capture evidence during its regular daily read."""
 
     traced_daily: TracedDailyReader
+    preflight_daily: (
+        Callable[[AsyncSession, DashboardWindow, CalendarRead, DailyInputBudget], Awaitable[None]]
+        | None
+    ) = None
 
 
 type Archives = Sequence[ArchiveReaders]

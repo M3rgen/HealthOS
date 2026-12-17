@@ -108,7 +108,7 @@ function installedRow(page, item, safe, options) {
 /** @param {Page} page @param {HTMLElement} area @param {Installed} item @param {string} version @param {boolean} safe */
 function installationActions(page, area, item, version, safe) {
   const {lang} = page, {id} = item;
-  area.append(page.button(t(lang,'settings'), () => page.open({kind:'settings', id, version})));
+  area.append(page.button(t(lang,'settings'), () => page.open({kind:'settings', id, version, safe})));
   if (item.enabled || safe) return;
   if (item.state === 'failed') area.append(el('p', t(lang,'enableAgain')));
   area.append(page.button(t(lang,'enable'), () => page.open({kind:'candidate', id,version,action:'enable',back:'installed'})));
@@ -147,7 +147,7 @@ function recovery(page, area, item) {
 /** @param {Page} page @param {Extract<import('./management').View,{kind:'settings'}>} selection */
 export async function installedSettings(page, selection) {
   const {id, version} = selection;
-  /** @type {{manifest:import('./management').Manifest, security_notice:import('./management').Notice|null}} */
+  /** @type {{manifest:import('./management').Manifest, archive_sha256:string, security_notice:import('./management').Notice|null}} */
   const release = await page.api.request([id,'releases',version]);
   if (page.signal.aborted) return;
   const manifest = release.manifest;
@@ -166,6 +166,10 @@ export async function installedSettings(page, selection) {
   }
   await configuration(page, manifest,{changed:load});
   if (!page.signal.aborted) { page.panel.append(receivers); await load(); }
+  if (!page.signal.aborted && manifest.read_source) {
+    const {readSourceSettings} = await import('./read-source.js');
+    await readSourceSettings(page, id, {safe:selection.safe, releaseDigest:release.archive_sha256});
+  }
 }
 
 /** @param {unknown} error */

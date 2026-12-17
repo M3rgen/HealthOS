@@ -17,6 +17,7 @@ from app.google_health.data_types import mirror_data_types, supported_data_types
 from app.google_health.oauth import OAuthClient, TokenProvider
 from app.google_health.webhook import WebhookSignatureVerifier
 from app.services.archive.responses import DatabaseResponseArchive
+from app.services.dashboard_views import selected_build_context
 from app.services.identities.identity_reconciler import IdentityReconciler
 from app.services.interpretation.derived import DerivedRefresh
 from app.services.operations.plugin_restart import RestartContinuity
@@ -197,7 +198,7 @@ def build_runtime(settings: Settings, sessions: async_sessionmaker) -> Runtime:
             ),
             settings.identity_reconcile_lock_wait_minutes,
         ),
-        derived=DerivedRefresh(sessions),
+        derived=DerivedRefresh(sessions, context=selected_build_context(settings)),
         garmin=(
             GarminPull(settings, sessions).owned_by(garmin_ownership(sessions))
             if settings.garmin_enabled

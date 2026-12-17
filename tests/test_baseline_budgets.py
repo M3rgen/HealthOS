@@ -324,9 +324,10 @@ async def test_indexed_windows_keep_robust_statistics_evidence_and_absolute_cand
 ):
     first = DAY - timedelta(days=28)
     await resting(sessions, list(range(10, 38)), start=first)
-    await resting(sessions, [0, 80])
+    # A1 excludes zero resting BPM. Positive low outliers keep both numeric controls.
+    await resting(sessions, [1, 80])
     await resting(sessions, [50] * 28, start=first, source=PHONE)
-    await resting(sessions, [90, 0], source=PHONE)
+    await resting(sessions, [90, 1], source=PHONE)
     await store(sessions, KIND, summary(KIND, averagePercentage=95))
     args = dict(end_date=str(DAY + timedelta(days=1)))
     captured = {}

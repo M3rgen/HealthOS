@@ -186,6 +186,30 @@
       },
       "uniqueItems": true
     },
+    "read_source": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^(?!.*--)[a-z][a-z0-9-]{0,47}(?![\\s\\S])"
+        },
+        "purpose": {
+          "type": "object",
+          "properties": {
+            "tr": {"type": "string", "maxLength": 256, "pattern": "\\S"},
+            "en": {"type": "string", "maxLength": 256, "pattern": "\\S"}
+          },
+          "required": ["tr", "en"],
+          "additionalProperties": false
+        },
+        "secret": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"
+        }
+      },
+      "required": ["name", "purpose", "secret"],
+      "additionalProperties": false
+    },
     "migrations": {
       "type": "object",
       "properties": {

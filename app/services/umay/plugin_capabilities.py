@@ -14,10 +14,25 @@ PLUGIN = re.compile(r"(?!.*--)[a-z][a-z0-9-]{0,14}[a-z0-9]\.[a-z][a-z0-9-]{0,14}
 LOCAL = re.compile(r"[a-z][a-z0-9_]{0,47}")
 APPLE_ARCHIVE_DEFINITION = (
     "When Apple Health is selected, daily can use built-in Apple readings with source "
-    "HEALTH_KIT and provider APPLE. For overlapping data with the same source code, Google's "
-    "relay takes precedence and Apple's readings fill gaps. Apple HRV is SDNN. The device "
+    "HEALTH_KIT and provider APPLE. For eligible measurements with the same source code, Google's "
+    "relay takes precedence and Apple's readings fill gaps. Apple HRV is SDNN. Selecting "
+    "Apple changes the selection_key in daily and adds Apple streams and selected evidence "
+    "to source-daily/15. Baseline, analyze and relationship include selected Apple evidence "
+    "when available, and their explicit streams basis can return separate Apple series. "
+    "Explicit sleep with basis=selected can return qualified direct Apple main and additional "
+    "intervals when Apple wins. Default sleep reads the Google timelines. "
+    "Live plugin winners have no cached core evidence. The device "
     "list includes archived Apple sources even when Apple Health is deselected, and one "
-    "matched device can list both GOOGLE and APPLE providers."
+    "matched device can list both GOOGLE and APPLE providers. Bounded archive pages list "
+    "direct Apple exports and HAE records independently of Apple selection, alongside Google "
+    "records including relays, Garmin Connect, imported FIT, manual entries, synthetic sample "
+    "projections and the permitted fields of persisted plugin records. Apple file names and "
+    "paths stay "
+    "local. Filtered records carry a payload policy and their transfer digest covers "
+    "permitted bytes. Their evidence_id ends in an installation-keyed tag, not the stored "
+    "digest. An export record with more than 512 reference occurrences, a reference longer "
+    "than 640 UTF-8 bytes or a type or kind revealing a reference refuses its whole page and "
+    "inventory with archive_record_unavailable."
 )
 SOURCE_DEFINITIONS = {
     "projection": (

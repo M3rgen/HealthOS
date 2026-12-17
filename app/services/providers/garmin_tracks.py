@@ -9,6 +9,7 @@ import base64
 import binascii
 import hashlib
 import logging
+from dataclasses import dataclass, field
 
 from sqlalchemy import ColumnElement, Exists, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -21,6 +22,7 @@ from app.models.garmin_files import GarminActivityFile
 from app.models.garmin_tracks import GarminTrack, GarminTrackSession
 from app.models.state import RawHealthData
 from app.parsers.common import source_id
+from app.services.archive import ByteSource, JsonText, compact_json
 
 from .fit_decode import FitError
 from .fit_records import FitImport, parse_fit
@@ -64,14 +66,7 @@ async def project_track(session: AsyncSession, data: bytes) -> int:
     if await session.scalar(select(completed(digest))):
         return 0
     values = {"source_sha256": digest, "method_version": METHOD_VERSION}
-    try:
-        package = await asyncio.to_thread(derive_track, data)
-        values.update(vars(package), status="ready")
-    except FitError:
-        # The original stays authoritative; an explicit invalid package ends retries.
-        empty = Columns(()).pack(0)
-        values.update(samples=empty, laps=empty, events=empty, summary={}, sample_count=0)
-        values.update(status="invalid")
+    values.update(await asyncio.to_thread(_package_values, data))
     result = await session.execute(
         dialect_insert(session, GarminTrack)
         .values(**values)
@@ -118,6 +113,160 @@ def imported_bytes(payload: dict) -> bytes:
     if hashlib.sha256(data).hexdigest() != content.get("sha256"):
         raise FitError("FIT arşivi geçersiz / Invalid FIT archive")
     return data
+
+
+async def _retained_bytes(session: AsyncSession, digest: str) -> bytes | None:
+    """The retained FIT bytes with this SHA-256: an original download or a manual upload."""
+    body = await session.scalar(
+        select(GarminActivityFile.body).where(GarminActivityFile.sha256 == digest).limit(1)
+    )
+    if body is not None:
+        return body
+    stored = RawHealthData.raw_json[FIT_FILE.json_key]["sha256"].as_string()
+    payload = await session.scalar(
+        select(RawHealthData.raw_json)
+        .where(RawHealthData.data_type == FIT_FILE.name, stored == digest)
+        .limit(1)
+    )
+    return imported_bytes(payload) if payload is not None else None
+
+
+def _package_values(data: bytes) -> dict[str, object]:
+    """What ``project_track`` stores for these bytes, minus the key. The original stays
+    authoritative; an explicit invalid package for a damaged file ends retries."""
+    try:
+        return {**vars(derive_track(data)), "status": "ready"}
+    except FitError:
+        empty = Columns(()).pack(0)
+        return {
+            "samples": empty,
+            "laps": empty,
+            "events": empty,
+            "summary": {},
+            "sample_count": 0,
+            "status": "invalid",
+        }
+
+
+async def retained_row(session: AsyncSession, table: str, key: dict) -> dict | None:
+    """The row this release derives for ``key`` from its retained FIT file, in the form the
+    exporter's proof path reads rows (bytes as byte sources, JSON as text), or None."""
+    try:
+        data = await _retained_bytes(session, key["source_sha256"])
+    except (FitError, KeyError, TypeError):
+        return None
+    if data is None:
+        return None
+    if table == GarminTrackSession.__tablename__:
+        return {"source_record_id": key["source_record_id"], "source_sha256": key["source_sha256"]}
+    values = await asyncio.to_thread(_package_values, data)
+    row: dict = {"source_sha256": key["source_sha256"], "method_version": METHOD_VERSION}
+    for name, value in values.items():
+        if isinstance(value, bytes):
+            row[name] = _byte_source(value)
+        elif name == "summary":
+            row[name] = JsonText(compact_json(value))
+        else:
+            row[name] = value
+    return row
+
+
+def _byte_source(data: bytes) -> ByteSource:
+    async def read(offset: int, length: int) -> bytes:
+        return data[offset : offset + length]
+
+    return ByteSource(len(data), read)
+
+
+@dataclass(slots=True)
+class ExpectedRoutes:
+    """The route packs and workout links this release derives from the retained files: one
+    current pack per distinct file digest (an unreadable download still yields its "invalid"
+    pack), and the links of every manual upload that parses. ``unparsed`` counts the uploads
+    that do not parse: their links cannot be derived (as the fill skips them); ``unreadable``
+    the uploads whose bytes do not read (size, encoding or digest): neither their pack nor
+    their links can be derived."""
+
+    packs: set[tuple[str, int]] = field(default_factory=set)
+    links: set[tuple[str, str]] = field(default_factory=set)
+    unparsed: int = 0
+    unreadable: int = 0
+
+
+async def expected_routes(session: AsyncSession) -> ExpectedRoutes:
+    """Every pack and link the retained files call for, one file body at a time."""
+    expected = ExpectedRoutes()
+    downloads = await session.stream_scalars(
+        select(GarminActivityFile.sha256).distinct().execution_options(yield_per=1000)
+    )
+    try:
+        async for digest in downloads:
+            expected.packs.add((digest, METHOD_VERSION))
+    finally:
+        await downloads.close()
+    uploads = await session.stream_scalars(
+        select(RawHealthData.raw_json)
+        .where(RawHealthData.data_type == FIT_FILE.name)
+        .order_by(RawHealthData.id)
+        .execution_options(yield_per=1)
+    )
+    try:
+        async for payload in uploads:
+            try:
+                data = imported_bytes(payload)
+            except FitError:
+                # The fill skips it too (a damaged or oversized legacy row): counted, never
+                # passed over silently; what it would derive is unknown.
+                expected.unreadable += 1
+                continue
+            expected.packs.add((hashlib.sha256(data).hexdigest(), METHOD_VERSION))
+            try:
+                parsed = await asyncio.to_thread(parse_fit, data)
+            except FitError:
+                expected.unparsed += 1
+                continue
+            expected.links.update((key, parsed.sha256) for key in session_keys(parsed))
+    finally:
+        await uploads.close()
+    return expected
+
+
+async def held_routes(session: AsyncSession) -> tuple[set[tuple[str, int]], set[tuple[str, str]]]:
+    """The current packs and the links the candidate holds."""
+    packs = await session.execute(
+        select(GarminTrack.source_sha256, GarminTrack.method_version).where(
+            GarminTrack.method_version == METHOD_VERSION
+        )
+    )
+    links = await session.execute(
+        select(GarminTrackSession.source_record_id, GarminTrackSession.source_sha256)
+    )
+    return {(sha, version) for sha, version in packs}, {(key, sha) for key, sha in links}
+
+
+async def derived_from_retained(session: AsyncSession, table: str, key: dict) -> bool:
+    """Whether a route pack or workout link held now is exactly what this release derives
+    from a retained FIT file: checked again from the bytes, independently of how it was
+    written. Used for a key a restore filled that its package did not list."""
+    try:
+        data = await _retained_bytes(session, key["source_sha256"])
+        if data is None:
+            return False
+        if table == GarminTrack.__tablename__:
+            row = await session.get(GarminTrack, (key["source_sha256"], key["method_version"]))
+            expected = await asyncio.to_thread(_package_values, data)
+            return (
+                row is not None
+                and key["method_version"] == METHOD_VERSION
+                and all(getattr(row, name) == value for name, value in expected.items())
+            )
+        parsed = await asyncio.to_thread(parse_fit, data)
+        linked_now = await session.get(
+            GarminTrackSession, (key["source_record_id"], key["source_sha256"])
+        )
+        return linked_now is not None and key["source_record_id"] in session_keys(parsed)
+    except (FitError, KeyError, TypeError):
+        return False
 
 
 async def _fill_downloads(sessions: async_sessionmaker) -> int:

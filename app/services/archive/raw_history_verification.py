@@ -3,16 +3,27 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.dialect import database_operation
+from app.core.jsonb import (
+    MISMATCH,
+    readable,
+    refused_text,
+    stored_body,
+)
+from app.db.dialect import database, database_operation
 from app.db.guards import definitions
 from app.models.raw_versions import RawHealthDataVersion
 from app.models.retrieval import CHECKPOINT_TABLE, RECEIPT_TABLES
 from app.parsers.common import payload_hash
 from app.services.shared import restored_trigger_matches
+from scripts.verify_package import respelled_digest_match
+
+if TYPE_CHECKING:
+    from .provider_verification import FamilyChecks
 
 _CONTIGUITY_SQL = text(
     "SELECT raw_id, count(*), min(version), max(version) FROM raw_health_data_versions "
@@ -76,13 +87,26 @@ async def _expected_pg_definitions(session: AsyncSession) -> dict[tuple[str, str
     hand-written expectation that a PostgreSQL release could spell differently).
     """
     expected: dict[tuple[str, str], str] = {}
-    pg, _, _ = definitions()
+    pg, _, triggers = definitions()
     tables = sorted({table for table, _ in pg.values()})
+    # A database behind the code's head lacks the newer guard functions: those triggers get
+    # no reference and are reported missing, instead of failing the whole verification.
+    calls = {trigger: function for _, trigger, function in triggers}
+    present = set(
+        (
+            await session.execute(
+                text("SELECT proname FROM pg_proc WHERE proname = ANY(:names)"),
+                {"names": sorted(set(calls.values()))},
+            )
+        ).scalars()
+    )
     savepoint = await session.begin_nested()
     try:
         for table in tables:
             await session.execute(text(f"CREATE TEMP TABLE {_STAND_IN}{table} (LIKE {table})"))
-        for table, sql in pg.values():
+        for name, (table, sql) in pg.items():
+            if calls.get(name, "") not in present:
+                continue
             stand_in = sql.replace(f" ON {table} ", f" ON pg_temp.{_STAND_IN}{table} ", 1)
             await session.execute(text(stand_in))
         for relname, trigger, definition in await session.execute(_STAND_IN_TRIGGERS_SQL):
@@ -115,7 +139,7 @@ async def verify_guards(session: AsyncSession) -> list[str]:
             + ", ".join(missing)
             + "; run `alembic upgrade head` before verifying"
         ]
-    return await verify_trigger_definitions(session)
+    return [*await verify_trigger_definitions(session), *await civil_extractor_errors(session)]
 
 
 @database_operation
@@ -170,10 +194,111 @@ async def verify_trigger_definitions(session: AsyncSession) -> list[str]:
     return errors
 
 
-async def verify_versions(session: AsyncSession) -> tuple[int, list[str]]:
-    """Check every history row; returns (rows checked, error messages)."""
+@database_operation
+async def civil_extractor_errors(session: AsyncSession) -> list[str]:
+    """The extractor both index sync triggers call must be exactly the declared one.
+
+    The triggers' own functions can be intact while the helper they call is not: a wrong
+    extraction leaves the civil-day index without keys the readers rely on (0063).
+    """
+    from app.models import google_civil_days as civil
+
+    declared = civil.EXTRACTOR
+    rows = [
+        # pg_proc's "char" columns arrive as bytes; proconfig as a list or None.
+        tuple(value.decode() if isinstance(value, bytes) else value for value in row)
+        for row in await session.execute(text(civil.EXTRACTOR_CATALOG), {"name": declared.name})
+    ]
+    prefix = f"damaged schema: civil-day extractor {declared.signature}"
+    if not rows:
+        return [f"{prefix} missing"]
+    if len(rows) > 1:
+        return [f"{prefix} not unique: {len(rows)} functions named {declared.name}"]
+    expected = declared.catalog(civil.pg_civil_select())
+    changed = [
+        field
+        for field, found, wanted in zip(civil.EXTRACTOR_FIELDS, rows[0], expected, strict=True)
+        if (list(found) if isinstance(found, list) else found)
+        != (list(wanted) if isinstance(wanted, tuple) else wanted)
+    ]
+    return [f"{prefix} changed: {', '.join(changed)}"] if changed else []
+
+
+def counted_as_respelled(
+    checks: FamilyChecks, respells: bool, payload: object, expected: str
+) -> bool:
+    """Count a raw payload whose digest differs if jsonb may have respelled it; else False.
+
+    Only on a database that respells numbers (the rule of the archive witness check,
+    app/services/umay/archive_evidence_verification.py). Reading a stored float zero as
+    ``-0.0`` or a whole number as the float written with an exponent: if that reproduces the
+    digest, the payload is the writer's (``respelled``); if it holds more such numbers than
+    RESPELLING_POSITIONS, none is tried (``untried``). Neither is an error.
+    """
+    if not respells:
+        return False
+    # Serialized once and rehashed per alternative (payload_hash's canonical text).
+    found = respelled_digest_match(payload, expected)
+    if found is False:
+        return False
+    if found:
+        checks.respelled += 1
+    else:
+        checks.untried += 1
+    return True
+
+
+def judge_payload(
+    stored: str | None, expected: str, checks: FamilyChecks | None, respells: bool
+) -> str | None:
+    """VERIFIED, MISMATCH, HISTORICAL or READER for a stored raw payload; None if counted.
+
+    The text is judged exactly (stored_body) before either hash check: text no writer produced,
+    such as a number only rounding to the writer's double, is a mismatch (or historical text,
+    refused_text) and is never respelled. With ``checks``, a parsed payload whose digest
+    differs goes through counted_as_respelled (None).
+    """
+    return judge_body(stored, stored_body(stored), expected, checks, respells)
+
+
+def judge_body(
+    stored: str | bytes | None,
+    payload: object,
+    expected: str,
+    checks: FamilyChecks | None,
+    respells: bool,
+) -> str | None:
+    """judge_payload for a caller that already read ``payload = stored_body(stored)``."""
+    if not readable(payload):
+        return refused_text(stored, payload, expected)
+    if payload_hash(payload) == expected:
+        return VERIFIED
+    if checks is not None and counted_as_respelled(checks, respells, payload, expected):
+        return None
+    return MISMATCH
+
+
+VERIFIED = "verified"
+# The error line for each refusal verdict, before the record's name.
+REFUSAL_LINES = {
+    "mismatch": "payload hash mismatch",
+    "historical-text": "payload holds historical text this version refuses (U+0000)",
+    "reader-limit": "payload nests deeper than this reader's limit",
+}
+
+
+async def verify_versions(
+    session: AsyncSession, *, google: FamilyChecks | None = None
+) -> tuple[int, list[str]]:
+    """Check every history row; returns (rows checked, error messages).
+
+    Each row is judged from its stored text (judge_payload). With ``google``, a row whose digest
+    differs but which jsonb may have respelled is counted there (counted_as_respelled): neither
+    checked nor an error.
+    """
     errors: list[str] = []
     count = 0
+    respells = google is not None and database(session).raw_json_respells_numbers
     versions = RawHealthDataVersion
     rows = await session.stream(
         select(
@@ -181,15 +306,19 @@ async def verify_versions(session: AsyncSession) -> tuple[int, list[str]]:
             versions.data_type,
             versions.google_data_point_id,
             versions.version,
-            versions.raw_json,
+            database(session).retained_text(versions.raw_json),
             versions.payload_hash,
         ).execution_options(yield_per=1_000)
     )
-    async for row_id, data_type, google_id, version, raw_json, expected in rows:
+    async for row_id, data_type, google_id, version, stored, expected in rows:
+        if (verdict := judge_payload(stored, expected, google, respells)) is None:
+            continue
         count += 1
-        if payload_hash(raw_json) != expected:
+        if verdict != VERIFIED:
+            if google is not None:
+                google.add(verdict)
             errors.append(
-                f"version payload hash mismatch: {data_type}/{google_id} "
+                f"version {REFUSAL_LINES[verdict]}: {data_type}/{google_id} "
                 f"version {version} (history id {row_id})"
             )
     for raw_id, total, low, high in await session.execute(_CONTIGUITY_SQL):

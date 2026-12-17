@@ -221,10 +221,21 @@ function candidatePermissions(page, data) {
   fact(panel, t(lang,'hosts'), permissions.outbound_hosts.join(', ') || t(lang,'none'));
   fact(panel, t(lang,'secretAccess'), t(lang,permissions.secrets ? 'yes' : 'no'));
   fact(panel, t(lang,'extensions'), data.manifest.extensions.join(', ') || t(lang,'none'));
+  sourcePermission(panel,lang,data);
   for (const notice of data.warnings.notices) {
     panel.append(el('p', t(lang,notice.state === 'revoked' ? 'revoked' : 'withdrawn') + ' · ' + notice.reason[lang]));
     if (notice.replacement_version) fact(panel,t(lang,'replacement'),notice.replacement_version);
   }
+}
+
+/** @param {HTMLElement} panel @param {import('./management').Language} lang
+ * @param {import('./management').Candidate} data */
+function sourcePermission(panel, lang, data) {
+  const source = data.manifest.read_source;
+  if (!source || data.changes?.read_source) return;
+  fact(panel, t(lang,'readSource'), source.purpose[lang]);
+  fact(panel, t(lang,'secret'), source.secret);
+  panel.append(el('p', t(lang,'readSourceReview')));
 }
 
 /** @param {Page} page @param {Selection} selection @param {import('./management').Candidate} data */

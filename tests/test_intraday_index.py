@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from derived_records import BAND, DAY, PHONE, point, snapshot, steps, store
-from interpretation_records import call
+from interpretation_records import call, use_parent_cursor_state
 
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
@@ -54,7 +54,7 @@ async def test_sparse_days_parse_once_and_visit_only_related_candidates(
     visits, plans = Counter(), 0
     original = intraday._day_plan
 
-    def counted_plan(kind, candidates, *args):
+    def counted_plan(kind, candidates, *args, **kwargs):
         nonlocal plans
         plans += 1
 
@@ -63,7 +63,7 @@ async def test_sparse_days_parse_once_and_visit_only_related_candidates(
                 visits[candidate.raw.google_data_point_id] += 1
                 yield candidate
 
-        return original(kind, counted_candidates(), *args)
+        return original(kind, counted_candidates(), *args, **kwargs)
 
     monkeypatch.setattr(intraday, "_day_plan", counted_plan)
     args = dict(start_date=str(DAY - timedelta(days=89)), data_type=kind)
@@ -78,7 +78,7 @@ async def test_sparse_days_parse_once_and_visit_only_related_candidates(
         assert await snapshot(session) == before
 
 
-def full_scan_days(kind, rows, starts, stops):
+def full_scan_days(kind, rows, starts, stops, *, step_fields=None):
     """Original candidate predicates, deliberately scanning every record per day."""
     margin = timedelta(seconds=300)
     for offset, (left, stop) in enumerate(zip(starts, stops, strict=True)):
@@ -88,7 +88,9 @@ def full_scan_days(kind, rows, starts, stops):
             if a is None:
                 continue
             value, field, codes = intraday._intraday_measurement(
-                kind, payload_for(RecordType(kind), raw.raw_json)
+                kind,
+                (step_fields or {}).get(raw.id, payload_for(RecordType(kind), raw.raw_json)),
+                exact_steps=True,
             )
             relevant = (
                 left - margin <= a < stop + margin
@@ -216,3 +218,39 @@ async def test_index_matches_full_scan_across_dst_and_midnight(
     assert rest["next_cursor"] is None
     async with sessions() as session:
         assert await snapshot(session) == before
+
+
+@pytest.mark.parametrize("kind", ["steps", "heart-rate", None])
+async def test_intraday_cursor_generation_only_changes_step_queries(sessions, monkeypatch, kind):
+    start, _ = intraday.bounds(DAY, "UTC")
+    start += timedelta(hours=12)
+    for data_type in ("steps", "heart-rate"):
+        await store(
+            sessions,
+            data_type,
+            *(
+                record(
+                    data_type, source["platform"], start, start + timedelta(minutes=5), 60, source
+                )
+                for source in (BAND, PHONE)
+            ),
+        )
+    args = {"data_type": kind} if kind else {}
+    first = await call(sessions, "intraday", limit=1, **args)
+    assert first["next_cursor"]
+    previous_methods = (("METHOD", "source-daily/12"), ("SELECTED_METHOD", "source-daily/13"), None)
+    for previous_method in previous_methods:
+        with monkeypatch.context() as previous:
+            if previous_method is None:
+                use_parent_cursor_state(previous)
+            else:
+                previous.setattr(health_interpretation, *previous_method)
+            old = (await call(sessions, "intraday", limit=1, **args))["next_cursor"]
+        resumed = await call(sessions, "intraday", limit=2, cursor=old, **args)
+        if kind == "heart-rate":
+            assert old == first["next_cursor"]
+            assert resumed["summary_offset"] == 1
+        else:
+            assert resumed["code"] == "stale_cursor"
+    current = await call(sessions, "intraday", limit=2, cursor=first["next_cursor"], **args)
+    assert current["summary_offset"] == 1

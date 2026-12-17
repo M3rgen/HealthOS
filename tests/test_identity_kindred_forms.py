@@ -1,4 +1,4 @@
-"""Review 8 AG, round 2: the reviewer's adversarial tests of d0fa72c (synthetic data only).
+"""Review 8 AG, round 2: the reviewer's adversarial tests of the earlier code (synthetic data only).
 
 B1: kindred is not transitive (a form without ``formFactor`` is kindred to a phone and to a
 watch of its name): no decision and no reconciler run may make a phone and a watch one device,

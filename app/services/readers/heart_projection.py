@@ -36,6 +36,14 @@ def default_filter(predicate: ColumnElement[bool]) -> ColumnElement[bool]:
     return predicate
 
 
+def hour_end(bucket: datetime) -> datetime:
+    """An hour's exclusive end; the year-9999 hour ends at the largest datetime."""
+    try:
+        return bucket + HOUR
+    except OverflowError:
+        return datetime.max.replace(tzinfo=UTC)
+
+
 def hour(moment: datetime) -> datetime:
     return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 

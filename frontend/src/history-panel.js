@@ -1,14 +1,11 @@
 import { errorText } from './api.js';
 import { enhanceMonthInput } from './calendar.js';
-import { civilParts } from './dates.js';
 import { $, $$, closest, setText } from './dom.js';
+import { requestExplanationBoard } from './explanation-board.js';
 import { createHistoryDrag } from './history-drag.js';
 import { t } from './i18n/index.js';
 
 const monthly = t.history.monthly;
-/** @param {string} selected yyyy-mm */
-const monthTitle = selected => civilParts(`${selected}-01`, {month:'long',year:'numeric'});
-
 /** @typedef {import('./state.js').DashboardData} DashboardData */
 /** @typedef {{request: typeof import('./api.js').request, getZone: () => string, getToday: () => string}} MonthSource */
 
@@ -49,25 +46,6 @@ function morphFrom(panel, before, after) {
     {transformOrigin:'top left',transform:from},
     {transformOrigin:'top left',transform:'none'},
   ], {duration:380,easing:'cubic-bezier(.16,1,.3,1)'});
-}
-
-/** One month of the history table, ending today at the latest, as request parameters. @param {string} selected yyyy-mm @param {() => string} getToday */
-function monthQuery(selected, getToday) {
-  const [year, number] = selected.split('-').map(Number);
-  const last = `${selected}-${String(new Date(Date.UTC(year, number, 0)).getUTCDate()).padStart(2,'0')}`;
-  const end = last > getToday() ? getToday() : last;
-  return {days: String(Number(end.slice(-2))), end_date: end};
-}
-
-/**
- * Checks the chosen month, titles the panel with it and fetches it.
- * @param {string} selected yyyy-mm @param {string} latest the newest month allowed @param {MonthSource} source
- * @returns {Promise<DashboardData>}
- */
-async function fetchMonth(selected, latest, { request, getZone, getToday }) {
-  if (!/^\d{4}-\d{2}$/.test(selected) || selected > latest) throw new Error(monthly.invalidMonth);
-  setText($('history-title'), monthTitle(selected));
-  return request(`/api/dashboard?${new URLSearchParams({...monthQuery(selected, getToday), timezone:getZone()})}`);
 }
 
 /** The panel's open or closed face, once it has its new state. @param {boolean} value @param {{panel: HTMLElement, toggle: HTMLElement, layout: () => void}} parts */
@@ -112,7 +90,7 @@ function collapseSheet({ panel, placeholder, drag }) {
   drag.closeSheet();
 }
 
-/** @param {MonthSource & {paint: typeof import('./history-table.js').paintHistory}} options */
+/** @param {MonthSource & {paint: (data: DashboardData, options?: {current?: boolean}) => void}} options */
 export function setupHistoryPanel({request, getZone, getToday, paint}) {
   const panel = $('history-panel'), toggle = $('history-toggle'), month = $('history-month');
   const placeholder = createPlaceholder(panel);
@@ -143,10 +121,12 @@ export function setupHistoryPanel({request, getZone, getToday, paint}) {
     const repeat = paintedFor === key;
     if (!repeat) { paintedFor = null; showMonthLoading(toggle); }
     try {
-      const result = await fetchMonth(selected, month.max, { request, getZone, getToday });
+      const { loadMonth } = await import('./history-month.js');
+      if (token !== version) return;
+      const { title, result } = await loadMonth(selected, getToday(), getZone(), url => requestExplanationBoard(request, url));
       if (token !== version) return;
       paint(result);
-      setText($('history-title'), monthTitle(selected));
+      setText($('history-title'), title);
       paintedFor = key;
       hideStatus(toggle);
       $('export-button').hidden = false;

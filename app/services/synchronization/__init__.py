@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         webhook_reporting,
         webhook_status,
     )
+    from .coverage import coverage_reads as coverage_reads
     from .coverage import coverage_response as coverage_response
 
 __all__ = [
@@ -65,6 +66,7 @@ __all__ = [
 # Names other service packages import, mapped to their module: each name here is an explicit
 # re-export, loaded with its module on first access.
 _CONTRACT = {
+    "coverage_reads": "coverage",
     "coverage_response": "coverage",
 }
 

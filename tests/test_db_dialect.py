@@ -1,15 +1,26 @@
 """The shared UPSERT helper retains both dialects and caller-owned transactions."""
 
 import asyncio
+import io
+import signal
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, literal, select, text
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.dialects.postgresql.asyncpg import (
+    AsyncAdapt_asyncpg_cursor,
+    AsyncAdapt_asyncpg_ss_cursor,
+    PGDialect_asyncpg,
+)
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.pool import StaticPool
 
-from app.db.dialect import database, dialect_insert
+from app.cli import package_commands
+from app.db.dialect import PostgreSQL, database, dialect_insert
 from app.models.state import FetchRound, fetch_round_start
 
 
@@ -36,6 +47,112 @@ def test_dialect_insert_rejects_unsupported_database():
     session.get_bind.return_value.dialect.name = "unsupported"
     with pytest.raises(RuntimeError, match="^Unsupported database dialect: unsupported$"):
         dialect_insert(session, FetchRound.__table__)
+
+
+def _recording_pg_engine(portal):
+    dialect = PGDialect_asyncpg(dbapi=PGDialect_asyncpg.import_dbapi())
+    driver = Mock(_execute_mutex=asyncio.Lock())
+    statement = SimpleNamespace(
+        cursor=AsyncMock(return_value=portal),
+        fetch=AsyncMock(return_value=[(1,)]),
+        get_statusmsg=lambda: "SELECT 1",
+    )
+    column = SimpleNamespace(name="n", type=SimpleNamespace(oid=23))
+    driver._prepare = AsyncMock(return_value=(statement, [column]))
+    driver.cursor.side_effect = lambda *, server_side=False: (
+        AsyncAdapt_asyncpg_ss_cursor(driver) if server_side else AsyncAdapt_asyncpg_cursor(driver)
+    )
+    engine = Engine(StaticPool(lambda: driver), dialect, make_url("postgresql+asyncpg://"))
+    return AsyncEngine(engine), driver
+
+
+@pytest.mark.parametrize("single_row", [False, True])
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_archive_first_fetch_error_closes_the_portal(single_row, close_fails):
+    decode_error = ValueError("synthetic decoder error on first fetch")
+    portal = SimpleNamespace(
+        _portal_name="synthetic",
+        fetch=AsyncMock(side_effect=decode_error),
+        _close_portal=AsyncMock(
+            side_effect=OSError("synthetic close error") if close_fails else None
+        ),
+    )
+    engine, _ = _recording_pg_engine(portal)
+    try:
+        async with (
+            AsyncSession(engine) as session,
+            session.begin(),
+            PostgreSQL().archive_streams(session),
+        ):
+            statement = select(literal(1).label("n"))
+            transaction = session.get_transaction()
+            with pytest.raises(ValueError) as caught:
+                await session.stream(
+                    statement,
+                    execution_options={
+                        "yield_per": 1 if single_row else 2,
+                        "single_row_stream": single_row,
+                    },
+                )
+            assert caught.value is decode_error
+            portal.fetch.assert_awaited_once_with(1 if single_row else 50)
+            portal._close_portal.assert_awaited_once()
+            assert session.get_transaction() is transaction
+            assert await session.scalar(statement) == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_sigterm_bounds_stalled_archive_portal_close(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stalled_close(seconds):
+        entered.set()
+        async with asyncio.timeout(seconds):
+            await release.wait()
+
+    portal = SimpleNamespace(
+        _portal_name="synthetic",
+        fetch=AsyncMock(return_value=[(1,)]),
+        _close_portal=AsyncMock(side_effect=stalled_close),
+    )
+    engine, driver = _recording_pg_engine(portal)
+    invalidated = Mock()
+    event.listen(engine.sync_engine, "invalidate", invalidated)
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        async with AsyncSession(engine) as session:
+
+            async def close_stream(sink, options, *, plan):
+                async with session.begin(), PostgreSQL().archive_streams(session):
+                    result = await session.stream(select(literal(1).label("n")))
+                    await result.close()
+
+            monkeypatch.setattr(package_commands, "_export", close_stream)
+            task = asyncio.create_task(
+                package_commands._export_until_term(
+                    io.BytesIO(),
+                    package_commands.ExportOptions(),
+                    plan=False,
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                signal.raise_signal(signal.SIGTERM)
+                done, _ = await asyncio.wait({task}, timeout=3)
+                assert task in done, "export was still waiting for the portal-close reply"
+                with pytest.raises(package_commands._ExportTerminated):
+                    task.result()
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+            assert not session.in_transaction()
+        portal._close_portal.assert_awaited_once_with(1)
+        driver._connection.terminate.assert_called_once()
+        invalidated.assert_called_once()
+        assert signal.getsignal(signal.SIGTERM) is previous
+    finally:
+        await engine.dispose()
 
 
 async def test_fetch_round_resume_restart_and_rollback(sessions):
@@ -126,8 +243,12 @@ sys.path.insert(0, 'tests')
 from support.sqlite_database import install
 install()
 assert ddl('postgresql') == before
-from app.models import apple, plugin_archive, plugin_metric_history, plugins
+from app.models import apple, plugin_archive, plugin_metric_history, plugins, sleep_choices
+from app.models import apple_packages, context_journal, package_imports
 from support import sqlite_guards
+from support.migration_chain import (
+    DAILY_VALIDITY_MIGRATION, NO_REPLACE_MIGRATION, PLUGIN_NO_REPLACE_MIGRATION, SELECTED_MIGRATION,
+)
 triggers = {sql for sql in ddl('sqlite') if sql.startswith('CREATE TRIGGER')}
 plugin_triggers = {sql for model in (plugin_archive, plugins) for sql in sqlite_guards.ddl(model)}
 assert len(plugin_triggers) == 21 and plugin_triggers <= triggers
@@ -137,7 +258,30 @@ metric_triggers = {
     sql for _, sql in sqlite_guards.definitions(plugin_metric_history.GUARDS).values()
 }
 assert len(metric_triggers) == 3 and metric_triggers <= triggers
-assert len(triggers - plugin_triggers - apple_triggers - metric_triggers) == 102
+choice_triggers = {sql for _, sql in sqlite_guards.definitions(sleep_choices.GUARDS).values()}
+assert len(choice_triggers) == 2 and choice_triggers <= triggers
+package_triggers = {sql for _, sql in sqlite_guards.definitions(apple_packages.GUARDS).values()}
+assert len(package_triggers) == 4 and package_triggers <= triggers
+journal_triggers = {sql for _, sql in sqlite_guards.definitions(context_journal.GUARDS).values()}
+assert len(journal_triggers) == 7 and journal_triggers <= triggers
+receipt_triggers = {sql for _, sql in sqlite_guards.definitions(package_imports.GUARDS).values()}
+assert len(receipt_triggers) == 3 and receipt_triggers <= triggers
+selected_triggers = {
+    sql for table, sql in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS.values()
+    if table in SELECTED_MIGRATION.EXTRA_OPERATIONS
+}
+assert len(selected_triggers) == 8 and selected_triggers <= triggers
+replacement_triggers = {sql for _, sql in NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL.values()}
+assert len(replacement_triggers) == 28 and replacement_triggers <= triggers
+plugin_replacement_triggers = {
+    sql for _, sql in PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL.values()
+}
+assert len(plugin_replacement_triggers) == 5 and plugin_replacement_triggers <= triggers
+assert len(
+    triggers - plugin_triggers - apple_triggers - metric_triggers - choice_triggers
+    - package_triggers - journal_triggers - selected_triggers - replacement_triggers
+    - receipt_triggers - plugin_replacement_triggers
+) == 104
 """,
         ],
         capture_output=True,

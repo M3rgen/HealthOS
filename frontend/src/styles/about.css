@@ -1,0 +1,20 @@
+/* Sistem › what the context journal sends to OpenAI: its own card below Hakkında, so each card
+   stays shorter than the column that scrolls it and its top can be brought into view
+   (tests/browser/about.cjs). The look follows .about-panel in pages.css. */
+@layer components {
+  .about-journal-panel {
+    padding: 22px 24px;
+  }
+  .about-journal-panel h2 {
+    margin-bottom: 4px;
+    letter-spacing: -0.02em;
+    font-size: 1.125rem;
+    font-weight: 620;
+  }
+  .about-journal-panel p {
+    max-width: 78ch;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+}

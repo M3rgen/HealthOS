@@ -32,7 +32,8 @@ CONTRACT = json.loads((Path(__file__).parent / "fixtures/cli_contract.json").rea
 EXPORTS = {
     "apple_commands": "apple_import apple_normalize apple_replay_pending apple_status apple_token",
     "archive_commands": (
-        "verify history import_versions responses export_response SINCE_OPTION FROM_DB_OPTION "
+        "verify history import_versions responses export_response umay_readiness SINCE_OPTION "
+        "FROM_DB_OPTION "
         "FETCHED_SINCE_OPTION OUTPUT_OPTION"
     ),
     "identity_commands": (
@@ -45,9 +46,17 @@ EXPORTS = {
     "google_commands": "google_rebind",
     "demo_commands": "demo",
     "import_commands": "import_fit",
+    "package_commands": "export_package verify_package",
 }
 # Commands added after the contract was captured; each is tested where it lives.
-LATER = ["google-rebind", "demo", "import-fit"]
+LATER = [
+    "google-rebind",
+    "demo",
+    "import-fit",
+    "export-package",
+    "verify-package",
+    "umay-readiness",
+]
 
 
 def test_entry_point_and_flat_registration_are_unchanged():
@@ -57,7 +66,7 @@ def test_entry_point_and_flat_registration_are_unchanged():
     assert [group.name for group in cli.app.registered_groups] == ["plugin"]
     assert list(get_command(cli.app).commands["plugin"].commands) == CONTRACT["plugin_commands"]
     callbacks = [item.callback for item in cli.app.registered_commands]
-    assert len(callbacks) == len(set(callbacks)) == 28
+    assert len(callbacks) == len(set(callbacks)) == len(CONTRACT["commands"]) + len(LATER)
     assert [callback.__name__.replace("_", "-") for callback in callbacks] == list(
         CONTRACT["commands"]
     ) + LATER
@@ -106,13 +115,14 @@ def test_help_and_parameters_match_the_cli_contract(name, monkeypatch):
 
 @pytest.mark.parametrize("module", ["_context", *EXPORTS])
 def test_command_modules_import_before_the_entry_point(module):
+    command_count = len(CONTRACT["commands"]) + len(LATER)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             f"import app.cli.{module}; import sys; "
             "assert 'app.cli.main' not in sys.modules; import app.cli.main; "
-            "assert len(app.cli.main.app.registered_commands) == 28",
+            f"assert len(app.cli.main.app.registered_commands) == {command_count}",
         ],
         capture_output=True,
         text=True,

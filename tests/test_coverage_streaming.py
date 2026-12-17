@@ -29,7 +29,8 @@ def record(metric, index, invalid=False, offset=None):
     kind, name = metric.data_type, str(index)
     at = T0 + timedelta(days=(index // 2) % 2 if offset is None else offset, hours=2)
     source = BAND if index % 2 == 0 else PHONE
-    value = "NaN" if invalid else 0  # a measured zero still establishes presence
+    # A1 requires positive resting BPM; measured zero still establishes step presence.
+    value = "NaN" if invalid else 61 if metric.key == "resting_bpm" else 0
     if kind == "steps":
         return steps(name, count=value, start=at, source=source)
     if kind == "sleep":

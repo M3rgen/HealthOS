@@ -109,6 +109,27 @@ def _within(column: Any, ranges: Iterable[Range]):
     return or_(*parts)
 
 
+def source_digest(source: Any):
+    """The digest a source is filed under: SHA-256 of its jsonb text, a missing source (SQL
+    NULL) as the empty text, so a JSON null and a missing source stay apart."""
+    return func.encode(
+        func.sha256(func.convert_to(func.coalesce(source, ""), literal_column("'UTF8'"))),
+        literal_column("'hex'"),
+    )
+
+
+async def dictionary_mismatch(session: AsyncSession) -> bool:
+    """Whether some dictionary entry, used by a cell or not, is filed under a digest its own
+    stored source does not give (the fill writes each entry from the source text it digests;
+    an entry no current cell uses stays valid, as a retired source must). A missing source is
+    stored as JSON null under the empty text's digest, as ``_rebuild`` writes it."""
+    entry = CoverageSource
+    text = cast(entry.source, Text)
+    missing = and_(func.coalesce(text, "null") == "null", entry.digest == source_digest(None))
+    wrong = select(1).where(entry.digest != source_digest(text), ~missing).limit(1)
+    return bool(await session.scalar(wrong))
+
+
 def cells(data_type: str, ranges: Iterable[Range]):
     """The cells of ``data_type`` for raw starts in ``ranges``: (hour, digest, source text,
     earliest counted start, counted, quarantined, source-deleted, superseded).
@@ -120,10 +141,7 @@ def cells(data_type: str, ranges: Iterable[Range]):
     start = raw.source_start_time
     counted, quarantined, deleted, held = record_classes(raw, data_type)
     source = cast(raw.raw_json.op("->", return_type=JSONB)("dataSource"), Text)
-    digest = func.encode(
-        func.sha256(func.convert_to(func.coalesce(source, ""), literal_column("'UTF8'"))),
-        literal_column("'hex'"),
-    )
+    digest = source_digest(source)
     bucket = hour_of(start)
     return (
         select(
@@ -257,6 +275,24 @@ async def _repair(sessions: SessionFactory, limit: int) -> int | None:
         for data_type, buckets in sorted(hours.items()):
             await _rebuild(session, data_type, list(runs(buckets)))
         return sum(len(buckets) for buckets in hours.values())
+
+
+def effective_hours(data_type: str):
+    """The hours of ``data_type`` whose raw rows give a reader at least one cell with a
+    record in any class (what the proof counts as an effective hour), in hour order."""
+    found = cells(data_type, [(None, None)]).subquery()
+    total = found.c.counted + found.c.quarantined + found.c.source_deleted + found.c.superseded
+    return (
+        select(found.c.bucket)
+        .group_by(found.c.bucket)
+        .having(func.sum(total) > 0)
+        .order_by(found.c.bucket)
+    )
+
+
+async def projected_types(session: AsyncSession) -> list[str]:
+    """Every projected data type the archive holds."""
+    return await _types(session)
 
 
 async def _types(session: AsyncSession) -> list[str]:

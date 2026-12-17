@@ -33,17 +33,21 @@ run(async () => {
     await page.waitForTimeout(150);
 
     const walk = async key => {
+      // The board's values are controls too, so the walk goes on until it has met both the panel and
+      // the page beside it: at least 40 stops as before, and at most one long lap.
       const stops = [];
-      for (let i = 0; i < 40; i++) {
+      const metBoth = () => stops.includes('assistant-close') && stops.some(name => name.startsWith('profile-'));
+      for (let i = 0; i < 400 && (i < 40 || !metBoth()); i++) {
         await page.keyboard.press(key);
         stops.push(await page.evaluate(() => document.activeElement.id || document.activeElement.className || document.activeElement.tagName));
         assert.equal(await page.evaluate(covered), false, `${key} stopped on a control under the panel: ${stops.at(-1)}`);
       }
+      // Both directions must actually meet both landmarks; a walk that stalls fails here.
+      assert.ok(stops.some(name => name === 'assistant-close'), `${key} still reaches the panel`);
+      assert.ok(stops.some(name => name.startsWith('profile-')), `${key} still reaches the page beside the panel`);
       return stops;
     };
-    const forward = await walk('Tab');
-    assert.ok(forward.some(name => name === 'assistant-close'), 'Tab still reaches the panel');
-    assert.ok(forward.some(name => name.startsWith('profile-')), 'Tab still reaches the page beside the panel');
+    await walk('Tab');
     await walk('Shift+Tab');
     console.log('PASS Tab and Shift+Tab pass over controls hidden by the desktop panel');
 

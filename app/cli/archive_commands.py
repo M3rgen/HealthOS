@@ -11,20 +11,75 @@ import typer
 
 from app.cli._context import context
 from app.services.archive.archive_verification import verify_archive
+from app.services.archive.provider_verification import FamilyChecks
+
+# Records past the respelling bound (RESPELLING_POSITIONS, 8): nothing was tried. The drill in
+# scripts/restore_archive.py repeats this label and note (it runs alone, without the app).
+UNTRIED = (
+    "not tried, more than 8 respellable numbers / denenmedi, 8'den çok yeniden yazılabilir sayı"
+)
+UNTRIED_NOTE = (
+    "The database may have stored numbers in its own form (-0.0 as 0.0, 1e+16 as "
+    "10000000000000000); records holding more than 8 such numbers were not tried, so their "
+    "digests are neither verified nor refused, and a changed record among them is counted there "
+    "too. / Veritabanı sayıları kendi biçiminde saklamış olabilir (-0.0'ı 0.0, 1e+16'yı "
+    "10000000000000000 olarak); böyle 8'den çok sayı taşıyan kayıtlar denenmedi, özetleri ne "
+    "doğrulandı ne reddedildi; aralarındaki değişmiş bir kayıt da orada sayılır."
+)
 
 
 def verify() -> None:
     """Check archive guards, payload and body hashes, version history, and sync errors."""
+    providers: dict[str, FamilyChecks] = {}
 
     async def command():
         async with context.sessions() as session:
-            return await verify_archive(session)
+            return await verify_archive(session, provider_counts=providers)
 
     count, versions, responses, aliases, errors, notes, failed = context.run(command())
     typer.echo(
         f"Verified {count} raw records, {versions} earlier versions, "
         f"{responses} stored Google responses and {aliases} identity aliases"
     )
+    unreproducible = any(checks.unreproducible for checks in providers.values())
+    untried = any(checks.untried for checks in providers.values())
+    listed = any(
+        checks.checked or checks.unavailable or checks.respelled for checks in providers.values()
+    )
+    if unreproducible or untried or listed:
+        for family, checks in providers.items():
+            line = (
+                f"{family}: checked / denetlenen {checks.checked}, "
+                f"unavailable / erişilemeyen {checks.unavailable}, "
+                f"mismatches / uyuşmazlık {checks.mismatches}"
+            )
+            if checks.unreproducible:
+                line += f", cannot be reproduced / yeniden üretilemez {checks.unreproducible}"
+            if checks.untried:
+                line += f", {UNTRIED} {checks.untried}"
+            if checks.respelled:
+                line += (
+                    f", verified after respelling / yeniden yazımla doğrulanan {checks.respelled}"
+                )
+            # Errors like a mismatch, told apart from proven corruption (exit 1 either way).
+            if checks.historical:
+                line += (
+                    f", unsupported historical text / desteklenmeyen eski metin {checks.historical}"
+                )
+            if checks.reader_limit:
+                line += f", reader limit / okuyucu sınırı {checks.reader_limit}"
+            typer.echo(line)
+    if unreproducible:
+        typer.echo(
+            "The database may have stored some numbers in its own form (-0.0 as 0.0, 1e+16 as "
+            "10000000000000000), so these digests cannot be reproduced; a changed record holding "
+            "such numbers may be counted here too. / Veritabanı bazı sayıları kendi biçiminde "
+            "saklamış olabilir (-0.0'ı 0.0, 1e+16'yı 10000000000000000 olarak); bu yüzden bu kayıt "
+            "özetleri yeniden üretilemez; böyle sayılar taşıyan değişmiş bir kayıt da burada "
+            "sayılabilir."
+        )
+    if untried:
+        typer.echo(UNTRIED_NOTE)
     for note in notes:
         typer.echo(f"note: {note}", err=True)
     for error in errors:
@@ -190,3 +245,73 @@ def export_response(
     else:
         sys.stdout.buffer.write(response.body)
         sys.stdout.buffer.flush()
+
+
+READINESS_EXIT_0 = (
+    "Exit 0: at this one snapshot of the archive, no ID is marked 'cannot be sent' and none is "
+    "unreadable, so no selection read can be refused for an ID's form. / Çıkış 0: arşivin bu "
+    "tek anlık görüntüsünde hiçbir kimlik 'gönderilemez' diye işaretli ve okunamadı değil; "
+    "hiçbir seçim okuması kimlik biçimi yüzünden reddedilemez."
+)
+READINESS_EXIT_1 = (
+    "Exit 1, at this one snapshot: a read whose result would include an ID marked 'cannot be "
+    "sent' is refused with evidence_form_unsupported; a record that no read ever includes causes "
+    "nothing. For those IDs, run the read you care about; if it refuses with "
+    "evidence_form_unsupported, rename or re-import the record. Other refusals (a missing key, a "
+    "budget) are not what this command checks. / Çıkış 1, bu tek anlık görüntüde: sonucu "
+    "'gönderilemez' diye işaretli bir kimliği içerecek bir okuma evidence_form_unsupported ile "
+    "reddedilir; hiçbir okumanın içermediği bir kayıt bir şeye yol açmaz. Bu kimlikler için "
+    "önemsediğin okumayı çalıştır; evidence_form_unsupported ile reddederse kaydı yeniden "
+    "adlandır ya da yeniden içe aktar. Başka retler (eksik anahtar, bütçe) bu komutun denetlediği "
+    "şey değildir."
+)
+READINESS_UNREADABLE = (
+    "Unreadable means unknown: the form of these IDs could not be decided, so the check cannot "
+    "say whether a read would refuse them; it does not say that one would. / Okunamadı, "
+    "bilinmiyor demektir: bu kimliklerin biçimi belirlenemedi; denetim bir okumanın onları "
+    "reddedip reddetmeyeceğini söyleyemez, reddedeceğini de söylemez."
+)
+
+
+def umay_readiness() -> None:
+    """Count live record ids whose form a Umay selection reply cannot send (no values).
+
+    One claim, at one read-only snapshot: the live Google record ids (of the types whose ids can
+    appear as selection records) and the Garmin and Apple raw row ids whose form the selection's
+    own classifier and bound refuse. Exit 0 proves no selection read can be refused for an id's
+    form. Exit 1 means a known form refusal for an id marked 'cannot be sent' (a read that
+    would include it is refused), or an unreadable id, which is unknown. Other refusals are not
+    checked. It never runs a read or writes."""
+    from app.services.umay.selection_readiness import selection_form_counts
+
+    counts = context.run(selection_form_counts(context.sessions))
+    typer.echo(
+        f"Live Google record IDs checked / Denetlenen etkin Google kayıt kimliği: {counts.checked}"
+    )
+    for name, number in sorted(counts.accepted.items()):
+        typer.echo(
+            f"accepted Google record IDs / kabul edilen Google kayıt kimliği: {name}: {number}"
+        )
+    for (kind, category), number in sorted(counts.unsendable.items()):
+        typer.echo(f"cannot be sent / gönderilemez: {kind}: {category}: {number}")
+    if counts.unreadable:
+        typer.echo(f"unreadable / okunamadı: {counts.unreadable}")
+        typer.echo(READINESS_UNREADABLE)
+    typer.echo(
+        "Inactive Google record IDs (deleted, quarantined or superseded; not read while "
+        "inactive) / Etkin olmayan Google kayıt kimliği (etkin değilken okunmaz): "
+        f"{counts.inactive}"
+    )
+    for (kind, category), number in sorted(counts.inactive_unsendable.items()):
+        typer.echo(
+            "  inactive, form not sendable if it becomes live again / etkin değil, yeniden "
+            f"etkinleşirse biçimi gönderilemez: {kind}: {category}: {number}"
+        )
+    typer.echo(
+        "Raw rows of types never used as record IDs / Kayıt kimliği olarak hiç kullanılmayan "
+        f"türlerin ham satırları: {counts.other_rows}"
+    )
+    typer.echo(READINESS_EXIT_0)
+    typer.echo(READINESS_EXIT_1)
+    if not counts.ready:
+        raise typer.Exit(1)

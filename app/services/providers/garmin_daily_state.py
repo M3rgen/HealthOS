@@ -5,13 +5,27 @@ old measurements or user quarantine. Missing inputs alone never invalidate anyth
 converter still owns all precedence and fallback choices; this module records its result.
 """
 
+import json
 from typing import Any
 
-from sqlalchemy import BigInteger, Table, exists, func, insert, or_, select
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    String,
+    Table,
+    case,
+    cast,
+    exists,
+    func,
+    insert,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.providers import GARMIN
+from app.db.dialect import PostgreSQL, database
 from app.models.garmin import GarminDailyProjection, GarminRawRecord
 
 from .garmin_time_state import write_day_times
@@ -38,7 +52,70 @@ DAILY_TABLES = {
 }
 
 
-def daily_projection_pending(record: type[GarminRawRecord] = GarminRawRecord):
+def published_input_id(raw_kind: str):
+    # Keep the JSON token until validation so a string or boolean cannot become an id.
+    # Guard the cast even for a numeric token outside the raw primary key's range.
+    spelling = cast(GarminDailyProjection.raw_record_ids.op("->")(raw_kind), String)
+    return case((_bigint_spelling(spelling), spelling.cast(BigInteger)))
+
+
+def _bigint_spelling(spelling: ColumnElement[str]) -> ColumnElement[bool]:
+    magnitude = func.ltrim(spelling, "-")
+    maximum = case((spelling.startswith("-"), str(2**63)), else_=str(2**63 - 1))
+    integer = spelling.regexp_match(r"^-?(0|[1-9][0-9]{0,18})$")
+    fits = (func.length(magnitude) < 19) | (magnitude <= maximum)
+    return integer & fits
+
+
+def _valid_publication_map(
+    adapter: PostgreSQL, record: type[GarminRawRecord], kinds: tuple[str, ...]
+):
+    is_object, members, spelling = adapter.json_object_members(GarminDailyProjection.raw_record_ids)
+    raw = GarminRawRecord.__table__.alias("publication_member")
+    identifier = case((_bigint_spelling(spelling), spelling.cast(BigInteger)))
+    resolves = (
+        select(1)
+        .select_from(raw)
+        .where(
+            raw.c.id == identifier,
+            raw.c.kind == members.c.key,
+            raw.c.key == record.key,
+        )
+        .correlate(record, members)
+        .exists()
+    )
+    invalid = (
+        select(1)
+        .select_from(members)
+        .where(or_(~members.c.key.in_(kinds), ~resolves))
+        .correlate_except(members)
+        .exists()
+    )
+    return is_object & ~invalid
+
+
+def _publication_integer(spelling: str) -> int:
+    if len(spelling.removeprefix("-")) > 19:
+        raise ValueError("Publication id exceeds bigint spelling")
+    value = int(spelling)
+    if not -(2**63) <= value < 2**63:
+        raise ValueError("Publication id exceeds bigint range")
+    return value
+
+
+def decode_publication_ids(publication: str) -> dict[str, int] | None:
+    try:
+        requested = json.loads(publication, parse_int=_publication_integer)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(requested, dict) and all(type(value) is int for value in requested.values()):
+        return requested
+    return None
+
+
+def daily_projection_pending(
+    record: type[GarminRawRecord] = GarminRawRecord, *, adapter: PostgreSQL | None = None
+):
     """Compare each current input with the last completed outcome, including NULL.
 
     All alternate inputs matter, even when the converter preferred another one.
@@ -47,10 +124,12 @@ def daily_projection_pending(record: type[GarminRawRecord] = GarminRawRecord):
     Raw-only kinds have no projections and therefore cannot create pending work.
     """
     pending = []
+    adapter = adapter or database(None)
     for projection, kinds in INPUTS.items():
+        valid_map = _valid_publication_map(adapter, record, kinds)
         for kind in kinds:
             completed = (
-                select(GarminDailyProjection.raw_record_ids[kind].as_string().cast(BigInteger))
+                select(case((valid_map, published_input_id(kind))))
                 .where(GarminDailyProjection.source_record_id == projection + ":" + record.key)
                 .order_by(GarminDailyProjection.id.desc())
                 .limit(1)
@@ -124,9 +203,13 @@ async def write_daily_projections(
             .group_by(GarminDailyProjection.source_record_id)
         )
         previous = {
-            row.source_record_id: (row.raw_record_ids, row.normalized_key)
-            for row in await session.scalars(
-                select(GarminDailyProjection).where(GarminDailyProjection.id.in_(latest))
+            source: (decode_publication_ids(ids), key)
+            for source, ids, key in await session.execute(
+                select(
+                    GarminDailyProjection.source_record_id,
+                    cast(GarminDailyProjection.raw_record_ids, String).label("raw_record_ids"),
+                    GarminDailyProjection.normalized_key,
+                ).where(GarminDailyProjection.id.in_(latest))
             )
         }
         changed = [

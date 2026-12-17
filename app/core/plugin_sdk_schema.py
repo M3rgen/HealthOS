@@ -120,6 +120,9 @@ SDK_REQUEST_SCHEMA: dict[Op, dict[str, str]] = {
     Op.WORK_RELEASE: _EMPTY,
 }
 
+# Additive request fields stay outside the required schema signed during HELLO.
+SDK_OPTIONAL_REQUEST_SCHEMA = {Op.HEALTH_SLEEP: {"include_roles": "boolean"}}
+
 STREAM_OPS = frozenset(
     {Op.ARCHIVE_STREAM, Op.OPERATION_PARSE, Op.IMPORT_BODY, Op.DOWNLOAD, Op.EXPORT, Op.CALL_RESULT}
 )
@@ -136,7 +139,7 @@ HANDLE_OPS = frozenset(
     }
 )
 
-CALL_FIELDS = ("settings", "path", "query", "headers", "json", "filename")
+CALL_FIELDS = ("settings", "path", "query", "headers", "json", "filename", "read_source_url")
 CALL_CONTEXT_REQUIRED = ("plugin_id", "caps", "metrics_result", "metrics_window", "handles")
 CALL_CONTEXT_OPTIONAL = (
     *CALL_FIELDS,

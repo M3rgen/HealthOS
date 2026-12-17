@@ -5,7 +5,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Select, insert, select
+from sqlalchemy import Select, Text, case, cast, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.normalization import civil_bounds, parse_datetime
@@ -14,8 +14,9 @@ from app.models.garmin import GarminRawRecord, GarminTimeEvidence
 from .garmin_current import current_record_ids
 
 # Rows requested per fetch. On PostgreSQL SQLAlchemy's asyncpg cursor fetches at
-# least 50 rows whatever yield_per asks, so up to 50 raw bodies are decoded at once.
+# least 50 rows whatever yield_per asks, so up to 50 timestamp pairs are fetched at once.
 _ADJACENT_BATCH = 16
+_HEART_TIMES = ("startTimestampGMT", "endTimestampGMT")
 
 
 def day_bounds(day: date, heart_rate: Any, zone: timezone = UTC) -> tuple[datetime, datetime]:
@@ -84,6 +85,22 @@ def zone_label(day: date, zone: timezone) -> str:
     return f"{value[:3]}:{value[3:]}"
 
 
+def _heart_time_column(name: str):
+    body = GarminRawRecord.body
+    token = cast(body.op("->")(name), Text)
+    return case((func.substr(token, 1, 1) == '"', cast(body.op("->>")(name), Text))).label(name)
+
+
+def _heart_time_query() -> Select[int, str, str | None, str | None]:
+    raw = GarminRawRecord
+    left, right = _HEART_TIMES
+    return select(raw.id, raw.key, _heart_time_column(left), _heart_time_column(right))
+
+
+def _heart_times(start: str | None, end: str | None) -> dict[str, str | None]:
+    return dict(zip(_HEART_TIMES, (start, end), strict=True))
+
+
 def _adjacent_query(boundary: date, *, before: bool) -> Select:
     """One current version per key outside the window, nearest keys first."""
     key = GarminRawRecord.key
@@ -92,7 +109,7 @@ def _adjacent_query(boundary: date, *, before: bool) -> Select:
         key < str(boundary) if before else key > str(boundary),
     )
     return (
-        select(GarminRawRecord.id, key, GarminRawRecord.body)
+        _heart_time_query()
         .where(GarminRawRecord.id.in_(ids))
         .order_by(key.desc() if before else key.asc())
         .execution_options(yield_per=_ADJACENT_BATCH)
@@ -106,22 +123,23 @@ async def adjacent_hearts(
     *,
     record_ids: dict[tuple[str, str], int] | None = None,
 ) -> dict[str, Any]:
-    """Read each side in bounded batches, stopping at its first usable current body.
+    """Read each side in bounded batches, stopping at its first usable timestamp pair.
 
     Select versions in SQL before streaming: an observation may return to older
     content, while unobserved keys retain the legacy max-id choice. Only the two
-    winning bodies survive the streams, regardless of the number of invalid days.
+    winning timestamp pairs survive the streams, regardless of the number of invalid days.
     Closing a result also releases its unread batch without ending the transaction.
     """
     found = {}
     for boundary, before in ((start, True), (end, False)):
         rows = await session.stream(_adjacent_query(boundary, before=before))
         try:
-            async for identifier, key, body in rows:
+            async for identifier, key, left, right in rows:
                 try:
                     day = date.fromisoformat(key)
                 except ValueError:
                     continue
+                body = _heart_times(left, right)
                 if heart_zone(day, body) is not None:
                     found[key] = body
                     if record_ids is not None:
@@ -151,9 +169,15 @@ async def index_time_evidence(session: AsyncSession, size: int) -> bool:
     ).all()
     if rows:
         selected = await session.execute(
-            select(raw.id, raw.key, raw.body).where(raw.id.in_([row.id for row in rows]))
+            _heart_time_query().where(raw.id.in_([row.id for row in rows]))
         )
-        await cache_time_evidence(session, selected.all())
+        await cache_time_evidence(
+            session,
+            (
+                (identifier, key, _heart_times(left, right))
+                for identifier, key, left, right in selected
+            ),
+        )
     return bool(rows)
 
 

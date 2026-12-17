@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
 from math import isfinite
 from types import MappingProxyType, UnionType
-from typing import Any, Literal, Union, cast, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Literal, Union, cast, get_args, get_origin, get_type_hints
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_TREE_BYTES = 16 * 1024 * 1024
@@ -51,6 +51,8 @@ class WireError(ValueError):
 @dataclass(frozen=True, slots=True)
 class WireValue:
     """Base for the closed DTO schemas. Copy containers before retaining them."""
+
+    _wire_optional_nulls: ClassVar[tuple[str, ...]] = ()
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -181,8 +183,14 @@ class _Tree:
                 self.key(key, depth): self.visit(item, depth + 1) for key, item in value.items()
             }
         elif isinstance(value, WireValue):
+            optional = value._wire_optional_nulls
+            omitted = optional if all(getattr(value, name) is None for name in optional) else ()
             return self.visit(
-                {field.name: getattr(value, field.name) for field in fields(value)},
+                {
+                    field.name: getattr(value, field.name)
+                    for field in fields(value)
+                    if field.name not in omitted
+                },
                 depth,
             )
         else:
@@ -319,6 +327,8 @@ def _schema_fields(schema: type[WireValue]) -> dict[str, Any]:
 
 def _dto(schema: type[WireValue], value: Any, variables: dict) -> Any:
     hints = _schema_fields(schema)
+    if schema._wire_optional_nulls and type(value) is dict and value.keys() != hints.keys():
+        value = dict.fromkeys(schema._wire_optional_nulls) | value
     if type(value) is not dict or value.keys() != hints.keys():
         raise WireError("invalid_wire")
     return schema(

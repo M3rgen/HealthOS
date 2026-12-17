@@ -1,7 +1,10 @@
 # HealthOS plugin test kit
 
 Install this developer package alongside the HealthOS wheel in your separate test environment.
-From a HealthOS checkout, `python -m pip install ./plugin_testkit` installs the kit there.
+Install and upgrade both together, from the same HealthOS checkout:
+`python -m pip install --force-reinstall . ./plugin_testkit`. Both can carry the same version
+string, so `--force-reinstall` is needed. If the installed host lacks the required evidence
+helpers, importing the kit stops with that instruction.
 Enable `healthos_plugin_testkit.pytest_plugin` in the plugin project's `tests/conftest.py`.
 
 `await plugin_host.load(".")` executes trusted local plugin code. Use
@@ -17,6 +20,11 @@ Omit `definition` for other measures. A combined health read requires the defini
 when an HRV or SpO₂ plugin value wins.
 Use `await host.read_daily(window)` to run matching daily readers against synthetic
 data and inspect the cells accepted by the host.
+`await host.read_tool("status", {...})` runs a read-effect Umay tool. For an otherwise valid
+plain-JSON result within 64 KiB that echoes evidence issued to that call, it returns the host's
+fixed `plugin_result_evidence_refused` reply (it does not raise): check the reply in your test.
+Passing the kit does not guarantee acceptance once installed; the worker's result codec has
+further checks, for example on dictionary subclasses.
 `plugin_host.health.reader_day(origin, observation, registration=registration)` builds a daily
 row with a host-generated reader witness. Supply a synthetic `ReaderOrigin` and the matching
 `ReaderDailyValue` and `VerifiedDailyReader` from the host's `health_evidence` module.

@@ -283,6 +283,8 @@ def test_record_times_need_an_offset_and_a_valid_instant(value):
 def test_record_times_are_normalized_to_utc():
     assert records.record_time(None) is None
     assert records.record_time("2097-01-01T02:00:00+02:00") == datetime(2097, 1, 1, tzinfo=UTC)
+    # Python 3.12's reading of an empty fraction, kept on 3.13.
+    assert records.record_time("2097-01-01T02:00:00.+02:00") == datetime(2097, 1, 1, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
@@ -429,6 +431,36 @@ def test_replayed_records_are_bounded_before_and_after_decoding():
     expanded = json.dumps("a" * (records.BATCH_BYTES // 4 + 1))
     with pytest.raises(PluginArchiveError, match="archive_replay_record_limit"):
         records.replay_record(_row(body=expanded), BINDING, "steps")
+
+
+def test_replayed_legacy_record_is_checked_against_its_stored_text():
+    written = {"steps": [1.0000000000000002]}
+    honest = _row(
+        body=json.dumps(written), legacy=True, content_hash=adoption.content_hash(written)
+    )
+    assert records.replay_record(honest, BINDING, "steps")[0]["body"] == written
+    # The same double from another decimal: decoded, it would hash as the retained body.
+    changed = honest | {"body": '{"steps": [1.0000000000000003]}'}
+    with pytest.raises(PluginArchiveError, match="archive_legacy_record_integrity"):
+        records.replay_record(changed, BINDING, "steps")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        '{"steps": [01]}',
+        '{"steps": [1]} true',
+        '{"steps": [1], "steps": [1]}',
+        '{"steps": ["\\ud800"]}',
+        '{"steps": [NaN]}',
+    ],
+    ids=["leading-zero", "trailing-content", "repeated-member", "unpaired-surrogate", "nan"],
+)
+def test_replayed_legacy_text_no_writer_stored_is_an_integrity_refusal(stored):
+    # Checked once, before the record is built: never a decoder error in its place.
+    row = _row(body=stored, legacy=True, content_hash=adoption.content_hash({"steps": [1]}))
+    with pytest.raises(PluginArchiveError, match="archive_legacy_record_integrity"):
+        records.replay_record(row, BINDING, "steps")
 
 
 # Adoption inputs.
@@ -587,3 +619,39 @@ def test_full_queue_and_quota_refuse_new_reservations(tmp_path):
                 pass
     with admission.reserve(0):
         pass
+
+
+def test_replay_refuses_an_absent_body_and_translates_reader_limits():
+    # A legacy relation without a body: no record, not a TypeError.
+    absent = _row(body=None, legacy=True, content_hash=adoption.content_hash({"steps": [1]}))
+    with pytest.raises(PluginArchiveError, match="archive_legacy_record_integrity"):
+        records.replay_record(absent, BINDING, "steps")
+    # Nesting past what the reader decodes: a replay limit, not a damaged record.
+    deep = "[" * 20_000 + "0" + "]" * 20_000
+    past = _row(body='{"steps": ' + deep + "}", legacy=True, content_hash="0" * 64)
+    with pytest.raises(PluginArchiveError, match="archive_replay_record_limit"):
+        records.replay_record(past, BINDING, "steps")
+
+
+def test_replay_translates_an_envelope_too_deep_to_encode():
+    # The deepest body that decodes and digests on its own; the record envelope around it nests
+    # two levels more, which the encoder refuses on this interpreter's stack.
+    depth = _deepest_encodable()
+    body = json.loads("[" * depth + "0" + "]" * depth)
+    row = _row(body="[" * depth + "0" + "]" * depth, legacy=True, content_hash="")
+    row["content_hash"] = adoption.content_hash(body)
+    with pytest.raises(PluginArchiveError, match="archive_replay_record_limit"):
+        records.replay_record(row, BINDING, "steps")
+
+
+def _deepest_encodable() -> int:
+    low, high = 1, 200_000
+    while low < high:
+        middle = (low + high + 1) // 2
+        try:
+            json.dumps(json.loads("[" * middle + "0" + "]" * middle))
+        except RecursionError:
+            high = middle - 1
+        else:
+            low = middle
+    return low

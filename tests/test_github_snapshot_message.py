@@ -1,6 +1,7 @@
 """Snapshot source traces, checked offline in disposable local repositories."""
 
 import pytest
+from support.refusals import refused
 from test_branch_scripts import RELEASE, Repo
 from test_branch_scripts import repo as repo
 
@@ -41,8 +42,7 @@ def test_wrong_trace_is_rejected_even_alongside_correct_trace(repo: Repo, matchi
         message = f"Release dev {source}\n{message}"
     before = repo.git("rev-parse", "github-main"), repo.git("write-tree")
     result = repo.run("github_snapshot.sh", "--dry-run", "-m", message)
-    assert result.returncode == 1
-    assert "dev trace does not match the source commit" in result.stderr
+    assert refused(result, "github_snapshot", "message-rejected", status=1)
     assert before == (repo.git("rev-parse", "github-main"), repo.git("write-tree"))
 
 
@@ -64,5 +64,4 @@ def test_trace_resolves_selected_source_commit(repo: Repo, source: str):
 def test_matching_trace_does_not_bypass_other_message_checks(repo: Repo, private: str):
     source = repo.git("rev-parse", "--short=7", "main")
     result = repo.run("github_snapshot.sh", "--dry-run", "-m", f"dev {source}\nRelease {private}")
-    assert result.returncode == 1
-    assert "private branch name or a hash-shaped word" in result.stderr
+    assert refused(result, "github_snapshot", "message-rejected", status=1)

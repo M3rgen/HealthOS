@@ -38,6 +38,7 @@ def test_reservations_keep_existing_process_and_trigger_identities():
         "identity_backfill": 0x48454932,
         "identity_deferrals": 0x48454933,
         "manual_flags": 0x48464C31,
+        "sleep_choices": 0x48534331,
         "plan": 0x48504C31,
         "credentials": 0x48454331,
         "sync_run": 0x48455331,
@@ -45,6 +46,7 @@ def test_reservations_keep_existing_process_and_trigger_identities():
         "garmin": 0x47524D31,
         "metric_history": 0x484D4831,
         "apple": 0x41505031,
+        "package_import": 0x48504931,
     }
     assert dict(postgres.BIGINT_LOCKS) == {
         "derived_build": 72184518,

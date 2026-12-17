@@ -24,7 +24,7 @@ function indices(kg, fatPct) {
 /** @typedef {{heightCm?: number, weightKg?: number, bodyFatPct?: number, musclePct?: number}} BodyMetrics */
 
 /** @param {number} v @param {number} lo @param {number} hi */
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 /** @param {unknown} value @param {number} lo @param {number} hi */
 function plausible(value, lo, hi) {
   const n = value == null || value === '' ? NaN : Number(value);
@@ -156,9 +156,9 @@ export function metricsToMorphs({ heightCm, weightKg, bodyFatPct, musclePct } = 
  *   normalScale = min(max, max(min, (1 − fat_high)^exponent) · (1 + fatLowGain · fat_low))
  *   defaults: max 1.25, min 0.05, exponent 1.8, fatLowGain 0.25
  *   → 1.0 at fat_high 0, 0.53 @ 0.3, 0.29 @ 0.5, 0.095 @ 0.73, 0.05 @ 1; 1.25 at fat_low 1.
- * Parameters are read from the model's `extras.healthos.suggestedNormalScale` when present, either as
- * numeric fields {max, min, exponent, fatLowGain} or parsed from its `formula` string of exactly
- * this shape; the defaults below apply otherwise. The formula string is never evaluated.
+ * Parameters are read from the numeric fields {max, min, exponent, fatLowGain} of the model's
+ * `extras.healthos.suggestedNormalScale` when present; the defaults below apply otherwise. A
+ * `formula` string there (written by the earlier figure, removed on November 20, 2026) is ignored.
  * Both current figures declare a constant 1 there: their normal maps carry face, hand and fabric
  * detail rather than muscle relief (public/models/PROVENANCE.md).
  */
@@ -168,7 +168,6 @@ export function normalReliefScale(fatHigh, fatLow, params = DEFAULT_NORMAL_RELIE
   const { max, min, exponent, fatLowGain } = params;
   return Math.min(max, Math.max(min, Math.pow(Math.max(0, 1 - fatHigh), exponent)) * (1 + fatLowGain * fatLow));
 }
-const RELIEF_FORMULA = /min\(\s*([\d.]+)\s*,\s*max\(\s*([\d.]+)\s*,\s*pow\(\s*1\s*-\s*fat_high\s*,\s*([\d.]+)\s*\)\s*\)\s*\*\s*\(\s*1\s*\+\s*([\d.]+)\s*\*\s*fat_low\s*\)\s*\)/;
 /** @param {unknown} extras the model's unvalidated glTF extras, an object or JSON text @returns {import('./body-types').HealthosExtras | null} */
 export function parseHealthos(extras) {
   if (typeof extras !== 'string') return extras && typeof extras === 'object' ? /** @type {import('./body-types').HealthosExtras} */ (extras) : null;
@@ -179,15 +178,10 @@ export function reliefParams(extras) {
   const healthos = parseHealthos(extras);
   const suggested = healthos?.suggestedNormalScale;
   if (!suggested || typeof suggested !== 'object') return DEFAULT_NORMAL_RELIEF;
-  const parsed = typeof suggested.formula === 'string' ? RELIEF_FORMULA.exec(suggested.formula) : null;
-  const fromFormula = parsed ? { max: parsed[1], min: parsed[2], exponent: parsed[3], fatLowGain: parsed[4] } : {};
   /** @param {keyof typeof DEFAULT_NORMAL_RELIEF} key */
   const pick = (key) => {
-    for (const value of [suggested[key], fromFormula[key]]) {
-      const n = value == null || value === '' ? NaN : Number(value);
-      if (Number.isFinite(n)) return n;
-    }
-    return DEFAULT_NORMAL_RELIEF[key];
+    const value = suggested[key], n = value == null || value === '' ? NaN : Number(value);
+    return Number.isFinite(n) ? n : DEFAULT_NORMAL_RELIEF[key];
   };
   return { max: pick('max'), min: pick('min'), exponent: pick('exponent'), fatLowGain: pick('fatLowGain') };
 }

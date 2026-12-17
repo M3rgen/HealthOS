@@ -28,7 +28,8 @@ from app.db.dialect import database_operation
 # (garmin_pull_state), one display setting (display_preferences), the sightings of
 # unchanged raw records (raw_health_data_seen: its downgrade copies them onto the raw rows
 # first) and the first misses of records not yet marked deleted (raw_health_data_pending_misses:
-# the previous revision marks on the first miss).
+# the previous revision marks on the first miss) and the sparse civil-day index of Google
+# summaries (google_summary_discordant_days: 0063 backfills it from the raw rows again).
 DISPOSABLE_TABLES = frozenset(
     {
         "coverage_dirty",
@@ -40,6 +41,7 @@ DISPOSABLE_TABLES = frozenset(
         "google_heart_projection_state",
         "google_step_hours",
         "google_step_projection_state",
+        "google_summary_discordant_days",
         "display_preferences",
         "garmin_pull_state",
         "garmin_tracks",

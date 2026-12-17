@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from app.core.auth import authenticated_session_digest
 from app.core.plugin_paths import LOCAL_ID, PLUGIN_ID
 from app.core.plugin_release_changes import ReleaseChanges
 from app.core.plugin_types import (
@@ -20,6 +21,7 @@ from app.core.plugin_types import (
     Manifest,
     PublicReceiver,
     Publisher,
+    ReadSource,
     RegistryEntry,
     SecurityNotice,
 )
@@ -30,7 +32,9 @@ from app.schemas.plugins import (
     PluginStatus,
 )
 from app.services.operations.plugin_activation_records import ActivationAction
+from app.services.operations.plugin_configuration_files import SecretWrite
 from app.services.operations.plugin_management import PluginManagement
+from app.services.operations.plugin_read_sources import ReadSourceRevision
 from app.services.synchronization.plugin_capacity import IntakeStatus, intake_status
 
 NOT_FOUND = {
@@ -38,6 +42,7 @@ NOT_FOUND = {
     "operation_not_found",
     "plugin_not_installed",
     "receiver_not_found",
+    "read_source_not_found",
 }
 CONFLICT = {
     "activation_busy",
@@ -56,6 +61,15 @@ CONFLICT = {
     "release_revoked",
     "release_withdrawn",
     "purge_confirmation_changed",
+    "read_source_changed",
+}
+# A catalog that contradicts the accepted history or this clock: named, never a generic 400.
+CATALOG_REFUSED = {
+    "changed_release_history",
+    "lost_entry_history",
+    "lost_security_history",
+    "catalog_rollback",
+    "future_catalog",
 }
 UNAVAILABLE = {
     "unsupported_runtime",
@@ -65,12 +79,14 @@ UNAVAILABLE = {
     "registry_unavailable",
     "staging_unavailable",
     "receiver_grants_unavailable",
+    "read_source_network_unavailable",
 }
 
 
 class ManagementRoute(APIRoute):
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         endpoint = super().get_route_handler()
+        headers = {"Cache-Control": "no-store"} if "/settings/read-source" in self.path else None
 
         async def handle(request: Request) -> Response:
             query = request.query_params.multi_items()
@@ -79,28 +95,28 @@ class ManagementRoute(APIRoute):
                 and self.path == "/api/plugins"
                 and query in ([("include_share", "true")], [("include_share", "false")])
             ):
-                raise HTTPException(400, "invalid_management_request")
+                raise HTTPException(400, "invalid_management_request", headers=headers)
             if not getattr(request.state, "plugin_session", None):
-                raise HTTPException(403, "browser_session_required")
+                raise HTTPException(403, "browser_session_required", headers=headers)
             try:
                 result = await endpoint(request)
             except RequestValidationError:
-                raise HTTPException(422, "invalid_management_request") from None
+                raise HTTPException(422, "invalid_management_request", headers=headers) from None
             except ValueError as exc:
                 code = str(exc)
                 if code in NOT_FOUND:
-                    raise HTTPException(404, code) from None
-                if code in CONFLICT:
-                    raise HTTPException(409, code) from None
+                    raise HTTPException(404, code, headers=headers) from None
+                if code in CONFLICT or code in CATALOG_REFUSED:
+                    raise HTTPException(409, code, headers=headers) from None
                 if code in UNAVAILABLE:
-                    raise HTTPException(503, code) from None
+                    raise HTTPException(503, code, headers=headers) from None
                 if code in {"preview_limit", "catalog_busy", "archive_busy", "intake_capacity"}:
-                    raise HTTPException(429, "plugin_capacity") from None
-                raise HTTPException(400, "invalid_management_request") from None
+                    raise HTTPException(429, "plugin_capacity", headers=headers) from None
+                raise HTTPException(400, "invalid_management_request", headers=headers) from None
             except HTTPException:
                 raise
             except Exception:
-                raise HTTPException(503, "management_unavailable") from None
+                raise HTTPException(503, "management_unavailable", headers=headers) from None
             result.headers["Cache-Control"] = "no-store"
             return result
 
@@ -169,6 +185,19 @@ class SenderGrant(StrictBody):
     local: bool = False
 
 
+class SourceGeneration(StrictBody):
+    generation: Annotated[int, Field(ge=0, lt=2**63 - 1)]
+    release_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class SourceEndpoint(SourceGeneration):
+    endpoint: Annotated[str, Field(min_length=1, max_length=2048)]
+
+
+class SourceApproval(SourceEndpoint, Confirmation):
+    pass
+
+
 def management(request: Request) -> PluginManagement:
     configured = getattr(getattr(request.app.state, "plugin_api", None), "management", None)
     if configured is None:
@@ -187,6 +216,26 @@ async def configuration_target(request: Request, plugin_id: str):
     return await management(request).target(
         plugin_id, request.state.plugin_session, candidate_header(request)
     )
+
+
+def source_operator(request: Request) -> str:
+    session = authenticated_session_digest(request.headers, request.app.state.ui_sessions)
+    if not session:
+        raise HTTPException(403, "browser_session_required", headers={"Cache-Control": "no-store"})
+    if candidate_header(request) is not None:
+        raise HTTPException(400, "invalid_candidate", headers={"Cache-Control": "no-store"})
+    if request.method != "GET" and "origin" not in request.headers:
+        raise HTTPException(
+            403, "plugin_same_origin_required", headers={"Cache-Control": "no-store"}
+        )
+    return session
+
+
+def source_secret_review(request: Request) -> str | None:
+    tags = request.headers.getlist("if-match")
+    if len(tags) == 1 and re.fullmatch(r'"[0-9]{1,15}\.[0-9a-f]{64}"', tags[0]):
+        return tags[0][1:-1]
+    return None
 
 
 class Inventory(BaseModel):
@@ -260,6 +309,16 @@ class ReceiverView(BaseModel):
     last_ingress_check: datetime | None
     effective_max_body_bytes: int | None
     effective_requests_per_minute: int | None
+    confirmation: str | None
+
+
+class ReadSourceView(BaseModel):
+    endpoint: str | None
+    approved: bool
+    generation: int
+    release_sha256: str
+    descriptor: ReadSource | None
+    secret_present: bool
     confirmation: str | None
 
 
@@ -356,8 +415,19 @@ async def write_settings(plugin_id: Plugin, body: Settings, request: Request):
 
 @router.put("/{plugin_id}/secrets/{name}", response_model=dict[str, bool])
 async def write_secret(plugin_id: Plugin, name: Name, body: Secret, request: Request):
-    await management(request).secret(
-        await configuration_target(request, plugin_id),
+    host = management(request)
+    target = await configuration_target(request, plugin_id)
+    if target.manifest and target.manifest.get("read_source", {}).get("secret") == name:
+        await host.read_source_credential(
+            plugin_id,
+            source_operator(request),
+            name,
+            SecretWrite(body.value, body.rotate),
+            source_secret_review(request),
+        )
+        return {"present": True}
+    await host.secret(
+        target,
         name,
         "set",
         value=body.value,
@@ -380,8 +450,39 @@ async def remove_secret(
 ):
     host = management(request)
     target = await configuration_target(request, plugin_id)
+    if target.manifest and target.manifest.get("read_source", {}).get("secret") == name:
+        await host.read_source_credential(
+            plugin_id, source_operator(request), name, None, source_secret_review(request)
+        )
+        return {"present": False}
     await host.secret(target, name, "remove")
     return {"present": (await host.settings(target))["secrets_present"][name]}
+
+
+@router.get("/{plugin_id}/settings/read-source", response_model=ReadSourceView)
+async def read_source(plugin_id: Plugin, request: Request):
+    return await management(request).read_source(plugin_id, source_operator(request))
+
+
+@router.put("/{plugin_id}/settings/read-source", response_model=ReadSourceView)
+async def save_read_source(plugin_id: Plugin, body: SourceEndpoint, request: Request):
+    return await management(request).change_read_source(
+        plugin_id, source_operator(request), "save", ReadSourceRevision(**body.model_dump())
+    )
+
+
+@router.post("/{plugin_id}/settings/read-source/grant", response_model=ReadSourceView)
+async def approve_read_source(plugin_id: Plugin, body: SourceApproval, request: Request):
+    return await management(request).change_read_source(
+        plugin_id, source_operator(request), "approve", ReadSourceRevision(**body.model_dump())
+    )
+
+
+@router.post("/{plugin_id}/settings/read-source/revoke", response_model=ReadSourceView)
+async def revoke_read_source(plugin_id: Plugin, body: SourceGeneration, request: Request):
+    return await management(request).change_read_source(
+        plugin_id, source_operator(request), "revoke", ReadSourceRevision(**body.model_dump())
+    )
 
 
 @router.get("/{plugin_id}/receivers/{handler}", response_model=ReceiverView)

@@ -118,6 +118,7 @@ async function overviewActions(page, state) {
   const exported = new URL(download.url());
   assert.equal(exported.pathname, '/api/dashboard/export.csv');
   assert.equal(exported.searchParams.get('days'), '7');
+  assert.equal(exported.searchParams.get('provenance'), '1');
   await download.cancel();
   // Narrow screens: from the Bağlantı tab the button is ahead; wide screens: behind the export.
   const tabbed = await page.locator('.overview-tabs').isVisible();

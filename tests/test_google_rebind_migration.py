@@ -8,7 +8,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 from support import sqlite_guards
-from support.migration_chain import without_raw_seen_views
+from support.migration_chain import assert_schema_preserved
 
 from app.core.config import get_settings
 from app.models import oauth_credentials
@@ -36,8 +36,10 @@ def test_rebind_migration_preserves_credentials_and_refuses_loss(tmp_path, monke
             assert (
                 connection.execute(text("SELECT * FROM oauth_credential_versions")).all() == before
             )
-            assert without_raw_seen_views(schema) <= set(
-                connection.execute(text("SELECT name, sql FROM sqlite_master")).all()
+            assert_schema_preserved(
+                schema,
+                connection.execute(text("SELECT name, sql FROM sqlite_master")).all(),
+                at_head=True,
             )
         command.downgrade(config, "20261108_0026")
         assert oauth_credentials.REBIND_TABLE not in inspect(engine).get_table_names()

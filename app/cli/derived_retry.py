@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from datetime import date
 
+from app.services.dashboard_views import selected_build_context
 from app.services.interpretation.derived import RetryReport, check_retry_range, retry_failed_range
 
 
@@ -20,10 +21,12 @@ async def _run(first: date, last: date, timezone: str, dry_run: bool) -> RetryRe
     from app.core.config import get_settings
     from app.db.session import database_lifespan
 
-    async with database_lifespan(
-        get_settings(), async_sessionmaker(expire_on_commit=False)
-    ) as sessions:
-        return await retry_failed_range(sessions, first, last, timezone, dry_run=dry_run)
+    settings = get_settings()
+    context = selected_build_context(settings)
+    async with database_lifespan(settings, async_sessionmaker(expire_on_commit=False)) as sessions:
+        return await retry_failed_range(
+            sessions, first, last, timezone, dry_run=dry_run, context=context
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

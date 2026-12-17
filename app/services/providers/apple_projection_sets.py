@@ -4,7 +4,8 @@ from collections import defaultdict
 from collections.abc import Collection
 from typing import cast
 
-from sqlalchemy import Table, delete, select, tuple_
+from sqlalchemy import Table, Text, delete, select, tuple_
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -16,6 +17,7 @@ from app.apple.records import (
     WORKOUT,
     AppleRecord,
 )
+from app.core.daily_operands import exact_json_loads
 from app.core.providers import APPLE, apple_record_key
 from app.models.apple import AppleRawRecord
 from app.models.health import (
@@ -135,7 +137,7 @@ async def _previous_parts(
     versions = [(*identity, record.digest) for identity, record in latest.items()]
     for offset in range(0, len(versions), 200):
         rows = await session.stream(
-            select(raw.channel, raw.kind, raw.key, raw.body)
+            select(raw.channel, raw.kind, raw.key, sql_cast(raw.body, Text))
             .join(
                 incoming,
                 (incoming.channel == raw.channel)
@@ -151,8 +153,9 @@ async def _previous_parts(
             execution_options={"yield_per": 500},
         )
         try:
-            async for channel, kind, key, body in rows:
+            async for channel, kind, key, body_text in rows:
                 record = latest[channel, kind, key]
+                body = exact_json_loads(body_text)
                 if not isinstance(body, dict):
                     continue
                 fields = body.get("point") if kind == HAE_METRIC else body

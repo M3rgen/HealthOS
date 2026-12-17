@@ -102,3 +102,20 @@ def test_enabled_data_types_limit_scope_and_sync_surface():
     scopes = readonly_scopes(enabled=["steps", "sleep"])
     assert len(scopes) == 3
     assert SETTINGS_SCOPE in scopes
+
+
+def test_extra_data_types_cannot_take_a_name_the_fit_path_reserves(monkeypatch):
+    """garmin-fit and every garmin-fit-* name belong to FIT import: configuring one as an
+    extra type would let ordinary intervals be stored as FIT evidence. Refused where the
+    configuration is read and where a type set is resolved; other extras stay accepted."""
+    import pytest
+    from pydantic import ValidationError
+
+    for name in ("garmin-fit-file", "garmin-fit-exercise", "garmin-fit-heart-rate", "garmin-fit"):
+        monkeypatch.setenv("EXTRA_DATA_TYPES", f"test-distance,{name}")
+        with pytest.raises(ValidationError, match="reserved for FIT file imports"):
+            Settings(_env_file=None)
+        with pytest.raises(ValueError, match="reserved for FIT file imports"):
+            supported_data_types(["test-distance", name])
+    assert "garmin-fitness" in supported_data_types(["garmin-fitness"])  # not the namespace
+    assert "test-distance" in supported_data_types(["test-distance"])

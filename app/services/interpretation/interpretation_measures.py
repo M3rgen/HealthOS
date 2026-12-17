@@ -2,12 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.timeutil import as_utc
-from app.google_health.data_types import REGISTRY, WAKE_DATED_TYPES, RecordKind
+from app.google_health.data_types import REGISTRY, WAKE_DATED_TYPES, DataTypeSpec, RecordKind
 from app.parsers.common import number, parse_date, parse_datetime, payload_for
 from app.services.shared import finite_difference
 
@@ -217,6 +217,34 @@ def _source_measurement(
     return scaled_measurement(supplied, factor)
 
 
+def measurement_anchor(
+    kind: str,
+    raw_json: dict[str, Any],
+    source_start: datetime | None,
+    source_end: datetime | None,
+    timezone: str,
+) -> tuple[DataTypeSpec, dict[str, Any], datetime, date, datetime | None] | None:
+    """Where a source measurement sits before any window: its spec, payload, start, civil day and
+    end. ``None`` (never read, in any window) without a start, without a day, or for an interval
+    without a positive length."""
+    spec = REGISTRY[kind]
+    payload = payload_for(spec, raw_json)
+    stamp = as_utc(source_start)
+    if stamp is None:
+        return None
+    end = as_utc(source_end)
+    # A sleep summary counts on the day its sleep ended (WAKE_DATED_TYPES), like sleep.
+    dated = (end or stamp) if kind in WAKE_DATED_TYPES else stamp
+    day = (
+        parse_date(payload.get("date"))
+        if spec.kind == RecordKind.daily
+        else dated.astimezone(ZoneInfo(timezone)).date()
+    )
+    if day is None or (spec.kind == RecordKind.interval and (end is None or end <= stamp)):
+        return None
+    return spec, payload, stamp, day, end
+
+
 def _group_source_measurements(
     inputs: Inputs,
     query: ArchiveQuery,
@@ -229,26 +257,16 @@ def _group_source_measurements(
         kind = row.data_type
         if kind not in catalog or (query.data_type and query.data_type != kind):
             continue
-        spec = REGISTRY[kind]
-        payload = payload_for(spec, row.raw_json)
-        stamp = as_utc(row.source_start_time)
-        if stamp is None:
-            continue
-        # A sleep summary counts on the day its sleep ended (WAKE_DATED_TYPES), like sleep.
-        dated = (as_utc(row.source_end_time) or stamp) if kind in WAKE_DATED_TYPES else stamp
-        day = (
-            parse_date(payload.get("date"))
-            if spec.kind == RecordKind.daily
-            else dated.astimezone(ZoneInfo(query.timezone)).date()
+        anchor = measurement_anchor(
+            kind, row.raw_json, row.source_start_time, row.source_end_time, query.timezone
         )
-        if day is None:
+        if anchor is None:
             continue
-        end = as_utc(row.source_end_time)
+        spec, payload, stamp, day, end = anchor
         if spec.kind == RecordKind.interval:
             left, _ = bounds(first, query.timezone)
             _, stop = bounds(last, query.timezone)
-            end = as_utc(row.source_end_time)
-            if end is None or end <= stamp or stamp >= stop or end <= left:
+            if end is None or stamp >= stop or end <= left:
                 continue
         elif not first <= day <= last:
             continue

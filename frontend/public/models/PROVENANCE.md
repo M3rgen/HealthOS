@@ -1,7 +1,7 @@
 # Body figure models (`body-male.<hash>.glb`, `body-female.<hash>.glb`)
 
-HealthOS shows one of two morphable figures, bundled locally: `body-male.6d3e3553.glb` and
-`body-female.02c401fc.glb`. The viewer fetches only the one it shows; no remote runtime request is
+HealthOS shows one of two morphable, rigged figures, bundled locally: `body-male.c32cbaac.glb` and
+`body-female.ad0140c7.glb`. The viewer fetches only the one it shows; no remote runtime request is
 made. Both are generic people made for HealthOS. They depict no real person, and they contain
 nothing from MakeHuman or from the earlier figure.
 
@@ -88,21 +88,56 @@ The two models and their textures are covered by the project's MIT licence; see 
    bytes nobody sees at panel size. Larger textures would matter only for a close-up view, which
    the interface does not have.
 
+## Skeleton and poses (November 28, 2026)
+
+Both figures were rigged with original Blender 5.2 scripts (kept outside the repository; no downloaded
+rig, no auto-rigging service). Joint positions were measured from each mesh automatically (horizontal
+cross-sections for crotch, armpits and neck; the arm axis fitted through cross-section centres; the wrist
+as the thinnest cross-section; elbow, knee and hip from body proportions), giving a 31-joint skeleton:
+spine chain, clavicles, upper arm, forearm with a twist joint, hand, one joint pair for the four fingers,
+a two-joint thumb, thigh, shin, foot and toes. Skin weights came from Blender's automatic (heat) weights
+on a copy of the mesh with UV seams welded; the feet, hands and forearm twist were then re-weighted by
+script along each bone axis, because the heat weights there were wrong. No weight was painted by hand.
+The five poses were set by script as joint rotations: `pose_relaxed` (default), `pose_flex`, `pose_side`,
+`pose_run` and `pose_walk`, each a one-key glTF animation, plus a companion `pose_*__fat_high` for each that
+opens the arms a little so they do not sink into the `fat_high` body; the viewer blends the two by the
+`fat_high` weight. The mesh, its triangle order, UVs, morph targets and textures are unchanged (textures are
+byte-identical); the bind pose is still the authored A-pose, and the joint nodes default to
+`pose_relaxed`. Every pose puts the lowest point of the basis shape at y = 0 and the surface centroid on
+the turn axis; ground contact per pose and shape is written to `extras.healthos.poses.ground`. The files
+were checked with the Khronos glTF-Validator (no errors or warnings), loaded in three.js and re-imported in
+Blender. Known limits: with the arms down, the inner upper arm passes into the chest inside the armpit fold
+(hidden, up to about 4 cm deep), and in `pose_run` the groin crease folds into itself under the shorts.
+
+What was automatic and what was chosen by hand: the joint positions, the skeleton, the heat weights and
+their foot, hand and twist corrections, grounding and centring, the overlap counts, packaging, validation
+and the review renders were done by script. The pose angles and directions, the `fat_high` companion
+angles, the joint proportions (elbow at 56 % from shoulder to wrist, knee at 28.5 % of the height, hip
+10 cm above the crotch) and the widths of the weight transitions are numbers chosen by hand and written
+into the scripts; they were tuned over a few rounds by looking at renders. No weight was painted with a
+brush and the mesh was not edited. The packaging kept the original settings (positions 14, normals 8,
+UVs 14 and weights 8 bits) and the original vertex and triangle order. The tools were Blender 5.2
+(GPL, used only as a tool), `@gltf-transform/core` 4.5.1 and meshoptimizer 1.3.0 (MIT), the Khronos
+glTF-Validator (Apache-2.0) and three.js 0.186.1 (MIT); no paid generation service was used for this step.
+
 ## Contents
 
 Both files share this layout:
 
-- **Mesh:** one mesh `Body` with a single material. glTF Y-up, feet at y = 0, 1.75 m tall at the
-  basis, facing +Z. 40,000 triangles. POSITION, NORMAL, TANGENT and
-  TEXCOORD_0.
-- **Pose:** A-pose, arms about 30° from the torso, both feet flat on the floor.
+- **Mesh:** one skinned mesh `Body` (skin `BodySkin`, 31 joints under the empty root `Skeleton`)
+  with a single material. glTF Y-up, feet at y = 0, 1.75 m tall at the basis, facing +Z. 40,000
+  triangles. POSITION, NORMAL, TANGENT, TEXCOORD_0, JOINTS_0 and WEIGHTS_0 (at most four joints per
+  vertex). Joint names use `_L`/`_R` (`upper_arm_L`); `_L` is the figure's left, +X.
+- **Pose:** bind pose A-pose; joint nodes default to `pose_relaxed`; five named one-key animations,
+  each with a `__fat_high` companion (ten in all).
 - **Morph targets:** `fat_high`, `fat_low`, `muscle_high`, `muscle_low`, with POSITION and NORMAL
   deltas, default weights 0.
 - **Material:** PBR with `baseColorTexture` (photographic skin, hair and painted clothing: shorts
   for the man, sports bra and shorts for the woman), `normalTexture` and
   `metallicRoughnessTexture`; double-sided as generated. The skin tone is in the texture, so no
   tint is applied.
-- **Extras:** `extras.healthos` on the scene carries `figure` (`male` or `female`) and
+- **Extras:** `extras.healthos` on the scene carries `figure` (`male` or `female`), `poses` (the
+  default, the list, the `fat_high` companions and the ground contact per pose and shape) and
   `suggestedNormalScale` with `max` 1, `min` 1, `exponent` 1 and `fatLowGain` 0, so the normal-map
   strength stays 1 for every shape. These normal maps hold face, hand and fabric detail baked from
   the generated mesh, not a separate muscle relief, so fading them under fat (as the earlier figure
@@ -110,8 +145,8 @@ Both files share this layout:
 
 | file | bytes | base colour | normal | metallic-roughness |
 | --- | ---: | ---: | ---: | ---: |
-| `body-male.6d3e3553.glb` | 934,564 | 72,878 | 131,516 | 19,566 |
-| `body-female.02c401fc.glb` | 1,150,856 | 131,290 | 231,204 | 39,282 |
+| `body-male.c32cbaac.glb` | 1,069,912 | 72,878 | 131,516 | 19,566 |
+| `body-female.ad0140c7.glb` | 1,286,256 | 131,290 | 231,204 | 39,282 |
 
 The file name carries the first 8 hex digits of the file's SHA-256, so `/models` can be served
 with an immutable cache header; a changed model needs a new name and an update of `MODEL_URLS` in

@@ -53,7 +53,7 @@ async def test_reversed_stage_correction_invalidates_cached_daily_reads(
     response = await api.get("/api/dashboard", params={"end_date": str(DAY), "days": 1})
     assert response.status_code == 200, response.text
     day = response.json()["days"][0]
-    assert day["sleep_seconds"] is None and day["sleep_assumptions"] == [SLEEP_NUMERIC_ERROR]
+    assert day["sleep_seconds"] is None and day["sleep_assumptions"] == []
     daily = await codex_health.read_health(sessions, {"action": "daily", **query})
     assert daily["days"][0]["sleep_seconds"] is None
     [derived] = streams(daily["derived"], "sleep_seconds")

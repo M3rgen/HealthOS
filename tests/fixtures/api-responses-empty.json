@@ -41,7 +41,8 @@
     "service": "healthos",
     "ui_login_disabled": true,
     "watchdog": "enabled",
-    "last_backup_success": null
+    "last_backup_success": null,
+    "recovery_drill": {"status": "missing", "kinds": {}}
   },
   "/api/status": {
     "status": "degraded",
@@ -81,7 +82,8 @@
     "service": "healthos",
     "ui_login_disabled": true,
     "watchdog": "enabled",
-    "last_backup_success": null
+    "last_backup_success": null,
+    "recovery_drill": {"status": "missing", "kinds": {}}
   },
   "/health/backup": {
     "status": "missing",

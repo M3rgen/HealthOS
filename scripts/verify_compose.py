@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
 if __package__:
@@ -22,6 +28,7 @@ if __package__:
         compose_plugin_recovery_probe,
         compose_plugin_worker,
     )
+    from .backup_files import inventory_path, read_inventory
     from .compose_probes import (
         APP_FILES_SMOKE_SCRIPT,
         APP_ROLE_PROBE_SCRIPT,
@@ -35,6 +42,7 @@ else:
     import compose_plugin_deployment
     import compose_plugin_recovery_probe
     import compose_plugin_worker
+    from backup_files import inventory_path, read_inventory
     from compose_probes import (
         APP_FILES_SMOKE_SCRIPT,
         APP_ROLE_PROBE_SCRIPT,
@@ -45,7 +53,7 @@ else:
     )
 
 PROJECT_NAME = f"healthos-smoke-{os.getpid()}-{secrets.token_hex(4)}"
-EXPECTED_REVISION = "20261128_0053_pending_misses"
+EXPECTED_REVISION = "20261213_0063_daily_validity"
 HOST_PORT = "18080"
 APP_ROLE = "healthos_app"
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,9 +136,12 @@ def check_checkout_is_shared(env: dict[str, str]) -> None:
 def backup_key_env() -> dict[str, str]:
     """A throwaway key for the encrypted backup/restore round trip (age, else gpg)."""
     SMOKE_KEY_FILE.unlink(missing_ok=True)
-    if shutil.which("age") and shutil.which("age-keygen"):
+    requested = os.environ.get("HEALTHOS_SMOKE_BACKUP_FORMAT", "")
+    if requested not in ("", "age", "gpg"):
+        raise RuntimeError("Unknown smoke backup encryption format")
+    if requested != "gpg" and shutil.which("age") and shutil.which("age-keygen"):
         subprocess.run(["age-keygen", "-o", str(SMOKE_KEY_FILE)], check=True, capture_output=True)
-    elif shutil.which("gpg"):
+    elif requested != "age" and shutil.which("gpg"):
         SMOKE_KEY_FILE.write_text(secrets.token_urlsafe(48) + "\n", encoding="utf-8")
     else:
         raise RuntimeError("Encrypted backup verification needs age or gpg on the host")
@@ -523,6 +534,31 @@ def run_webhook_edge_drill(*, env: dict[str, str]) -> None:
     compose("rm", "--force", "--stop", "caddy", env=caddy_env, capture=True)
 
 
+def _check_legacy_provisioning(
+    run: tuple[str, ...],
+    stack: Callable[..., subprocess.CompletedProcess[str]],
+    psql: Callable[[str], str],
+) -> None:
+    # Exercise the legacy command directly; the managed commands still require credentials.
+    legacy = (*run, "migrate", "python", "-m", "scripts.provision_app_role")
+    psql(
+        "INSERT INTO installed_plugins (id, state, registry_identity) "
+        "VALUES ('fixture.archive', 'disabled', 'fixture')"
+    )
+    refused = stack(*legacy, check=False)
+    if refused.returncode != 2 or "new install" not in refused.stderr:
+        raise RuntimeError("legacy provisioning accepted plugin configuration as an archive")
+    psql(
+        "INSERT INTO plugin_payload_chunks "
+        "(stream_id, ordinal, plugin_id, channel, body, sha256, size_bytes) "
+        "SELECT 'fixture-stream', 0, 'fixture.archive', 'fixture', body, "
+        "encode(sha256(body), 'hex'), octet_length(body) "
+        "FROM (SELECT convert_to('synthetic archive evidence', 'UTF8') AS body) fixture"
+    )
+    if "existing install" not in stack(*legacy).stdout:
+        raise RuntimeError("legacy provisioning did not recognize the unfinished plugin stream")
+
+
 def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
     """Upgrade a quiesced archive that previously used the owner login."""
     seed_revision = "20261122_0047"
@@ -576,6 +612,7 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
         stack("up", "--detach", "--wait", "postgres")
         run = ("run", "--rm", "--no-deps", "-T")
         stack(*run, "migrate", "alembic", "upgrade", seed_revision)
+        _check_legacy_provisioning(run, stack, psql)
         psql(
             "INSERT INTO manual_measurements (metric, value, measured_at, id) "
             "VALUES ('muscle', 41.5, now(), gen_random_uuid()) ON CONFLICT DO NOTHING"
@@ -616,10 +653,41 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
         stack("--profile", "backup", "down", "--volumes", "--remove-orphans", check=False)
 
 
+def verify_plugin_read_source_config(env: dict[str, str]) -> None:
+    SMOKE_DRILL_DIR.mkdir(exist_ok=True)
+    source = SMOKE_DRILL_DIR / "read-source-inventory.json"
+    source.write_text(
+        '{"services":{"postgres":["10.66.0.2"]},"networks":["10.66.0.0/24"]}', encoding="utf-8"
+    )
+    overlay = env | {"HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY_HOST_FILE": str(source)}
+    config = compose(
+        "-f",
+        env["COMPOSE_FILE"],
+        "-f",
+        "docker-compose.read-source.yml",
+        "config",
+        "--format",
+        "json",
+        env=overlay,
+        capture=True,
+    )
+    app = json.loads(config.stdout)["services"]["app"]
+    target = "/run/healthos-read-source/inventory.json"
+    if app["environment"].get("HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY") != target or not any(
+        mount.get("type") == "bind"
+        and mount.get("source") == str(source)
+        and mount.get("target") == target
+        and mount.get("read_only") is True
+        for mount in app["volumes"]
+    ):
+        raise RuntimeError("app read source inventory environment and read-only bind must agree")
+
+
 def run_deployment_drills(*, env: dict[str, str]) -> None:
     """Exercise deployment paths that require the running Compose services."""
     # The resolved base and Apple overlay are both checked by the isolated receiver drill.
     compose_apple_receiver_probe.run(env=env, compose=compose, docker=docker)
+    verify_plugin_read_source_config(env)
     run_garmin_drill(env=env)
     run_webhook_edge_drill(env=env)
     run_existing_install_upgrade_drill(env=env)
@@ -733,9 +801,9 @@ def check_backup_health(expected: dict, *, env: dict[str, str], attempts: int = 
             time.sleep(1)
 
 
-def write_smoked_image_manifest(env: dict[str, str]) -> None:
+def write_smoked_image_manifest(env: dict[str, str], *, target: str | None = None) -> None:
     """Record the tree of the image that passed, for release.yml to compare (set only in CI)."""
-    target = os.environ.get("HEALTHOS_SMOKE_MANIFEST")
+    target = target or os.environ.get("HEALTHOS_SMOKE_MANIFEST")
     if target:
         script = str(ROOT / ".github/scripts/compare_images.py")
         subprocess.run(
@@ -756,6 +824,17 @@ def check_port_publication(env) -> None:
     expected_binding = [{"HostIp": "127.0.0.1", "HostPort": HOST_PORT}]
     if app_bindings != expected_binding:
         raise RuntimeError(f"Unexpected app host binding: {app_bindings!r}")
+
+
+SMOKE_SUCCESS = (
+    "Compose smoke test passed: build, PostgreSQL, migration, health (token required), "
+    "UI assets, dashboard, "
+    "manual measurement, CSV, API, CLI, "
+    "PostgreSQL restart/recreation persistence, backup/restore, "
+    "hardened runtime and limits, bindings, APP_PORT in .env, the non-superuser role, "
+    "Garmin override and key ownership, caddy, the existing-install upgrade, "
+    "and plugin worker deployment."
+)
 
 
 def main() -> int:
@@ -801,6 +880,7 @@ def main() -> int:
         }
     )
     cleanup_needed = False
+    cleanup_started = False
     try:
         SMOKE_NO_ENV_FILE.write_text("", encoding="utf-8")
         write_smoke_env_file()
@@ -829,7 +909,12 @@ def main() -> int:
             env, project=PROJECT_NAME, compose=compose, docker=docker, verify_runtime=verify_runtime
         )
         backup_env = compose_plugin_recovery_probe.verify_plugin_recovery(
-            env, project=PROJECT_NAME, compose=compose, backup_restore=verify_backup_restore
+            env,
+            project=PROJECT_NAME,
+            compose=compose,
+            backup_restore=compose_plugin_recovery_probe.BackupChecks(
+                verify_backup_restore, verify_new_machine_restore
+            ),
         )
         verify_live_restore(env, backup_env)
         verify_backup_failure(env, backup_env)
@@ -838,25 +923,19 @@ def main() -> int:
 
         check_port_publication(env)
         run_deployment_drills(env=env)
-        write_smoked_image_manifest(env)
+        cleanup_started = True
+        finish_smoke(env, cleanup_needed, publish_manifest=True)
 
-        print(
-            "Compose smoke test passed: build, PostgreSQL, migration, health (token required), "
-            "UI assets, dashboard, "
-            "manual measurement, CSV, API, CLI, "
-            "PostgreSQL restart/recreation persistence, backup/restore, "
-            "hardened runtime and limits, bindings, APP_PORT in .env, the non-superuser role, "
-            "Garmin override and key ownership, caddy, the existing-install upgrade, "
-            "and plugin worker deployment."
-        )
+        print(SMOKE_SUCCESS)
         return 0
-    except (subprocess.CalledProcessError, RuntimeError) as exc:
+    except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
         print(f"Compose smoke test failed: {exc}", file=sys.stderr)
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr, file=sys.stderr)
         return 1
     finally:
-        finish_smoke(env, cleanup_needed)
+        if not cleanup_started:
+            finish_smoke(env, cleanup_needed)
 
 
 def verify_migration_lifecycle(env):
@@ -980,10 +1059,1291 @@ def frozen_tables(env):
     return tables
 
 
-def verify_backup_restore(env):
+def _snapshot_probe(container_id: str, database: str, query: str, env: dict[str, str]) -> str:
+    return docker(
+        "exec",
+        container_id,
+        "psql",
+        "-XAtw",
+        "-U",
+        "health",
+        "-d",
+        database,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        query,
+        env=env,
+        capture=True,
+    ).stdout
+
+
+def _snapshot_counts(container_id: str, database: str, env: dict[str, str]) -> list[dict]:
+    # Independent queries through the known smoke container. Count physical rows
+    # directly, including those in non-public schemas and partition children.
+    relations = json.loads(
+        _snapshot_probe(
+            container_id,
+            database,
+            "SELECT json_agg(json_build_object('schema', n.nspname, 'name', c.relname, "
+            "'kind', c.relkind)) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE c.relkind IN ('r', 'p') AND left(n.nspname, 3) <> 'pg_' "
+            "AND n.nspname <> 'information_schema'",
+            env,
+        )
+    )
+    for relation in relations:
+        schema, name = (relation[key].replace('"', '""') for key in ("schema", "name"))
+        relation["rows"] = int(
+            _snapshot_probe(
+                container_id,
+                database,
+                f'SELECT count(*) FROM ONLY "{schema}"."{name}"',
+                env,
+            )
+        )
+    return sorted(relations, key=lambda row: (row["schema"], row["name"]))
+
+
+def _read_encrypted_pair(dump: Path, env: dict[str, str]) -> tuple[dict, bytes]:
+    if dump.suffix == ".age":
+        decrypt = ["age", "--decrypt", "--identity", str(SMOKE_KEY_FILE)]
+    else:
+        decrypt = [
+            "gpg",
+            "--batch",
+            "--quiet",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase-file",
+            str(SMOKE_KEY_FILE),
+            "--decrypt",
+        ]
+    raw = subprocess.check_output([*decrypt, str(inventory_path(dump))], env=env, timeout=30)
+    evidence = read_inventory(io.BytesIO(raw))
+    plaintext = subprocess.check_output([*decrypt, str(dump)], env=env, timeout=30)
+    if (
+        not plaintext.startswith(b"PGDMP")
+        or len(plaintext) != evidence["dump_bytes"]
+        or hashlib.sha256(plaintext).hexdigest() != evidence["dump_sha256"]
+    ):
+        raise RuntimeError("Decrypted dump does not match the inventory")
+    return evidence, plaintext
+
+
+def _check_encrypted_inventory(dump: Path, expected: dict, env: dict[str, str]) -> None:
+    evidence, _ = _read_encrypted_pair(dump, env)
+    if any(evidence[field] != value for field, value in expected.items()):
+        raise RuntimeError("Backup inventory differs from the independently queried source")
+
+
+def _drill_args(dump, install):
+    key_flag = "--identity-file" if dump.suffix == ".age" else "--passphrase-file"
+    return [
+        "drill",
+        "--install-dir",
+        str(install),
+        "--status-dir",
+        str(STATUS_DIR),
+        "--backup-config",
+        str(SMOKE_NO_ENV_FILE),
+        "--app-image",
+        PROJECT_NAME + "-app:latest",
+        key_flag,
+        str(SMOKE_KEY_FILE),
+    ]
+
+
+def _drill_command(arguments, env, *, wrapper=None, expected=0):
+    entry = ["-m", "scripts.restore_archive"] if wrapper is None else ["-c", wrapper]
+    result = subprocess.run(
+        [sys.executable, *entry, *arguments],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=900,
+        check=False,
+    )
+    if result.returncode != expected:
+        raise RuntimeError(
+            f"Recovery drill returned {result.returncode}, expected {expected}: {result.stderr}"
+        )
+    return result.stdout
+
+
+def _recovery_objects(env, kind, nonce, role=None):
+    if kind == "volume":
+        raise ValueError("Volumes must be confirmed through their keeper receipts")
+    args = ("--all", "--no-trunc") if kind == "container" else ("--no-trunc",)
+    filters = ["--filter", f"label=org.healthos.recovery.nonce={nonce}"]
+    if role:
+        filters += ["--filter", f"label=org.healthos.recovery.role={role}"]
+    return docker(kind, "ls", *args, *filters, "--quiet", env=env, capture=True).stdout.splitlines()
+
+
+def _inspect_owned(env, kind, identifier):
+    return json.loads(docker(kind, "inspect", identifier, env=env, capture=True).stdout)[0]
+
+
+def _drill_target(env, nonce):
+    (identifier,) = _recovery_objects(env, "container", nonce, "postgres")
+    (keeper,) = _recovery_objects(env, "container", nonce, "pgdata")
+    (helper,) = _recovery_objects(env, "container", nonce, "helper")
+    (network,) = _recovery_objects(env, "network", nonce)
+    pg, pgdata, credential = (
+        _inspect_owned(env, "container", item) for item in (identifier, keeper, helper)
+    )
+    target_mount, data_mount, helper_mount = (
+        next(mount for mount in item["Mounts"] if mount["Type"] == "volume")
+        for item in (pg, pgdata, credential)
+    )
+    if (
+        pg["Id"] != identifier
+        or target_mount["Name"] != data_mount["Name"]
+        or target_mount["Destination"] != "/var/lib/postgresql/data"
+        or helper_mount["Destination"] != "/var/lib/healthos/plugin-helper"
+        or pg["HostConfig"]["PortBindings"]
+        or {endpoint["NetworkID"] for endpoint in pg["NetworkSettings"]["Networks"].values()}
+        != {network}
+    ):
+        raise RuntimeError("Retained target has unexpected mounts, network or published ports")
+    if pg["HostConfig"]["LogConfig"]["Type"] != "none":
+        raise RuntimeError("Retained target unexpectedly captures private logs")
+    return identifier, (data_mount["Name"], helper_mount["Name"])
+
+
+def _require_drill_removed(env, nonce, volumes=()):
+    for kind in ("container", "network"):
+        if _recovery_objects(env, kind, nonce):
+            raise RuntimeError("Recovery left an owned object behind")
+    if volumes:
+        existing = docker("volume", "ls", "--quiet", env=env, capture=True).stdout.splitlines()
+        if set(volumes).intersection(existing):
+            raise RuntimeError("Recovery left an owned volume behind")
+
+
+def _drill_status(expected, reason=None):
+    report = json.loads((STATUS_DIR / "recovery-drill.json").read_text())
+    kind = report["kinds"]["backup_restore"]
+    if (
+        report["schema_version"] != 2
+        or kind["last_attempt"]["result"] != expected
+        or kind["last_attempt"]["reason"] != reason
+        or (STATUS_DIR / "recovery-drill-active.json").exists()
+    ):
+        raise RuntimeError("Unexpected public recovery evidence")
+    return kind
+
+
+def _drill_database(env, identifier):
+    def query(statement):
+        return _snapshot_probe(identifier, "health", statement, env).strip()
+
+    coordinates = query(
+        "SELECT system_identifier::text, current_database(), oid "
+        "FROM pg_catalog.pg_control_system() CROSS JOIN pg_catalog.pg_database "
+        "WHERE datname=current_database()"
+    ).split("|")
+    digests = {}
+    for table, sql in compose_plugin_recovery_probe.drill_digest_queries().items():
+        rows = query(sql)
+        if not rows:
+            raise RuntimeError("The smoke needs a seeded row for each content check")
+        digests[table] = hashlib.sha256(rows.encode()).hexdigest()
+    return identifier, coordinates, _snapshot_counts(identifier, "health", env), digests
+
+
+def _assert_drill_matches(source, target):
+    if (
+        source[0] == target[0]
+        or source[1][0] == target[1][0]
+        or source[1][1] != target[1][1]
+        or source[2:] != target[2:]
+    ):
+        raise RuntimeError("Distinct restored database differs from the frozen source")
+
+
+def _negative_digest_control(env, source, target):
+    identifier = target[0]
+    _snapshot_probe(
+        identifier,
+        "health",
+        "UPDATE healthos_plugins.plg_recovery__demo_metrics SET value=value+1",
+        env,
+    )
+    altered = _drill_database(env, identifier)
+    if altered[2] != source[2]:
+        raise RuntimeError("Same-count mutation control changed the inventory")
+    for comparison in (source, altered):
+        try:
+            _assert_drill_matches(source, comparison)
+        except RuntimeError:
+            continue
+        raise RuntimeError("Drill harness accepted a self-comparison or a same-count mutation")
+
+
+def verify_cold_drill_against_frozen_source(env, dump, source):
+    install = SMOKE_DRILL_DIR / "recovery"
+    install.mkdir(parents=True, mode=0o700)
+    cli = [*_drill_args(dump, install), "--expect-source-system-identifier", source[1][0]]
+    output = _drill_command([*cli, "--keep", "--", str(dump)], env)
+    match = re.search(r"--attempt ([0-9a-f]{32})$", output, re.MULTILINE)
+    if match is None:
+        raise RuntimeError("Retained drill did not print a cleanup command")
+    nonce = match[1]
+    volumes = ()
+    try:
+        identifier, volumes = _drill_target(env, nonce)
+        if (
+            _snapshot_probe(identifier, "health", "SHOW listen_addresses", env).strip()
+            != "127.0.0.1"
+        ):
+            raise RuntimeError("The recovered database listens outside its own loopback")
+        target = _drill_database(env, identifier)
+        _assert_drill_matches(source, target)
+        _prepare_cli_mismatches(env, dump, install, identifier)
+        _negative_digest_control(env, source, target)
+        passed = _drill_status("passed")["last_passed_at"]
+    finally:
+        _drill_command(["cleanup", "--install-dir", str(install), "--attempt", nonce], env)
+    _require_drill_removed(env, nonce, volumes)
+    verify_drill_ownership_and_interruption(env, dump, install, passed)
+    print("The retained recovery drill independently matched the frozen source.")
+
+
+DRILL_FAULT_CODE = """
+import json
+import os
+import signal
+import sys
+from contextlib import contextmanager
+from scripts import restore_archive as cli
+
+fault, nonce, *args = sys.argv[1:]
+original_nonce = cli.secrets.token_hex
+cli.secrets.token_hex = lambda n: nonce if n == 16 else original_nonce(n)
+
+def stop_now():
+    os.kill(os.getpid(), signal.SIGTERM if fault == 'signal' else signal.SIGKILL)
+
+accept = cli.Attempt.accept
+def receipt(self, engine, role, identifier):
+    if fault in ('keeper', 'signal') and role == 'pgdata':
+        print(identifier, flush=True)
+        stop_now()
+    return accept(self, engine, role, identifier)
+cli.Attempt.accept = receipt
+
+load = cli.Target.restore
+def restore(self, *args):
+    load(self, *args)
+    print(json.dumps([self.attempt.get('pgdata').volume, self.attempt.get('helper').volume]),
+          flush=True)
+    stop_now()
+if fault == 'load':
+    cli.Target.restore = restore
+
+run_job = cli.Target.job
+def damage_guard(self, job, **kwargs):
+    output = run_job(self, job, **kwargs)
+    if job.role == 'role':
+        self.sql('ALTER TABLE public.raw_health_data DISABLE TRIGGER raw_health_data_no_delete')
+    return output
+if fault == 'guard':
+    cli.Target.job = damage_guard
+
+engine_context = cli.docker_engine
+@contextmanager
+def different_engine(root):
+    with engine_context(root) as engine:
+        engine.id = 'synthetic-different-engine'
+        yield engine
+if fault == 'engine':
+    cli.docker_engine = different_engine
+
+reserve = cli.Target.reserve
+def racing_reserve(self):
+    winner = self.engine.run(
+        'container', 'create', '--name', self.plan.name('reservation'),
+        '--network', 'none', '--entrypoint', '/bin/false', self.plan.app_image,
+    )
+    print(winner.decode().strip(), flush=True)
+    reserve(self)
+if fault == 'race':
+    cli.Target.reserve = racing_reserve
+
+sys.exit(cli.main(args))
+"""
+
+
+def _fault_drill(fault, nonce, cli, env, expected):
+    return _drill_command([fault, nonce, *cli], env, wrapper=DRILL_FAULT_CODE, expected=expected)
+
+
+def _collision_resource(kind, name, project, env):
+    label = ("--label", "com.docker.compose.project=" + project)
+    if kind == "container":
+        args = (
+            "--name",
+            name,
+            "--network",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            PROJECT_NAME + "-app:latest",
+            "-ec",
+            "printf smoke-marker > /tmp/marker",
+        )
+        identifier = docker(kind, "create", *label, *args, env=env, capture=True).stdout.strip()
+        docker(kind, "start", "-a", identifier, env=env, capture=True)
+        return identifier
+    args = (*label, name) if kind == "network" else (name,)
+    return docker(kind, "create", *args, env=env, capture=True).stdout.strip()
+
+
+def _verify_collision(kind, cli, env):
+    nonce = secrets.token_hex(16)
+    project = "healthos-drill-" + nonce
+    # The unattached volume is unlabelled. The other resources are visible by project only.
+    name = project + ("-pgdata" if kind == "volume" else "-foreign")
+    identifier = _collision_resource(kind, name, project, env)
+    try:
+        before = _inspect_owned(env, kind, identifier)
+        status_before = (STATUS_DIR / "recovery-drill.json").read_bytes()
+        _fault_drill("occupied", nonce, cli, env, 2)
+        after = _inspect_owned(env, kind, identifier)
+        if before != after or status_before != (STATUS_DIR / "recovery-drill.json").read_bytes():
+            raise RuntimeError("Preflight changed a foreign resource or public status")
+        if kind == "container":
+            marker = subprocess.run(
+                [DOCKER_COMMAND, "cp", identifier + ":/tmp/marker", "-"],
+                cwd=ROOT,
+                env=env,
+                check=True,
+                capture_output=True,
+                timeout=30,
+            ).stdout
+            if b"smoke-marker" not in marker:
+                raise RuntimeError("The stopped sentinel's data marker did not survive")
+    finally:
+        docker(kind, "rm", identifier, env=env, capture=True)
+
+
+def _verify_interrupted_drill(fault, cli, env, previous_pass):
+    nonce = secrets.token_hex(16)
+    exit_code = 1 if fault == "signal" else -int(signal.SIGKILL)
+    output = _fault_drill(fault, nonce, cli, env, exit_code).strip()
+    if fault == "load":
+        volumes = json.loads(output)
+    elif fault == "keeper":
+        keeper = _inspect_owned(env, "container", output)
+        volumes = [keeper["Mounts"][0]["Name"]]
+    else:
+        volumes = []
+    if fault != "signal":
+        if not (STATUS_DIR / "recovery-drill-active.json").is_file():
+            raise RuntimeError("Interrupted drill lost the unfinished marker")
+        # A missing replacement input proves reconciliation runs before selection.
+        _drill_command([*cli[:-2], "--", "missing.dump"], env, expected=1)
+    if _drill_status("failed", "interrupted")["last_passed_at"] != previous_pass:
+        raise RuntimeError("Interruption overwrote the last verified pass")
+    _require_drill_removed(env, nonce, volumes)
+
+
+def _verify_recovery_refuses_foreign_replacement(env, cli, previous_pass):
+    nonce = secrets.token_hex(16)
+    output = _fault_drill("keeper", nonce, cli, env, -int(signal.SIGKILL)).strip()
+    keeper = _inspect_owned(env, "container", output)
+    volume = keeper["Mounts"][0]["Name"]
+    (reservation,) = _recovery_objects(env, "container", nonce, "reservation")
+    name = "healthos-drill-" + nonce + "-recovery-reservation"
+    replacement_cli = [*cli[:-2], "--", "missing.dump"]
+    _fault_drill("engine", nonce, replacement_cli, env, 1)
+    if _inspect_owned(env, "container", output)["Id"] != keeper["Id"]:
+        raise RuntimeError("The different-engine refusal changed a keeper")
+    _drill_status("failed", "cleanup_failed")
+
+    docker("container", "rename", reservation, name + "-moved", env=env)
+    foreign = None
+    try:
+        foreign = _collision_resource("container", name, "synthetic-foreign", env)
+        _drill_command(replacement_cli, env, expected=1)
+        if _inspect_owned(env, "container", foreign)["Id"] != foreign:
+            raise RuntimeError("Recovery removed a foreign replacement")
+        _drill_status("failed", "cleanup_failed")
+    finally:
+        if foreign:
+            docker("container", "rm", foreign, env=env, capture=True)
+        docker("container", "rename", reservation, name, env=env)
+        _drill_command(replacement_cli, env, expected=1)
+    if _drill_status("failed", "interrupted")["last_passed_at"] != previous_pass:
+        raise RuntimeError("Cleanup conflict overwrote the last verified pass")
+    _require_drill_removed(env, nonce, [volume])
+
+
+def verify_drill_missing_and_invalid_inventory(env, dump, install, previous_pass):
+    alternate = install / ("legacy" + (".dump.age" if dump.suffix == ".age" else ".dump.gpg"))
+    os.link(dump, alternate)
+    sidecar = inventory_path(alternate)
+    cli = [*_drill_args(alternate, install), "--", str(alternate)]
+    try:
+        _drill_command(cli, env, expected=3)
+        if (
+            verify_drill_health(env, result="restored_unverified", reason="inventory_missing")[
+                "last_passed_at"
+            ]
+            != previous_pass
+        ):
+            raise RuntimeError("A successful legacy restore advanced the verified pass")
+        sidecar.write_bytes(b"synthetic unreadable ciphertext")
+        _drill_command(cli, env, expected=1)
+        if (
+            verify_drill_health(env, result="failed", reason="inventory_invalid")["last_passed_at"]
+            != previous_pass
+        ):
+            raise RuntimeError("An invalid inventory advanced the verified pass")
+    finally:
+        sidecar.unlink(missing_ok=True)
+        alternate.unlink()
+
+
+def verify_drill_ownership_and_interruption(env, dump, install, previous_pass):
+    cli = [*_drill_args(dump, install), "--", str(dump)]
+    for kind in ("container", "volume", "network"):
+        _verify_collision(kind, cli, env)
+    nonce = secrets.token_hex(16)
+    identifier = _fault_drill("race", nonce, cli, env, 1).strip()
+    try:
+        obj = _inspect_owned(env, "container", identifier)
+        # A Compose-built image carries Compose's own labels into every container made
+        # from it; the competitor must carry exactly those and none of the drill's.
+        image_labels = _inspect_owned(env, "image", obj["Image"])["Config"]["Labels"] or {}
+        if obj["Id"] != identifier or (obj["Config"]["Labels"] or {}) != image_labels:
+            raise RuntimeError("Recovery adopted the competing reservation")
+        _drill_status("failed", "target_changed")
+    finally:
+        docker("container", "rm", identifier, env=env, capture=True)
+    for fault in ("keeper", "load", "signal"):
+        _verify_interrupted_drill(fault, cli, env, previous_pass)
+    _verify_recovery_refuses_foreign_replacement(env, cli, previous_pass)
+    nonce = secrets.token_hex(16)
+    _fault_drill("guard", nonce, cli, env, 1)
+    _drill_status("failed", "verify_failed")
+    _require_drill_removed(env, nonce)
+    print("Recovery ownership checked through collisions, the create/receipt window and signals.")
+
+
+def verify_drill_health(env, *, result="passed", reason=None):
+    kind = _drill_status(result, reason)
+    reasons = {
+        "failed": ["recovery_drill_failed"],
+        "restored_unverified": ["recovery_drill_unverified"],
+    }
+    code = "\n".join(
+        [
+            "import json, os, time, urllib.request",
+            "headers = {'Authorization': 'Bearer ' + os.environ['APP_UI_TOKEN']}",
+            f"expected = json.loads({json.dumps(kind)!r})",
+            "for path in ('/health', '/api/status'):",
+            "    req = urllib.request.Request('http://127.0.0.1:8000' + path, headers=headers)",
+            "    for _ in range(30):",
+            "        data = json.load(urllib.request.urlopen(req, timeout=5))",
+            "        kind = data['recovery_drill']['kinds'].get('backup_restore')",
+            "        reasons = [r for r in data['reasons'] if r.startswith('recovery_drill_')]",
+            f"        if kind == expected and reasons == {reasons.get(result, [])!r}:",
+            "            break",
+            "        time.sleep(1)",
+            "    else:",
+            "        raise RuntimeError('Unexpected recovery evidence in ' + path)",
+        ]
+    )
+    compose("exec", "-T", "app", "python", "-c", code, env=env)
+    return kind
+
+
+# Observe the real CLI at the ownership boundary before it removes its own resources.
+DRILL_AUDIT_CODE = """
+import json
+import os
+import runpy
+import sys
+from scripts.recovery_resources import Attempt
+
+cleanup = Attempt.cleanup
+def observe(self, engine):
+    print('Drill receipts: ' + json.dumps({
+        'nonce': self.plan.nonce,
+        'roles': list(self.receipts),
+        'volumes': [receipt.volume for receipt in self.receipts.values()
+                    if receipt is not None and receipt.volume is not None],
+        'target': self.target_identity,
+    }), flush=True)
+    cleanup(self, engine)
+Attempt.cleanup = observe
+if 'HEALTHOS_SMOKE_DRILL_OPTIONS' in os.environ:
+    assert sys.argv[1:4] == ['-m', 'scripts.restore_archive', 'drill']
+    sys.argv[1:3] = []
+    sys.argv[2:2] = json.loads(os.environ.pop('HEALTHOS_SMOKE_DRILL_OPTIONS'))
+runpy.run_module('scripts.restore_archive', run_name='__main__')
+"""
+
+
+def _drill_receipts(output):
+    (line,) = [line for line in output.splitlines() if line.startswith("Drill receipts: ")]
+    return json.loads(line.removeprefix("Drill receipts: "))
+
+
+def _encrypt_drill_fixture(data, output, env):
+    if output.suffix == ".age":
+        recipient = subprocess.check_output(
+            ["age-keygen", "-y", str(SMOKE_KEY_FILE)], env=env, text=True, timeout=30
+        ).strip()
+        encrypt = ["age", "--recipient", recipient]
+    else:
+        encrypt = [
+            "gpg",
+            "--batch",
+            "--quiet",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase-file",
+            str(SMOKE_KEY_FILE),
+            "--symmetric",
+        ]
+    subprocess.run([*encrypt, "--output", str(output)], input=data, env=env, check=True, timeout=30)
+
+
+def _dump_drill_variant(env, target, options):
+    raw = subprocess.check_output(
+        [
+            DOCKER_COMMAND,
+            "exec",
+            target,
+            "pg_dump",
+            "-U",
+            "health",
+            "-d",
+            "health",
+            "--format=custom",
+            *options,
+        ],
+        cwd=ROOT,
+        env=env,
+        timeout=30,
+    )
+    if not raw.startswith(b"PGDMP"):
+        raise RuntimeError("The altered PostgreSQL archive is invalid")
+    return raw
+
+
+def _prepare_cli_mismatches(env, dump, install, target):
+    evidence, _ = _read_encrypted_pair(dump, env)
+    variants = {
+        "missing-table": ("--exclude-table=public.manual_measurements",),
+        "count-mismatch": ("--exclude-table-data=public.manual_measurements",),
+        "wrong-migration-head": (),
+    }
+    for label, options in variants.items():
+        if label == "wrong-migration-head":
+            _snapshot_probe(
+                target,
+                "health",
+                "UPDATE public.alembic_version SET version_num='synthetic_wrong_head'",
+                env,
+            )
+        raw = _dump_drill_variant(env, target, options)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest == evidence["dump_sha256"]:
+            raise RuntimeError("The altered PostgreSQL archive is identical to the original")
+        alternate = install / (label + ".dump" + dump.suffix)
+        paired = evidence | {"dump_sha256": digest, "dump_bytes": len(raw)}
+        _encrypt_drill_fixture(raw, alternate, env)
+        _encrypt_drill_fixture(json.dumps(paired).encode(), inventory_path(alternate), env)
+    unpaired = install / ("other.dump" + dump.suffix)
+    shutil.copyfile(install / ("missing-table.dump" + dump.suffix), unpaired)
+    shutil.copyfile(inventory_path(dump), inventory_path(unpaired))
+
+
+def _verify_cli_mismatch(env, alternate, cli, evidence, *, loaded):
+    output = _drill_command([*cli, "--", str(alternate)], env, wrapper=DRILL_AUDIT_CODE, expected=1)
+    receipt = _drill_receipts(output)
+    if {"release", "migrate"}.intersection(receipt["roles"]) or bool(receipt["target"]) != loaded:
+        raise RuntimeError(f"Recovery reached the wrong stage for {alternate.name}")
+    if loaded and receipt["target"][0] == evidence["source_system_identifier"]:
+        raise RuntimeError("Semantic negative reached the source database")
+    _require_drill_removed(env, receipt["nonce"], receipt["volumes"])
+    return verify_drill_health(env, result="failed", reason="inventory_invalid")["last_passed_at"]
+
+
+def verify_cli_inventory_mismatches(env, dump, install, previous_pass):
+    evidence, _ = _read_encrypted_pair(dump, env)
+    cli = [
+        *_drill_args(dump, install),
+        "--expect-source-system-identifier",
+        evidence["source_system_identifier"],
+    ]
+    for label in ("missing-table", "count-mismatch", "wrong-migration-head", "other"):
+        alternate = install / (label + ".dump" + dump.suffix)
+        passed = _verify_cli_mismatch(env, alternate, cli, evidence, loaded=label != "other")
+        if passed != previous_pass:
+            raise RuntimeError(f"The {label} case advanced the verified pass")
+
+
+def verify_default_make_drill(env, dump, install):
+    # Supply the smoke's disposable installation and image to the real Make CLI invocation.
+    binary = install / "python3"
+    binary.write_text(
+        f"#!{sys.executable}\nimport os, sys\nsys.path.insert(0, os.getcwd())\n{DRILL_AUDIT_CODE}",
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    cli = _drill_args(dump, install)[1:-2]
+    key_setting = "BACKUP_AGE_IDENTITY" if dump.suffix == ".age" else "BACKUP_KEY_FILE"
+    env = {
+        **env,
+        "PATH": str(install) + os.pathsep + env["PATH"],
+        "HEALTHOS_SMOKE_DRILL_OPTIONS": json.dumps(cli),
+        "HEALTHOS_RESTORE_FILE": str(dump),
+        "BACKUP_AGE_IDENTITY": "",
+        "BACKUP_KEY_FILE": "",
+        key_setting: str(SMOKE_KEY_FILE),
+    }
+    output = subprocess.check_output(
+        ["make", "--no-print-directory", "restore-drill"], cwd=ROOT, env=env, text=True, timeout=900
+    )
+    receipt = _drill_receipts(output)
+    volumes = receipt["volumes"]
+    if len(set(volumes)) != 2 or f"Attempt / Girişim: {receipt['nonce']}" not in output:
+        raise RuntimeError("Default drill did not identify its attempt and both keeper volumes")
+    _require_drill_removed(env, receipt["nonce"], volumes)
+
+
+# The smoke prepares a synthetic installer selection and tags its already-built release image.
+# The recovery command itself runs without build, pull or a live project's settings.
+class ColdSmoke:
+    def __init__(self, install, env, source_image):
+        self.install = install
+        self.project = "healthos-cold-smoke-" + secrets.token_hex(8)
+        self.image = self.project + "-app:latest"
+        self.owner = secrets.token_hex(32)
+        self.runtime = secrets.token_hex(32)
+        self.token = secrets.token_hex(32)
+        self.env = env
+        self.source_image = source_image
+        self.extra_volumes = {}
+        self.baseline_volumes = set()
+        self.owned_volumes = {}
+        host = env.get("DOCKER_HOST", "")
+        self.endpoint = (
+            ["--docker-host", host]
+            if host.startswith("unix://") and not env.get("DOCKER_CONTEXT")
+            else [
+                "--docker-context",
+                docker("context", "show", env=env, capture=True).stdout.strip(),
+            ]
+        )
+
+    @property
+    def base(self):
+        return self.install / "docker-compose.yml"
+
+    @property
+    def selection(self):
+        return [
+            "--install-dir",
+            str(self.install),
+            "--project",
+            self.project,
+            *self.endpoint,
+        ]
+
+    def write_env(self, files):
+        values = {
+            "COMPOSE_FILE": ":".join(map(str, files)),
+            "COMPOSE_PROJECT_NAME": self.project,
+            "COMPOSE_PATH_SEPARATOR": ":",
+            "POSTGRES_PASSWORD": self.owner,
+            "POSTGRES_APP_USER": APP_ROLE,
+            "POSTGRES_APP_PASSWORD": self.runtime,
+            "APP_UI_TOKEN": self.token,
+            "APP_PORT": self.port,
+            "HEALTHOS_SOURCES": "none",
+        }
+        (self.install / ".env").write_text(
+            "".join(f"{key}={value}\n" for key, value in values.items())
+        )
+        (self.install / ".env").chmod(0o600)
+
+    def prepare(self):
+        self.port = free_port()
+        self.baseline_volumes = set(
+            docker("volume", "ls", "--quiet", env=self.env, capture=True).stdout.splitlines()
+        )
+        self.install.mkdir(mode=0o700)
+        shutil.copyfile(ROOT / "docker-compose.yml", self.base)
+        self.write_env([self.base])
+        docker("image", "tag", self.source_image, self.image, env=self.env, capture=True)
+
+    def argv(self, dump, key):
+        return [
+            "into-empty",
+            *self.selection,
+            "--identity-file" if dump.suffix == ".age" else "--passphrase-file",
+            str(key),
+            "--",
+            str(dump),
+        ]
+
+    def compose(self, *args):
+        env = self.deployment_env()
+        try:
+            return docker(
+                "compose",
+                "--project-directory",
+                str(self.install),
+                "--project-name",
+                self.project,
+                *args,
+                env=env,
+                capture=True,
+            ).stdout
+        finally:
+            if args[0] in ("up", "run"):
+                self.record_compose_volumes()
+
+    def deployment_env(self):
+        # Shell selectors and source credentials must not override the cold installer file.
+        preserved = (
+            "HOME",
+            "PATH",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_CONFIG",
+            "GNUPGHOME",
+            "BACKUP_AGE_IDENTITY",
+            "BACKUP_KEY_FILE",
+        )
+        return {key: self.env[key] for key in preserved if key in self.env} | {
+            "COMPOSE_ENV_FILES": str(self.install / ".env")
+        }
+
+    def project_resources(self, kind):
+        command = ("--all", "--no-trunc") if kind == "container" else ()
+        return docker(
+            kind,
+            "ls",
+            *command,
+            "--filter",
+            f"label=com.docker.compose.project={self.project}",
+            "--quiet",
+            env=self.env,
+            capture=True,
+        ).stdout.splitlines()
+
+    def staged(self):
+        for identifier in self.project_resources("container"):
+            info = _inspect_owned(self.env, "container", identifier)
+            if info["Config"]["Labels"].get("org.healthos.recovery.role") == "postgres":
+                return info
+        raise RuntimeError("The cold command did not start its staged database")
+
+    def state(self):
+        from scripts.recovery_resources import state_root
+
+        return state_root(self.install.resolve()) / ("cold-" + self.project)
+
+    def receipt(self):
+        return json.loads((self.state() / "handoff.json").read_text())
+
+    def handoff(self, *args, expected=0, **selectors):
+        env = {
+            key: value
+            for key, value in self.env.items()
+            if not key.startswith(("COMPOSE_", "DOCKER_", "BUILDX_"))
+        }
+        return _drill_command(
+            ["check-handoff", *self.selection, *args], env | selectors, expected=expected
+        )
+
+    def open_postgres(self):
+        receipt = self.receipt()
+        self.write_env(receipt["files"])
+        backup_config = self.install / "example-backup.conf"
+        backup_config.write_text(
+            f"COMPOSE_PROJECT_NAME={self.project}\nCOMPOSE_FILE={':'.join(receipt['files'])}\n"
+        )
+        backup_config.chmod(0o600)
+        checks = ["--backup-config", str(backup_config)]
+        self.handoff(*checks)
+        self.handoff("--action", "start-postgres", expected=2, COMPOSE_ENV_FILES="/unused/stale")
+        try:
+            self.handoff("--action", "start-postgres")
+        finally:
+            self.record_compose_volumes()
+        identifier = self.compose("ps", "--quiet", "postgres").strip()
+        self.handoff(*checks, "--running")
+        return identifier
+
+    def record_volume(self, name, identity=None, *, compose_key=None):
+        if name in self.baseline_volumes:
+            return
+        result = docker("volume", "inspect", name, env=self.env, capture=True, check=False)
+        if result.returncode:
+            return
+        current = json.loads(result.stdout)[0]
+        labels = current.get("Labels") or {}
+        if compose_key and labels.get("com.docker.compose.volume") != compose_key:
+            return
+        if identity is None or all(current[key] == value for key, value in identity.items()):
+            self.owned_volumes.setdefault(name, current)
+
+    def record_compose_volumes(self):
+        prefix = self.project + "_"
+        for name in self.project_resources("volume"):
+            key = name.removeprefix(prefix)
+            if name.startswith(prefix) and key in (
+                "plugin_code",
+                "plugin_state",
+                "plugin_secrets",
+                "plugin_socket",
+                "postgres_data",
+                "plugin_credential",
+                "caddy_data",
+                "caddy_config",
+            ):
+                self.record_volume(name, compose_key=key)
+
+    def record_volumes(self):
+        if (self.state() / "handoff.json").is_file():
+            for item in self.receipt()["storage"].values():
+                self.record_volume(item["Name"], item)
+        plugins = self.state() / "plugin-storage.json"
+        if plugins.is_file():
+            for item in json.loads(plugins.read_text())["storage"].values():
+                self.record_volume(item["Name"], item)
+        # A failed restore can retain both keepers before the handoff receipt is published.
+        for path in (self.state() / "attempts").glob("*.json"):
+            receipts = json.loads(path.read_text())["receipts"]
+            for role in ("pgdata", "helper"):
+                if (item := receipts.get(role)) and item["volume"]:
+                    self.record_volume(item["volume"])
+
+    def cleanup(self):
+        self.record_volumes()
+        for identifier in self.project_resources("container"):
+            docker("container", "rm", "--force", identifier, env=self.env, capture=True)
+        for identifier in self.project_resources("network"):
+            docker("network", "rm", identifier, env=self.env, capture=True)
+        for name, identity in self.owned_volumes.items():
+            result = docker("volume", "inspect", name, env=self.env, capture=True, check=False)
+            if not result.returncode and json.loads(result.stdout)[0] == identity:
+                docker("volume", "rm", name, env=self.env, capture=True)
+        docker("image", "rm", self.image, env=self.env, capture=True)
+        if self.state().is_dir():
+            shutil.rmtree(self.state())
+        try:
+            self.state().parent.rmdir()
+        except (FileNotFoundError, OSError):
+            pass
+
+
+COLD_PAUSE = """
+import sys
+import time
+from pathlib import Path
+from scripts import restore_archive as cli
+
+directory = Path(sys.argv.pop(1))
+original_spool = cli.spool_dump
+original_job = cli.Target.job
+
+def hold(*args):
+    (directory / "decrypt-paused").touch()
+    deadline = time.monotonic() + 120
+    while not (directory / "decrypt-resume").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("cold smoke barrier")
+        time.sleep(0.1)
+    return original_spool(*args)
+
+def observe(self, job, **kwargs):
+    if job.role not in ("disk", "reservation"):
+        identifier = self.check()
+        identity = self.sql(cli.PHYSICAL_SQL).strip()
+        with (directory / "job-identities").open("a") as out:
+            print(job.role, identifier, identity, sep="|", file=out)
+    return original_job(self, job, **kwargs)
+
+cli.spool_dump = hold
+cli.Target.job = observe
+raise SystemExit(cli.main())
+"""
+
+
+def _verify_cold_exclusion(target, pg):
+    import psycopg
+
+    network, endpoint = next(iter(pg["NetworkSettings"]["Networks"].items()))
+    if pg["HostConfig"]["PortBindings"]:
+        raise RuntimeError("Cold PostgreSQL published a port")
+    env = {**target.env, "PGPASSWORD": target.owner, "PGCONNECT_TIMEOUT": "3"}
+    probe = docker(
+        "run",
+        "--rm",
+        "--network",
+        network,
+        "--env",
+        "PGPASSWORD",
+        "--env",
+        "PGCONNECT_TIMEOUT",
+        pg["Image"],
+        "psql",
+        "-XAtw",
+        "-h",
+        endpoint["IPAddress"],
+        "-U",
+        "health",
+        "-d",
+        "health",
+        "-c",
+        "BEGIN; CREATE TABLE public.cold_cannot_write(value int); ROLLBACK;",
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if probe.returncode != 2 or "connection" not in probe.stderr.lower():
+        raise RuntimeError("Recovery network admitted a second PostgreSQL client")
+    try:
+        with psycopg.connect(
+            host=endpoint["IPAddress"],
+            user="health",
+            password=target.owner,
+            dbname="health",
+            port=5432,
+            connect_timeout=3,
+        ) as connection:
+            connection.execute("SELECT 1")
+    except psycopg.OperationalError as exc:
+        if exc.sqlstate is not None:
+            raise RuntimeError(
+                "Cold server reached PostgreSQL authentication from the host"
+            ) from exc
+    else:
+        raise RuntimeError("Cold PostgreSQL admitted the host client")
+
+
+def _run_paused_cold(target, dump, source):
+    argv = target.argv(dump, SMOKE_KEY_FILE)
+    with subprocess.Popen(
+        [sys.executable, "-c", COLD_PAUSE, str(target.install), *argv],
+        cwd=ROOT,
+        env=target.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 120
+            while not (target.install / "decrypt-paused").exists():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    _, errors = process.communicate(timeout=5)
+                    raise RuntimeError(f"Cold smoke did not reach its decrypt barrier: {errors}")
+                time.sleep(0.1)
+            pg = target.staged()
+            _verify_cold_exclusion(target, pg)
+            _drill_command(argv, target.env, expected=2)
+            _verify_competing_cold(target, argv)
+            _snapshot_probe(
+                source[0],
+                "health",
+                "BEGIN; CREATE TABLE public.cold_writer_probe(i int); ROLLBACK;",
+                target.env,
+            )
+            if _drill_database(target.env, source[0]) != source:
+                raise RuntimeError("Cold isolation changed the original database")
+            (target.install / "decrypt-resume").touch()
+            output, errors = process.communicate(timeout=300)
+            if process.returncode:
+                raise RuntimeError(f"Cold restore did not reach handoff: {errors}")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.communicate(timeout=90)
+    receipt = target.receipt()
+    if "Content evidence / İçerik kanıtı: verified" not in output or (
+        receipt["content"] != "verified" or receipt["plugin"] != "pending"
+    ):
+        raise RuntimeError("Cold result omitted its verified or pending outcomes")
+    jobs = (target.install / "job-identities").read_text().splitlines()
+    expected = "|".join([pg["Id"], *receipt["target"], "127.0.0.1"])
+    if [job.partition("|")[0] for job in jobs] != [
+        "release",
+        "role-check",
+        "migrate",
+        "role",
+        "verify",
+    ] or any(job.partition("|")[2] != expected for job in jobs):
+        raise RuntimeError("A privileged stage did not stay bound to the staged database")
+
+
+def _verify_competing_cold(target, argv):
+    # A separate installation directory exercises daemon occupancy without the original lock.
+    install = target.install / f"competing-{secrets.token_hex(4)}"
+    install.mkdir(mode=0o700)
+    shutil.copyfile(target.base, install / target.base.name)
+    dotenv = (target.install / ".env").read_text().replace(str(target.base), target.base.name)
+    (install / ".env").write_text(dotenv)
+    (install / ".env").chmod(0o600)
+    other = list(argv)
+    other[other.index("--install-dir") + 1] = str(install)
+    _drill_command(other, target.env, expected=2)
+
+
+def _verify_cold_plugins(target, dump, fixture, identifier):
+    expected, digests, secret = fixture
+    env = target.deployment_env()
+    args = (
+        "--action",
+        "restore-plugins",
+        "--identity-file" if dump.suffix == ".age" else "--passphrase-file",
+        str(SMOKE_KEY_FILE),
+    )
+    companion = dump.with_name(f"plugins-{dump.name}.tar{dump.suffix}")
+    frozen = _drill_database(env, identifier)
+    for path in (dump, companion):
+        original = path.with_suffix(".original")
+        path.rename(original)
+        try:
+            path.write_bytes(b"synthetic mismatched backup")
+            target.handoff(*args, expected=2)
+            if _drill_database(env, identifier) != frozen:
+                raise RuntimeError("Rejected plugin input changed the reopened archive")
+        finally:
+            original.replace(path)
+    target.handoff(*args)
+    plugins = target.state() / "recovery.plugins.yml"
+    target.extra_volumes = {
+        key: item["name"] for key, item in json.loads(plugins.read_text())["volumes"].items()
+    }
+    compose_plugin_recovery_probe.verify_restored_files(
+        env, target.project, target.extra_volumes, digests, secret
+    )
+
+    def query(db, sql):
+        return _snapshot_probe(identifier, db, sql, env).strip()
+
+    compose_plugin_recovery_probe.verify_restored_projection(query, expected, target="health")
+    files = [Path(path) for path in target.receipt()["files"]]
+    target.write_env([*files, plugins])
+    target.handoff("--running")
+    unsafe = target.install / "docker-compose.map.yml"
+    unsafe.write_text("services:\n  provision-app-role:\n    command: [false]\n")
+    target.write_env([*files, plugins, unsafe])
+    target.handoff("--action", "start-writers", expected=2)
+    target.write_env([*files, plugins])
+    model = json.loads(target.compose("config", "--format", "json"))
+    expected_storage = {
+        key: value["Name"] for key, value in target.receipt()["storage"].items()
+    } | target.extra_volumes
+    if any(model["volumes"][key].get("name") != value for key, value in expected_storage.items()):
+        raise RuntimeError("Plugin handoff changed the cold storage bindings")
+    _cold_replacement_backup(target, dump, frozen)
+    target.compose(
+        "up", "--no-start", "--no-deps", "--no-build", "--pull", "never", "app", "plugin-migrations"
+    )
+    _check_cold_plugin_mounts(target, expected_storage)
+
+
+def _cold_replacement_backup(target, dump, frozen):
+    scripts = target.install / "scripts"
+    scripts.mkdir()
+    for name in (
+        "backup.sh",
+        "backup_env.sh",
+        "backup_files.py",
+        "write_backup_status.py",
+        "plugin_volume_backup.py",
+    ):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    config = target.install / "example-backup.conf"
+    files = [*target.receipt()["files"], str(target.state() / "recovery.plugins.yml")]
+    config.write_text(
+        f"COMPOSE_PROJECT_NAME={target.project}\nCOMPOSE_FILE={':'.join(files)}\n"
+        f"BACKUP_KEY_FILE='{SMOKE_KEY_FILE}'\nBACKUP_MIN_FREE_MB=64\n"
+    )
+    try:
+        output = target.handoff(
+            "--action",
+            "backup",
+            "--backup-config",
+            str(config),
+            "--identity-file" if dump.suffix == ".age" else "--passphrase-file",
+            str(SMOKE_KEY_FILE),
+        )
+    finally:
+        target.record_compose_volumes()
+    replacement = Path(output.strip())
+    _check_encrypted_inventory(
+        replacement,
+        {"source_system_identifier": frozen[1][0]},
+        target.env,
+    )
+    companion = replacement.with_name(f"plugins-{replacement.name}.tar{replacement.suffix}")
+    if not companion.stat().st_size:
+        raise RuntimeError("Quiescent replacement backup omitted the private plugin volumes")
+
+
+def _check_cold_plugin_mounts(target, storage):
+    for service, keys in (
+        ("app", ("plugin_code", "plugin_state", "plugin_secrets")),
+        ("plugin-migrations", ("plugin_code", "plugin_credential")),
+    ):
+        identifier = target.compose("ps", "--all", "--quiet", service).strip()
+        inspected = _inspect_owned(target.env, "container", identifier)
+        bindings = {mount["Destination"]: mount.get("Name") for mount in inspected["Mounts"]}
+        if inspected["State"]["Status"] != "created":
+            raise RuntimeError("A writer started before the cold plugin checks finished")
+        for key in keys:
+            path = (
+                "/var/lib/healthos/plugin-helper"
+                if key == "plugin_credential"
+                else "/var/lib/healthos/plugins/" + key.removeprefix("plugin_")
+            )
+            if bindings.get(path) != storage[key]:
+                raise RuntimeError("Cold plugin container has an unexpected mount")
+
+
+def _cold_unsafe_override(target, dump, source):
+    before = _inspect_owned(target.env, "container", source[0])
+    argv = target.argv(dump, SMOKE_KEY_FILE)
+    override = target.install / "unsafe.yml"
+    address = next(iter(before["NetworkSettings"]["Networks"].values()))["IPAddress"]
+    override.write_text(
+        "services:\n  migrate:\n    environment:\n"
+        f"      DATABASE_URL: postgresql+asyncpg://health@{address}:5432/health\n"
+    )
+    _drill_command(
+        [
+            *argv[:-2],
+            "--compose-file",
+            str(target.base),
+            "--compose-file",
+            str(override),
+            *argv[-2:],
+        ],
+        target.env,
+        expected=2,
+    )
+    if target.project_resources("container") or target.state().exists():
+        raise RuntimeError("Unsafe explicit configuration mutated the cold target")
+    after = _inspect_owned(target.env, "container", source[0])
+    if (
+        before["State"]["StartedAt"] != after["State"]["StartedAt"]
+        or _drill_database(target.env, source[0]) != source
+    ):
+        raise RuntimeError("Unsafe explicit configuration changed the source")
+
+
+def _cold_admission_conflicts(target, dump):
+    argv = target.argv(dump, SMOKE_KEY_FILE)
+    bundled = target.base.read_bytes()
+    target.base.write_bytes(bundled + b"\n# synthetic local modification\n")
+    try:
+        _drill_command(argv, target.env, expected=2)
+    finally:
+        target.base.write_bytes(bundled)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", int(target.port)))
+        listener.listen()
+        _drill_command(argv, target.env, expected=2)
+    foreign = docker(
+        "container",
+        "create",
+        "--label",
+        "com.docker.compose.project=foreign-cold-fixture",
+        "--label",
+        f"com.docker.compose.project.working_dir={target.install}",
+        target.image,
+        "/bin/false",
+        env=target.env,
+        capture=True,
+    ).stdout.strip()
+    try:
+        before = _inspect_owned(target.env, "container", foreign)
+        _drill_command(argv, target.env, expected=2)
+        if _inspect_owned(target.env, "container", foreign) != before:
+            raise RuntimeError("Cold admission changed the foreign deployment")
+    finally:
+        docker("container", "rm", foreign, env=target.env, capture=True)
+    if target.project_resources("container") or target.state().exists():
+        raise RuntimeError("Rejected admission left cold resources")
+
+
+def verify_new_machine_restore(env, dump, fixture):
+    identifier = compose("ps", "--quiet", "postgres", env=env, capture=True).stdout.strip()
+    source = _drill_database(env, identifier)
+    evidence_path = STATUS_DIR / "recovery-drill.json"
+    drill_evidence = evidence_path.read_bytes()
+    compose("--profile", "webhook", "pull", "caddy", env=env, capture=True)
+    with tempfile.TemporaryDirectory(prefix="cold-", dir=SMOKE_DRILL_DIR) as directory:
+        target = ColdSmoke(Path(directory) / "install", env, PROJECT_NAME + "-app:latest")
+        target.prepare()
+        try:
+            selected = Path(directory) / dump.name
+            companion = dump.with_name(f"plugins-{dump.name}.tar{dump.suffix}")
+            for path in (dump, inventory_path(dump), companion):
+                shutil.copyfile(path, selected.parent / path.name)
+            dump = selected
+            _cold_unsafe_override(target, dump, source)
+            _cold_admission_conflicts(target, dump)
+            _run_paused_cold(target, dump, source)
+            _verify_competing_cold(target, target.argv(dump, SMOKE_KEY_FILE))
+            reopened = target.open_postgres()
+            _assert_drill_matches(source, _drill_database(env, reopened))
+            if target.receipt()["source"] != source[1][:2]:
+                raise RuntimeError("Cold receipt does not identify the selected source")
+            if (
+                evidence_path.read_bytes() != drill_evidence
+                or (target.install / "backup-status" / "recovery-drill.json").exists()
+            ):
+                raise RuntimeError("Cold recovery wrote monthly drill evidence")
+            # Verify the staged helper credential after the ordinary PostgreSQL server reopens.
+            target.compose("run", "--rm", "--no-deps", "--pull", "never", "provision-app-role")
+            _verify_cold_plugins(target, dump, fixture, reopened)
+        finally:
+            target.cleanup()
+    print("New-machine recovery proved isolation, exact storage handoff and cold plugin replay.")
+
+
+def verify_backup_restore(env, *, owned_drill=False):
     if (bash := BASH) is None:
         raise RuntimeError("Bash is required for backup and restore")
     tables = frozen_tables(env)
+    source_id = compose("ps", "--quiet", "postgres", env=env, capture=True).stdout.strip()
+    system_id, database = (
+        _snapshot_probe(
+            source_id,
+            "health",
+            "SELECT system_identifier::text, current_database() "
+            "FROM pg_catalog.pg_control_system()",
+            env,
+        )
+        .strip()
+        .split("|")
+    )
+    frozen_source = _drill_database(env, source_id) if owned_drill else None
+    expected_inventory = {
+        "source_system_identifier": system_id,
+        "source_database_name": database,
+        "alembic_heads": _snapshot_probe(
+            source_id,
+            database,
+            "SELECT version_num FROM public.alembic_version ORDER BY 1",
+            env,
+        ).splitlines(),
+        "tables": frozen_source[2] if frozen_source else _snapshot_counts(source_id, database, env),
+    }
     backup_env = {
         **env,
         **backup_key_env(),
@@ -1006,6 +2366,7 @@ def verify_backup_restore(env):
         raise RuntimeError(f"Expected one encrypted backup artifact; found {backup_files}")
     if (ROOT / backup_path).read_bytes()[:5] == b"PGDMP":
         raise RuntimeError("Backup artifact is an unencrypted pg_dump archive")
+    _check_encrypted_inventory(ROOT / backup_path, expected_inventory, backup_env)
     backup_status = json.loads((BACKUP_DIR / "last-backup-status.json").read_text("utf-8"))
     if backup_status.get("result") != "success":
         raise RuntimeError(f"Backup status file does not report success: {backup_status}")
@@ -1018,6 +2379,8 @@ def verify_backup_restore(env):
         capture_output=True,
     ).stdout
     verify_restore_counts(restore_report, tables)
+    if _snapshot_counts(source_id, "health_restore", env) != expected_inventory["tables"]:
+        raise RuntimeError("Scratch restore differs from the backed-up qualified table inventory")
     restored = compose(
         "exec",
         "-T",
@@ -1037,6 +2400,9 @@ def verify_backup_restore(env):
     if restored != "1":
         raise RuntimeError(f"Backup restore verification returned {restored!r}")
 
+    if frozen_source is not None:
+        verify_cold_drill_against_frozen_source(backup_env, ROOT / backup_path, frozen_source)
+        backup_env["HEALTHOS_SMOKE_DRILL_COMPLETE"] = "1"
     return backup_env
 
 
@@ -1169,6 +2535,15 @@ def verify_backup_failure(env, backup_env):
     check_backup_health(expected, env=env, attempts=30)
     compose("up", "--detach", "--force-recreate", "--wait", "app", env=env, capture=True)
     check_backup_health(expected, env=env)
+    if backup_env.get("HEALTHOS_SMOKE_DRILL_COMPLETE") == "1":
+        (dump,) = BACKUP_DIR.glob("health-*.dump.*")
+        install = SMOKE_DRILL_DIR / "recovery"
+        report = json.loads((STATUS_DIR / "recovery-drill.json").read_text())
+        previous_pass = report["kinds"]["backup_restore"]["last_passed_at"]
+        verify_drill_missing_and_invalid_inventory(backup_env, dump, install, previous_pass)
+        verify_cli_inventory_mismatches(backup_env, dump, install, previous_pass)
+        verify_default_make_drill(backup_env, dump, install)
+        verify_drill_health(env)
 
 
 def remove_run_images(env):
@@ -1190,12 +2565,59 @@ def remove_run_images(env):
         docker("image", "rm", *names, env=env, capture=True, check=False)
 
 
-def finish_smoke(env, cleanup_needed):
-    try:
-        cleanup_smoke(env, cleanup_needed)
-    finally:
-        if cleanup_needed:
-            remove_run_images(env)
+def finish_smoke(env, cleanup_needed, *, publish_manifest=False):
+    target = os.environ.get("HEALTHOS_SMOKE_MANIFEST") if publish_manifest else None
+    staged = None
+    with ExitStack() as stack:
+        try:
+            cleanup_smoke(env, cleanup_needed)
+            if target:
+                directory = stack.enter_context(
+                    tempfile.TemporaryDirectory(dir=Path(target).parent)
+                )
+                staged = Path(directory) / "manifest.json"
+            if publish_manifest:
+                write_smoked_image_manifest(env, target=str(staged) if staged else None)
+        finally:
+            if cleanup_needed:
+                remove_run_images(env)
+        if staged is not None and target is not None:
+            staged.replace(target)
+
+
+def remove_drill_state(install: Path) -> None:
+    """The drill keeps its journal in the operator's private state, keyed by installation."""
+    if not install.is_dir():
+        return
+    state = Path(
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from pathlib import Path; "
+                "from scripts.recovery_resources import state_root; "
+                "print(state_root(Path(sys.argv[1]).resolve(strict=True)))",
+                str(install),
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+    )
+    # Empty once every drill finished and cleaned up; anything left is reported, not removed.
+    for directory in (state / "attempts", state):
+        try:
+            directory.rmdir()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            print(
+                f"Recovery drill state left in {state} / Kurtarma tatbikatı durumu kaldı: {state}",
+                file=sys.stderr,
+            )
+            return
 
 
 def cleanup_smoke(env, cleanup_needed):
@@ -1210,6 +2632,7 @@ def cleanup_smoke(env, cleanup_needed):
     SMOKE_ENV_FILE.unlink(missing_ok=True)
     SMOKE_NO_ENV_FILE.unlink(missing_ok=True)
     SMOKE_KEY_FILE.unlink(missing_ok=True)
+    remove_drill_state(SMOKE_DRILL_DIR / "recovery")
     if SMOKE_DRILL_DIR.is_dir():
         if SMOKE_DRILL_DIR.resolve().parent != ROOT.resolve():
             raise RuntimeError("Refusing to remove a drill directory outside the workspace")
@@ -1231,18 +2654,14 @@ def cleanup_smoke(env, cleanup_needed):
             capture=True,
         )
         shutil.rmtree(SMOKE_DRILL_DIR, ignore_errors=True)
-    if STATUS_DIR.is_dir():
-        if STATUS_DIR.resolve().parent != ROOT.resolve():
-            raise RuntimeError("Refusing to remove status directory outside the workspace")
-        for name in ("status.json", ".writer.lock"):
-            (STATUS_DIR / name).unlink(missing_ok=True)
-        STATUS_DIR.rmdir()
     if BACKUP_DIR.is_dir():
         resolved_root = ROOT.resolve()
         resolved_backup = BACKUP_DIR.resolve()
         if resolved_backup.parent != resolved_root:
             raise RuntimeError("Refusing to remove a backup directory outside the workspace")
         for backup_file in resolved_backup.glob("health-*.dump*"):
+            if backup_file.suffix in {".age", ".gpg"} and backup_file.stem.endswith(".dump"):
+                inventory_path(backup_file).unlink(missing_ok=True)
             backup_file.unlink()
         (resolved_backup / "last-backup-status.json").unlink(missing_ok=True)
         # backup.sh status temporaries: .last-backup-status.json.tmp.XXXXXXXX
@@ -1250,6 +2669,20 @@ def cleanup_smoke(env, cleanup_needed):
         for status_file in resolved_backup.glob(".last-backup-status.json.tmp*"):
             status_file.unlink()
         resolved_backup.rmdir()
+    if STATUS_DIR.is_dir():
+        if STATUS_DIR.resolve().parent != ROOT.resolve():
+            raise RuntimeError("Refusing to remove status directory outside the workspace")
+        for name in (
+            "status.json",
+            ".writer.lock",
+            "recovery-drill.json",
+            "recovery-drill-active.json",
+            ".drill-writer.lock",
+        ):
+            (STATUS_DIR / name).unlink(missing_ok=True)
+        for temporary in STATUS_DIR.glob(".drill-????????"):
+            temporary.unlink()
+        STATUS_DIR.rmdir()
 
 
 if __name__ == "__main__":

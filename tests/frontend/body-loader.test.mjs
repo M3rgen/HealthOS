@@ -20,16 +20,18 @@ function environment(t, { observer = true, narrow = false, load } = {}) {
   const frames = new Map(), timers = new Map();
   let serial = 0, notify, connected = false, calls = 0, enabled = true, visible = true;
   const container = { dataset: {}, getClientRects: () => visible ? [{}] : [] };
-  const applied = { metrics: [], motion: [], figures: [], disposed: 0 };
-  const createBody = (element, motion, figure) => {
+  const applied = { metrics: [], motion: [], figures: [], poses: [], disposed: 0 };
+  const createBody = (element, motion, figure, pose) => {
     assert.equal(element, container);
     calls++;
     applied.motion.push(motion);
     applied.figures.push(`create:${figure}`);
+    applied.poses.push(`create:${pose}`);
     return {
       setBodyMetrics: value => applied.metrics.push(value),
       setMotion: value => applied.motion.push(value),
       setFigure: value => applied.figures.push(value),
+      setPose: value => applied.poses.push(value),
       dispose: () => applied.disposed++,
     };
   };
@@ -241,7 +243,7 @@ test('a restore after a failed import keeps the silhouette and does not retry', 
 
 test('the figure chosen before loading decides the one model created; later choices are forwarded', async t => {
   const env = environment(t);
-  assert.deepEqual(Object.keys(env.controller).sort(), ['setBodyMetrics', 'setFigure', 'updateMotion']);
+  assert.deepEqual(Object.keys(env.controller).sort(), ['setBodyMetrics', 'setFigure', 'setPose', 'updateMotion']);
   env.controller.setFigure('female');
   env.painted(); env.intersect(); await flush();
   assert.deepEqual(env.applied.figures, ['create:female']);
@@ -254,4 +256,20 @@ test('without a figure the male model is created', async t => {
   const env = environment(t);
   env.painted(); env.intersect(); await flush();
   assert.deepEqual(env.applied.figures, ['create:male']);
+});
+
+test('the pose chosen before loading is the one the model loads in; later choices are forwarded', async t => {
+  const env = environment(t);
+  env.controller.setPose('run');
+  env.controller.setPose('side');
+  env.painted(); env.intersect(); await flush();
+  assert.deepEqual(env.applied.poses, ['create:side']);
+  env.controller.setPose('walk');
+  assert.deepEqual(env.applied.poses, ['create:side', 'walk']);
+});
+
+test('without a pose the relaxed stance is created', async t => {
+  const env = environment(t);
+  env.painted(); env.intersect(); await flush();
+  assert.deepEqual(env.applied.poses, ['create:relaxed']);
 });

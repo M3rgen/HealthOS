@@ -120,7 +120,12 @@ async def load_chains(
     ``data_type``, and the spans of the linked and the given fingerprints (all spans of the
     data type when ``fingerprints`` is ``None``)."""
     chains = (await load_state(session, data_type)).chains
-    query = select(RawSourceSighting).where(RawSourceSighting.data_type == data_type)
+    # A total order: nothing that reads the spans can depend on the order rows come back in.
+    query = (
+        select(RawSourceSighting)
+        .where(RawSourceSighting.data_type == data_type)
+        .order_by(RawSourceSighting.fingerprint)
+    )
     if fingerprints is not None:
         wanted = sorted({*fingerprints, *(name for link in chains.links for name in link)})
         if not wanted:

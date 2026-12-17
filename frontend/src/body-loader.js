@@ -10,6 +10,7 @@ const FALLBACK_MS = 5000;
 /** @typedef {import('./body.js').BodyViewer} BodyViewer */
 /** @typedef {import('./body-metrics.js').BodyMetrics} BodyMetrics */
 /** @typedef {import('./body-metrics.js').Figure} Figure */
+/** @typedef {import('./pose-choice.js').Pose} Pose */
 
 /**
  * Waits for a paint and for the container to enter the viewport, then calls `start`.
@@ -66,7 +67,7 @@ function createViewportWait(container, { waiting, start }) {
 
 /**
  * @param {HTMLElement} container
- * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean, figure: Figure) => BodyViewer}>}} options
+ * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean, figure: Figure, pose: Pose) => BodyViewer}>}} options
  */
 export function setupBodyLoader(container, { getMotion, load = () => import('./body.js') }) {
   /** @type {BodyViewer | null} */
@@ -75,6 +76,8 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
   let metrics = null;
   /** @type {Figure} Until setFigure is called the male figure is shown. */
   let figure = 'male';
+  /** @type {Pose} Until setPose is called the relaxed stance is shown. */
+  let pose = 'relaxed';
   let started = false, disposed = false, failed = false;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const motion = () => getMotion() && !reduced.matches && !document.hidden && container.getClientRects().length > 0;
@@ -87,7 +90,7 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
     try {
       const { createBody } = await load();
       if (disposed) return;
-      body = createBody(container, motion(), figure);
+      body = createBody(container, motion(), figure, pose);
       if (metrics) body.setBodyMetrics(metrics);
       updateMotion();
     } catch {
@@ -95,10 +98,7 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
       container.dataset.modelFailed = 'true';
     }
   }
-  function onVisibility() {
-    updateMotion();
-    wait.startIfSeen();
-  }
+  const onVisibility = () => { updateMotion(); wait.startIfSeen(); };
   function arm() {
     wait.arm();
     document.addEventListener('visibilitychange', onVisibility);
@@ -137,6 +137,8 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
      * @param {Figure} value
      */
     setFigure(value) { figure = value === 'female' ? 'female' : 'male'; body?.setFigure(figure); },
+    /** Shows one of the five poses; called before the model has loaded, it loads in that pose. @param {Pose} value */
+    setPose(value) { pose = value; body?.setPose?.(pose); },
     updateMotion,
   };
 }

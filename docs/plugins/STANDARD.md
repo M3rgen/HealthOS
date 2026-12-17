@@ -1,7 +1,7 @@
 # HealthOS plugin authoring standard — version 1
 
 Status: API 1 is implemented in this source tree, including the SDK, authoring and operator
-commands, and local plugin API. Plugin installation has yet to ship in a HealthOS release.
+commands, and local plugin API. Plugin installation shipped in HealthOS 0.3.0.
 The compatibility range `0.3.0`–`0.4.0` is an example for manifest authors and makes no
 release commitment.
 
@@ -143,6 +143,7 @@ examples: the repository, commit and archive digest are placeholders.
 | `settings_schema` | no | Flat form schema described below; absence means no settings. |
 | `secrets` | no | List of secret descriptors; absence means `[]`. |
 | `public_receivers` | no | Up to 32 unique closed receiver descriptors; absence means `[]`. Operator endpoints and grants are never manifest fields. |
+| `read_source` | no | A single object with local `name`, TR/EN `purpose` (nonblank, up to 256 characters each) and `secret` naming a dedicated host-only secret. Requires `permissions.secrets = true` and routes or a registered read-effect Umay tool. |
 | `migrations.directory` | with migrations | Relative directory, e.g. `"migrations/versions"`. |
 | `migrations.head` | with migrations | Single target revision, e.g. `"p001"`, 1–32 alphanumeric/underscore characters. |
 | `frontend.module` | with frontend | Relative `.js` module, e.g. frontend/main.js in the plugin repository. |
@@ -161,6 +162,10 @@ lowercase identifiers and unique within their kind; the host qualifies them with
 Private webhook IDs retain the local identifier grammar (no underscores or consecutive
 hyphens) and the 64-character qualified-name limit. Public receiver handlers use the
 explicit handler grammar below; that exception requires a matching public descriptor.
+
+`read_source` carries a purpose and secret name for review. The operator supplies the URL
+separately after installation. Keep its secret separate from ordinary SDK-readable and
+receiver credentials. The read-source secret cannot be required for activation.
 
 HealthOS versions currently have either three or four numeric components. Compare integer
 components with a missing fourth component padded with zero; never use lexical comparison
@@ -366,7 +371,8 @@ The following snippets are independent bodies of `setup(ctx)` in separate plugin
 corresponding manifest `extensions` entries. `ctx` is the public `PluginContext` protocol.
 `call` is a `CallContext`. Metric callbacks, managed jobs and private routes expose
 the health capabilities described by `HealthCallContext`. Private read routes retain their
-read-only restrictions. All IDs below are local to the plugin. `ctx.settings` is a validated
+read-only restrictions. Read-effect Umay tools use `ReadToolContext`. All IDs below are local
+to the plugin. `ctx.settings` is a validated
 read-only snapshot; changes take effect on the next activation. The registrations are:
 
 ### Routes
@@ -393,6 +399,55 @@ is disabled, expose local setup and core-only recovery, and refuse plugin writes
 authentication is configured. Ordinary plugin routes remain private. Only the exact public
 receiver tuples below can use the dedicated public admission policy.
 
+### Operator-approved read source
+
+When an installed release has an active read-source grant, its GET callbacks and
+read-effect Umay tools receive
+`call.read_source_url` and an HTTP port accepting only `await call.http.request("GET", url)`.
+Check for the field before using it. Use the exact base and append an optional ASCII query
+of at most 2,048 encoded bytes. The base is a canonical HTTPS DNS name with a literal path
+and implicit port 443. HEAD, mutation routes, jobs, metrics, readers, setup, development
+callbacks and write-effect Umay tools do not receive this port.
+
+Installed Python and JavaScript plugins are trusted code. The separate Python process
+contains faults and provides no security boundary. Python code has the host's file and
+network access. JavaScript runs with the operator's dashboard session. A grant records the
+operator's explicit consent and helps honest plugins avoid accidental requests. Approving a
+source does not confine the plugin. Install only plugins you trust.
+
+The host supplies the endpoint-bound bearer and resolves DNS again for each request. It
+connects only to a numeric address it resolved and pinned at approval. All answers must pass
+the private-address and protected-stack checks. TLS trusts only the system certificate store
+(`SSL_CERT_FILE` and `SSL_CERT_DIR` are ignored), verifies the hostname and connected peer,
+and requires TLS 1.2 or later. An operator can add one private CA file for read sources alone
+with `HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE`
+([configuration](../reference/config.md#private-ca-for-a-read-source)); no other connection
+trusts it, and a refused file stops source reads instead of falling back. Each request uses a fresh connection, with no redirects,
+caller headers, body, retry, proxy or cache. Only a successful 200 body and a safe content
+type reach the callback. The full exchange, including DNS and authorization, has at most
+five seconds or the callback's remaining time, whichever is shorter. The body limit is
+1 MiB. Failures use fixed codes and no upstream error body.
+
+The read-source port was added on 3 December 2026 and no released plugin uses it yet.
+`response.headers["content-type"]` is `media-type` or `media-type; charset=token`, with
+exactly one space after the semicolon. `media-type` is one of `application/json`,
+`application/octet-stream`, `text/csv` or `text/plain`. A missing or unsupported media type
+becomes bare `application/octet-stream`. The charset token uses lowercase ASCII letters,
+digits and the HTTP token punctuation `` !#$%&'*+-.^_`|~ ``. Quoted values can supply a token
+after unquoting. Other parameters are omitted. For a header accepted by HTTP framing, an
+absent charset, malformed parameters such as duplicate charsets or a quoted control
+character, or a Content-Type value longer than 4,096 bytes leaves the bare media type. The
+body reaches the plugin as bytes so the plugin can decide whether and how to decode it.
+
+The deployment must provide a host-owned `HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY` file before
+an operator can approve a source. The JSON file contains `services` (protected names and
+aliases mapped to numeric addresses) and `networks` (private stack CIDRs). Include the
+configured database and bridge endpoints, host gateway, and any sibling service aliases.
+Confirm the inventory against the actual container network before enabling it and keep it
+current with topology changes. The host also reads its interface, route and resolver
+addresses. Missing or invalid inventory prevents reads. The application requires no
+container-inspection privileges for this feature.
+
 ### Local operator HTTP API
 
 This tree implements the private API under `/api/plugins`. The table abbreviates paths below
@@ -404,12 +459,13 @@ same marker. A receiver's delivery token grants no dashboard access.
 | --- | --- |
 | Check local setup | `GET /setup` returns whether authentication is configured. |
 | Inspect the installation | `GET /api/plugins` returns safe-mode and installation status. `GET /<id>/releases/<version>` reads a retained release. |
-| Browse catalog | `GET /catalog` shows the retained snapshot and its age. `POST /catalog/refresh` requests a refresh. |
+| Browse catalog | `GET /catalog` shows the retained snapshot and its age. `POST /catalog/refresh` requests a refresh. A catalog that contradicts accepted history returns 409 with its reason: `changed_release_history` (a published version was changed or removed), `lost_entry_history`, `lost_security_history`, `catalog_rollback` (lower generation, or other bytes at the same generation) or `future_catalog` (dated ahead of this clock). |
 | Review a version | `POST /<id>/preflight` with `{"version":"1.2.3"}` returns the verified manifest, receiver disclosures, configuration requirements, an expiring handle and, when comparing distinct releases, a server-calculated `changes` object. |
 | Configure or cancel a preview | Pass the handle in `X-HealthOS-Candidate` on settings and secret requests or `DELETE /<id>/preflight`. The draft belongs to the initiating session. |
 | Apply an action | `POST /<id>/install`, `/update` or `/enable` with `handle` and `idempotency_key`. Disable and remove under the same ID take only `idempotency_key`. Poll `GET /operations/<operation_id>` for the outcome, including a pending restart. |
 | Edit configuration | `GET /<id>/settings` reads settings and secret presence. `PUT` settings with a `values` object. Use `PUT` or `DELETE /<id>/secrets/<name>` to set or clear a secret. `POST /<id>/secrets/<name>/generate` returns the generated token once. |
 | Manage a receiver | `GET /<id>/receivers/<handler>` shows readiness and, when available, a confirmation. Pass it to `POST /<id>/receivers/<handler>/grant` in the same session. Use `POST /<id>/receivers/<handler>/revoke` to withdraw approval. |
+| Manage a read source | `GET /<id>/settings/read-source` shows the saved URL, approval, generation, release digest, descriptor, credential presence and review confirmation. `PUT` saves `endpoint`, `generation` and `release_sha256`. `POST /<id>/settings/read-source/grant` requires those fields and the short-lived `confirmation` from the same browser session. `POST /<id>/settings/read-source/revoke` requires the generation and release digest. |
 | Inspect transfers | `GET /<id>/receiver-status` shows active progress, recent imports and source metadata. `GET /<id>/operations/<operation_id>` reads one transfer. A plugin may separately declare its own `/status` route. |
 | Send or download | Configure the sender through `POST /<id>/senders/<sender>/enable` or `/revoke`. Use `POST /<id>/send/<sender>` with a stable `Idempotency-Key` for a retryable manual request. `POST /<id>/exports/<exporter>` downloads the selected data. |
 | Purge retained state | Review `POST /<id>/purge/preview` and pass its confirmation to `DELETE /<id>/purge` in the same session. |
@@ -419,6 +475,12 @@ take effect when the selected release activates. Deleting a draft secret overrid
 the inherited credential, if present. Rotate an adopted secret at its owner-selected source.
 The comparison uses the retained installed declaration and the verified candidate declaration.
 If the installed declaration cannot be read, preflight returns `installed_manifest_unavailable`.
+
+Read-source controls require an authenticated browser session. The usual write marker,
+origin and Host checks apply. Inspection never probes the destination. Approval resolves
+the address set without an HTTP request. To set or remove the source credential on the
+existing secret route, pass the current review confirmation in a quoted `If-Match` header.
+The host checks that it matches the exact saved endpoint and generation.
 
 ### Sources and archival writing
 
@@ -629,7 +691,13 @@ Use `call.health.daily("resting_bpm" | "hrv_ms" | "steps" | "spo2", window=windo
 `call.health.sleep_sessions(window=window)` or
 `call.health.coverage(metric, window=window)`. All accept `contract_version=1`.
 `CivilWindow(first, until, timezone)` takes ISO civil dates and an IANA timezone. The first
-day is inclusive and the until day exclusive. A local day can span 23 or 25 hours. A
+day is inclusive and the until day exclusive. **Known limit (plugin API 1):** routes, jobs and
+Umay tools do not receive the installation's selected timezone; only the page has it, as
+`host.timezone`. Take the zone as an explicit request or tool argument (the page can pass
+`host.timezone`), and refuse a call without one, for example with a `timezone_required` error,
+instead of assuming UTC or the server's zone. A Umay tool gets the zone only if the model
+passes it, so say in the tool description that it is required. Adding the zone to the call
+context would change the SDK contract and is deferred. A local day can span 23 or 25 hours. A
 window can contain today's partial day, with a maximum of 31 days and no future days.
 Each call uses its own read-only transaction (PostgreSQL REPEATABLE READ READ ONLY).
 `cutoff_at` is the host's UTC time as that transaction opens. Successive calls can see
@@ -660,6 +728,20 @@ source-precedence policy for all of its reads.
   window. `value` is the estimated seconds asleep. The same day can have several
   sessions and they can overlap, so their sum can differ from the dashboard daily total.
   Coverage counts each wake day with a measured session once.
+- HealthOS 0.3.0.1 first accepts `sleep_sessions(window=window, include_roles=True)`.
+  With the flag, `role` is `main` or `additional`, following the dashboard's choice for
+  that wake day. Each row repeats `main_by`, which is `rule` for automatic selection,
+  `user` for a manual choice and null when there is no main session. For records tied in
+  every field the rule compares, it assigns the main role to one record deterministically.
+  The plugin can identify that record by its session ID and evidence. The wire omits
+  both fields by default and the SDK decodes them as null. Older hosts refuse the flag
+  as an unknown request field through the worker protocol. The SDK propagates that
+  failure and plugins that require roles must treat it as roles unavailable.
+  Roles are part of the opted-in receipt members and their input digest. Cite `page.ref`
+  when the calculation uses the wake day's assignment across sessions. Session IDs
+  and evidence IDs stay the same when the choice changes.
+  A metric published from a role-aware page stores those roles in its input record.
+  On hosts older than 0.3.0.1, summary history remains readable and full history fails to decode.
 - Each response carries its contract version, metric, window, cutoff, reader scope,
   source-precedence policy, coverage and top-level receipt. The scope lists archives
   actually called in reader order plus skipped archives and reasons. Core readers use the
@@ -690,9 +772,10 @@ source-precedence policy for all of its reads.
   Other measures have no combined read in this version. `oxygen_saturation` is a
   projection type. Combined reads return `unsupported_metric` for that name.
 
-Health methods are available in metric callbacks, managed jobs and private routes.
+Health methods are available in metric callbacks, managed jobs, private routes and
+read-effect Umay tools.
 Setup, lifecycle hooks, source readers, event subscribers, imports, receivers, exporters,
-senders and Umay tools do not receive them. A refresh inherits these restrictions across
+senders and write-effect Umay tools do not receive them. A refresh inherits these restrictions across
 nested metric callbacks. In a restricted refresh, health reads and metric history return
 `read_context_unavailable` while legacy metric publications remain available. The manifest
 must declare `health_data` as `read` or `write`. A call with `none` returns
@@ -991,7 +1074,7 @@ preserved.
 `call.metrics.history(local_id, *, window=None, limit=20, cursor=None, detail="full")`
 returns a page in descending ID order for the verified owner. A civil window filters to
 versions of that exact window, with the latest version first. It requires `read` or
-`write` and the same callback contexts as health reads. Up to 64 items fit on a page.
+`write` in a metric callback, managed job or private route. Up to 64 items fit on a page.
 Use `next_cursor`, the last delivered
 identity as a positive decimal string of at most 20 digits, to continue. Full pages are
 bounded at 256 KiB. Summary pages are bounded at 64 KiB and keep input digests and counts
@@ -1016,11 +1099,27 @@ are `plg_<namespace>__<name>_<tool>` with hyphens encoded as underscores, total 
 characters. Registry and host reject collisions or overlong names.
 
 Tools reuse the ephemeral Umay session, concurrency/cancellation limits and transfer receipts.
-Only enabled plugin tools are added to a specific thread's immutable tool catalog and bridge
-policy/probe digest. A new thread is needed after enable/update. No persistent memory,
-chat relocation, arbitrary shell bridge tools or weakened bridge allowlist. Plugin tool
-outputs and descriptions can reach OpenAI; the interface must disclose that, without claiming
-all plugin processing is local. Tools declare `effect="read"` (default) or `effect="write"` at registration.
+Descriptions of enabled plugin tools enter the thread's immutable catalogue sent to OpenAI
+through the optional bridge. The catalogue binds the bridge policy/probe digest. A new thread
+is needed after enable/update. No persistent memory, chat relocation, arbitrary shell bridge
+tools or weakened bridge allowlist. The interface must disclose transfers to OpenAI.
+Tools declare `effect="read"` (default) or `effect="write"` at registration.
+
+A read-effect tool uses `ReadToolContext`, with settings, read-only DB transactions,
+archive queries, managed work and the selected daily, sleep session and coverage reads
+described above. Health reads use the calling release, selected sources, callback deadline
+and route health budgets. Metric history and refresh, enqueueing jobs, archive append and
+secret reads are unavailable. With an active source grant, `ApprovedReadTool` adds the
+approved base and the bounded GET port. The host adds the source credential to that GET
+and excludes it from the tool context and result.
+
+During a user-started turn, read tools run without per-call confirmation. Their
+results go to OpenAI and can include selected health data and exact external intervals or
+labels, within the 64 KiB serialized result limit. OpenAI's terms govern retention.
+Accessing a plugin route alone never starts a provider turn. The in-memory receipt shows
+the tool name, outcome, destination and response byte count after handoff to the bridge.
+The operational log records numeric totals only. [Transfer receipts](../UMAY_TRANSFER.md)
+
 Exporting, sending or changing settings requires a guarded core confirmation showing the
 exact tool, normalized arguments and destination. Store a single-use server grant bound to
 their digest, session, thread, catalog and operation, expiring after 120 seconds. Consume it
@@ -1138,6 +1237,18 @@ and explicit removal; never returns secret contents. Import tokens are shown onc
 explicit generation. Settings reads return validated non-secret data; audit records changed
 key names only. A settings/secret change has its own audit event as well as lifecycle events.
 Removal retains both; a separate explicit cleanup decision is required to erase retained data.
+
+The read-source credential uses its own private file namespace, with an endpoint digest and
+installed-release binding. The host's management API accepts operator input and reports
+credential presence only. The host attaches the bearer on its approved request path, excludes
+it from SDK secret reads and provides no generation or readback action. Editing the endpoint
+invalidates approval and clears the credential binding. A release change or retirement
+invalidates authorization and the stored bearer: after an update the operator enters the bearer
+again and approves the source again
+([configuration](../reference/config.md#plugin-read-sources)). The configuration table retains the URL, digests, generation and
+approved numeric addresses. The append-only audit records approval, revocation and
+invalidation using the hostname and administrative metadata. Requests, responses and
+credentials are excluded from that audit.
 
 Core records installed versions, desired/current state, registry and digest evidence, operation
 progress and an append-only audit of install, update, enable, disable and removal, including
@@ -1409,6 +1520,20 @@ from the selected provider. The test host checks the full ID set and accepts
 The test host issues the receipts and `host.metric(...)` resolves a prepared result so the
 test can inspect its validated inputs. The test host charges delivered rows and encoded
 bytes against the same metric input limits as production. The fake host has no durable history.
+
+`await host.read_tool(local_id, arguments)` runs a read-effect Umay tool and applies the host's
+evidence refusal after its JSON and 64 KiB checks. For the same issued evidence and an otherwise
+valid plain-JSON result within that budget, a result that contains a record ID, its digest, a set
+digest or a sleep session ID issued by this call's health reads (in any letter case, also inside
+a longer string) is returned as the same fixed refusal
+`{"code": "plugin_result_evidence_refused", ...}` that installed HealthOS sends Umay instead of
+the result. `read_tool` returns that reply and does not raise, so the test must check the reply.
+Passing the kit does not guarantee acceptance after installation: the worker's result codec has
+checks the kit does not run, for example on dictionary subclasses. Summarise evidence instead of
+echoing it: counts, dates, values, `complete` or the per-call `ref`. Install the kit and the
+HealthOS wheel from the same checkout together
+(`python -m pip install --force-reinstall . ./plugin_testkit`); the kit refuses to import beside a
+host build that lacks the helpers it uses.
 
 Run `pytest -q` in a separately prepared developer environment. Cover failed setup/start/stop,
 missing settings/secrets, compatibility, repeated/concurrent deliveries, restart recovery,

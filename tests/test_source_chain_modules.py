@@ -245,3 +245,33 @@ async def test_persisted_premises_evidence_and_refutations_keep_their_meaning(se
         assert len((await session.scalars(select(RawSourceChain))).all()) == 2
         assert len((await session.scalars(select(RawSourcePair))).all()) == 3
         assert len((await session.scalars(select(RawSourceChainEvent))).all()) == 1
+
+
+async def test_sightings_load_in_fingerprint_order_whatever_the_row_order(sessions):
+    """Round 11 (review N2): ``load_chains`` returns a data type's sightings in fingerprint
+    order, a total order (fingerprints are unique within a data type), so the reconciler, owner
+    decisions, deletions and both device reads iterate the spans alike on every database. The
+    order is in the statement itself, not left to the storage engine's row order."""
+    names = ["f0" * 32, "0f" * 32, "8a" * 32]
+    statements: list[str] = []
+    engine = sessions.kw["bind"].sync_engine
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if "raw_source_sightings" in statement and statement.lstrip().startswith("SELECT"):
+            statements.append(" ".join(statement.split()))
+
+    async with sessions() as session:
+        for name in names:  # Written out of order, one row at a time.
+            span = source_chain_evidence.Span(T0, T0, "band", name[:4], True, newest=T0)
+            await repository.write_spans(session, HEART.name, {name: span}, T0)
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            every = await repository.load_chains(session, HEART.name)
+            some = await repository.load_chains(session, HEART.name, [names[0], names[1]])
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+    assert list(every.spans) == sorted(names)
+    assert list(some.spans) == sorted(names[:2])
+    sighting_reads = [s for s in statements if "FROM raw_source_sightings" in s]
+    assert len(sighting_reads) == 2
+    assert all(s.endswith("ORDER BY raw_source_sightings.fingerprint") for s in sighting_reads)

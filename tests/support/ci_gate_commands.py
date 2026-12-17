@@ -14,19 +14,42 @@ REQUIRED_COMMANDS = {
     "verify": (
         r"uv lock --check$",
         r"uv sync --frozen --extra dev$",
+        r"python tests/support/sqlite_engine\.py$",
         r"make test-clock-preflight$",
         r"ruff check \.$",
         r"ruff format --check \.$",
-        r"make coverage-security$",
-        r"make test-postgres$",
-        r"cp \.coverage \.test-tmp-ci-coverage/\.coverage\.sqlite$",
-        r"cp \.coverage \.test-tmp-ci-coverage/\.coverage\.postgres$",
-        r"make ci-coverage-report$",
         r"alembic upgrade head$",
         r"alembic check$",
         r"python scripts/verify_configuration\.py$",
         r"pyright$",
         r"docker compose --env-file \.env\.example config --quiet$",
+    ),
+    # The suites, in shards (scripts/ci_shards.py); each shard keeps its coverage data.
+    "unit": (
+        r"uv sync --frozen --extra dev$",
+        r"python tests/support/sqlite_engine\.py$",
+        r"make coverage-shard$",
+        r'cp \.coverage "\$HEALTHOS_TEST_SHARD_DIR/coverage\.data"$',
+    ),
+    "postgres_integration": (
+        r"uv sync --frozen --extra dev$",
+        r"python tests/support/sqlite_engine\.py$",
+        r"sudo apt-get install --yes --no-install-recommends postgresql-client-17$",
+        r"sudo apt-get install --yes --no-install-recommends age$",
+        r"make test-postgres-integration$",
+        r'cp \.coverage "\$HEALTHOS_TEST_SHARD_DIR/coverage\.data"$',
+    ),
+    "postgres_unit": (
+        r"uv sync --frozen --extra dev$",
+        r"python tests/support/sqlite_engine\.py$",
+        r"sudo apt-get install --yes --no-install-recommends postgresql-client-17$",
+        r"make test-postgres-unit$",
+        r'cp \.coverage "\$HEALTHOS_TEST_SHARD_DIR/coverage\.data"$',
+    ),
+    # Completeness of the shards, then every coverage floor (Makefile ci-coverage-report).
+    "coverage": (
+        r"uv sync --frozen --extra dev$",
+        r"make ci-coverage-report$",
     ),
     "bridge_boundary": (
         r"uv sync --frozen --extra dev$",

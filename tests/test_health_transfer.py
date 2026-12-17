@@ -81,6 +81,10 @@ async def test_empty_actions_match_exact_wire_result_and_do_not_count_placeholde
         None if action == "inventory" else {"first": str(DAY), "last": str(DAY)}
     )
     assert call["timezone"] == "UTC"
+    if action == "daily":
+        assert len(result["selection_key"]) == 16
+        assert "selection_key" in call["fields"]
+        assert result["selection_key"] not in json.dumps(call)
     await complete(chat)
     assert receipts(socket)[-1]["status"] == "completed"
 
@@ -204,7 +208,7 @@ async def test_daily_includes_legacy_charts_definitions_and_profile_before_windo
     result, success = await tool(chat, bridge, {"action": "daily", **QUERY})
     assert success and result == actual_reads[-1]
     call = receipts(socket)[-1]["calls"][0]
-    assert call["counts"] == dict(zip(COUNT_KEYS, (0, 1, 1, 2, 5, 5, 0), strict=True))
+    assert call["counts"] == dict(zip(COUNT_KEYS, (0, 1, 1, 2, 7, 5, 0, 0), strict=True))
     assert call["requested"] == {"first": str(DAY), "last": str(DAY)}
     assert call["data_dates"] == {"first": str(DAY - timedelta(days=20)), "last": str(DAY)}
     assert call["profile_dates"] == {
@@ -347,7 +351,7 @@ async def test_sleep_evidence_and_repeated_old_manual_profile_are_representation
     )
     assert result == actual_reads[-1]
     call = receipts(socket)[-1]["calls"][0]
-    assert call["counts"] == dict(zip(COUNT_KEYS, (0, 1, 1, 0, 3, 3, 0), strict=True))
+    assert call["counts"] == dict(zip(COUNT_KEYS, (0, 1, 1, 0, 4, 4, 0, 0), strict=True))
     assert call["unique_source_records"] is None
     assert call["profile_dates"] == {
         "first": str(DAY - timedelta(days=20)),
@@ -530,3 +534,177 @@ async def test_browser_delivery_failure_still_logs_successful_bridge_send(actual
     assert chat.transfer.status == "disconnected"
     assert '"tool_calls": 1' in caplog.text
     assert SECRET not in caplog.text
+
+
+async def test_gps_page_receipt_contains_field_names_only(sessions, actual_reads, caplog):
+    """Track sections count rows and coordinate rows; no value, tag or cursor reaches the
+    receipt, the log or the browser's health_transfer frame (P12a)."""
+    import fit_factory
+
+    from app.services.providers.fit_import import import_fit_bytes
+
+    caplog.set_level(logging.INFO)
+    data = fit_factory.track_activity(700, pauses=((600, 900),), splits=(2_000,))
+    async with sessions.begin() as session:
+        await import_fit_bytes(session, data)
+    chat, socket, bridge = await started()
+    marked = {"action": "records", "archive_protocol": "bounded/1"}
+    listed, _ = await tool(
+        chat,
+        bridge,
+        marked | {"date_basis": "undated", "provider": "fit", "data_type": "garmin-fit-file"},
+    )
+    file_id = listed["records"][0]["payload"]["file_id"]
+    replies = {}
+    for section in ("track_summary", "samples", "laps", "events"):
+        replies[section], success = await tool(
+            chat, bridge, marked | {"file_id": file_id, "section": section}
+        )
+        assert success and replies[section]["available"] is True
+    await complete(chat)
+    receipt = receipts(socket)[-1]
+    listing_call, summary, samples, laps, events = receipt["calls"]
+    # Turns without a section keep the parent's receipt keys exactly.
+    assert list(listing_call["counts"]) == list(COUNT_KEYS)
+    assert [call["by_representation"] for call in (summary, samples, laps, events)] == [
+        {"track_summary": 1},
+        {"track_samples": 1},
+        {"track_laps": 1},
+        {"track_events": 1},
+    ]
+    columns = replies["samples"]["records"][0]["payload"]["columns"]
+    located = sum(
+        lat is not None or lon is not None
+        for lat, lon in zip(columns["latitude"], columns["longitude"], strict=True)
+    )
+    assert located == 700
+    rows = {
+        name: replies[name]["records"][0]["payload"]["row_count"] for name in ("laps", "events")
+    }
+    assert (summary["counts"]["track_rows"], summary["counts"]["location_rows"]) == (0, 1)
+    assert (samples["counts"]["track_rows"], samples["counts"]["location_rows"]) == (700, located)
+    assert (laps["counts"]["track_rows"], laps["counts"]["location_rows"]) == (rows["laps"], 0)
+    assert (events["counts"]["track_rows"], events["counts"]["location_rows"]) == (
+        rows["events"],
+        0,
+    )
+    assert "records[].payload.columns.latitude[]" in samples["fields"]
+    assert "records[].payload.summary.bounds[]" in summary["fields"]
+    assert not any(
+        "*" in path for call in (summary, samples, laps, events) for path in call["fields"]
+    )
+    assert all(call["data_dates"] for call in (summary, samples, laps, events))
+    # Values, tags and continuations stay out of the receipt, the browser frame and the log.
+    canaries = {
+        # Seven-decimal coordinates; short numbers such as heart rates would match byte counts.
+        *(
+            text
+            for value in columns["latitude"][:50] + columns["longitude"][:50]
+            if len(text := json.dumps(value)) >= 8
+        ),
+        file_id,
+        file_id.rsplit(".", 1)[-1],
+        replies["samples"]["records"][0]["evidence_id"].rsplit(".", 1)[-1],
+        "ap1.",
+    }
+    browser = json.dumps([item for item in socket.sent if item["type"] == "health_transfer"])
+    for canary in canaries:
+        assert canary not in browser and canary not in caplog.text, canary
+    *_, logged = [
+        json.loads(r.getMessage().removeprefix("Umay health transfer "))
+        for r in caplog.records
+        if r.getMessage().startswith("Umay health transfer ")
+    ]
+    assert set(logged) == {
+        "counts",
+        "tool_calls",
+        "failed_sends",
+        "by_provider",
+        "by_representation",
+        "response_bytes",
+        "chunk_bytes",
+        "track_rows",
+        "location_rows",
+    }
+    assert logged["track_rows"] == 700 + rows["laps"] + rows["events"]
+    assert logged["location_rows"] == located + 1
+    assert logged["by_representation"]["track_samples"] == 1
+
+
+async def test_track_receipt_dates_cover_every_delivered_time(sessions, actual_reads):
+    """Round 4 finding 6: an events page whose stored order is 5, 86,405 and 10 seconds sends
+    times on two UTC days; the receipt's data dates cover both, not only its first and last."""
+    import struct
+
+    import fit_factory
+
+    from app.services.providers.fit_import import import_fit_bytes
+
+    data = fit_factory.track_messages(fit_factory.track_points(30))
+    for offset, action in ((5, 1), (86_405, 0), (10, 1)):
+        data += b"\x03" + struct.pack("<IBB", fit_factory.STAMP + offset, 0, action)
+    async with sessions.begin() as session:
+        await import_fit_bytes(session, fit_factory.fit_file(data))
+    chat, socket, bridge = await started()
+    marked = {"action": "records", "archive_protocol": "bounded/1"}
+    listed, _ = await tool(
+        chat,
+        bridge,
+        marked | {"date_basis": "undated", "provider": "fit", "data_type": "garmin-fit-file"},
+    )
+    file_id = listed["records"][0]["payload"]["file_id"]
+    reply, success = await tool(chat, bridge, marked | {"file_id": file_id, "section": "events"})
+    assert success and reply["records"][0]["payload"]["columns"]["time"][-3:] == [5, 86_405, 10]
+    call = receipts(socket)[-1]["calls"][-1]
+    assert call["data_dates"] == {"first": "2026-11-01", "last": "2026-11-02"}
+
+
+@pytest.mark.parametrize(
+    "section, columns",
+    [
+        ("events", {"time": [0, 90, 180], "action": ["pause", "resume", "pause"]}),
+        ("laps", {"start_time": [0, 90], "time": [90, 180]}),
+        ("samples", {"time": [0, 90, 180]}),
+    ],
+)
+def test_track_receipt_dates_are_civil_dates_of_each_delivered_instant(section, columns):
+    """Round 5 item 6: each delivered instant becomes a civil date in the receipt's zone before
+    the extremes are taken. In St John's the 2006 fall-back makes UTC 02:29, 02:30:30 and
+    02:32 local Oct 28, 29 and 28: the receipt names both days."""
+    tag = "a" * 64
+    arguments = {
+        "action": "records",
+        "archive_protocol": "bounded/1",
+        "file_id": f"fit.00000000-0000-4000-8000-000000000001.{tag}",
+        "section": section,
+        "timezone": "America/St_Johns",
+    }
+    rows = len(next(iter(columns.values())))
+    page = {
+        "archive_protocol": "bounded/1",
+        "action": "records",
+        "records": [
+            {
+                "provider": "fit",
+                "data_type": "garmin-fit-file",
+                "start": "2006-10-29T02:29:00.000000Z",
+                "end": "2006-10-29T02:29:00.000000Z",
+                "source_timezone": None,
+                "evidence_id": f"raw.google.00000000-0000-4000-8000-000000000001.{tag}",
+                "representation": f"track_{section}",
+                "payload": {
+                    "first_index": 0,
+                    "row_count": rows,
+                    "total_rows": rows,
+                    "next_index": None,
+                    "time_origin": "2006-10-29T02:29:00.000000Z",
+                    "time_unit": "s",
+                    "units": {},
+                    "columns": columns,
+                    "withheld_columns": [],
+                },
+            }
+        ],
+    }
+    receipt = describe_result(arguments, page, True)
+    assert receipt["data_dates"] == {"first": "2006-10-28", "last": "2006-10-29"}

@@ -1,0 +1,36 @@
+@layer components {
+  .identity-rules-panel {
+    padding: 14px 20px;
+    min-width: 0;
+  }
+  .identity-rules-panel .panel-heading {
+    flex-wrap: wrap;
+  }
+  .identity-rules-panel h2 {
+    font-size: 1.125rem;
+  }
+  .identity-rules-panel table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+  }
+  .identity-rules-panel :is(th, td) {
+    padding: 4px;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+    text-align: start;
+  }
+  .identity-rules-panel thead th:first-child {
+    width: 60%;
+  }
+  .identity-rules-panel :is(thead, tbody) :is(th, td):nth-child(2) {
+    text-align: right;
+  }
+  .identity-rules-panel th[scope="row"] {
+    font-weight: normal;
+  }
+  .identity-rules-panel th[scope="rowgroup"] {
+    padding-top: 12px;
+  }
+}

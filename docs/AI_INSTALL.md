@@ -8,7 +8,7 @@ by step. People installing by hand should read [docs/INSTALL.md](INSTALL.md) (En
 The user typically started you with a prompt like:
 
 > Install HealthOS on this computer by following
-> https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any
+> https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md — ask me before any
 > step that needs admin rights or my accounts, and never delete data.
 
 **Language.** Talk to the user in the language they wrote to you in. If they write Turkish, ask
@@ -142,6 +142,11 @@ git rev-parse --show-toplevel 2>$null
   `--garmin-key-file` / `-GarminKeyFile` is given. It never changes a secret or `APP_ENV`
   (the Compose files set that), and never turns a source off. So on a re-run always pass the complete `--sources` list and the same mode,
   not only the source being added.
+- **Upgrading an existing installation?** A re-run of the installer keeps the release that is
+  checked out; it does not upgrade. If the checkout is at v0.3.0 and the user wants the newer
+  release, ask first, then follow
+  [Updating a v0.3.0 installation](INSTALL.md#updating) (its migration `0063` runs with the
+  services stopped), not only the installer.
 - **Architecture.** 64-bit x86 and 64-bit ARM are supported. `armv7l`, `armv6l`, `armhf` or
   `LONG_BIT` 32 means a 32-bit OS: stop and explain (see troubleshooting).
 - **Resources (guideline).** At least 2 GB RAM (4 GB on a Raspberry Pi for the first build) and
@@ -338,16 +343,16 @@ touch it: ask the user for another `--dir`. If `~/healtos` (the old name) is a c
 clone and run the installer there.
 
 ```sh
-git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git ~/healthos
+git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git ~/healthos
 cd ~/healthos
 ```
 
 ```powershell
-git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git "$env:USERPROFILE\healthos"
+git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git "$env:USERPROFILE\healthos"
 Set-Location "$env:USERPROFILE\healthos"
 ```
 
-The clone is pinned to the release (`--branch v0.3.0`), the same tag the installer clones by
+The clone is pinned to the release (`--branch v0.3.1`), the same tag the installer clones by
 itself (its default `--ref` / `-Ref` is its own release tag; `main` only with `--ref main`). Running the installer from inside the
 checkout is preferred over the `curl … | bash` and `irm … | iex` one-liners because you can read
 the script first.
@@ -511,8 +516,9 @@ Then tell the user:
 These need the user's accounts and browser. Explain each one, point at the documentation and
 offer to do the shell parts after they finish. Never ask for their account passwords.
 
-**Google Health (Fitbit, Pixel Watch).** Note first: as of October 2026 Google is not onboarding
-new Google Health API projects; real sync needs an eligible Google Cloud project.
+**Google Health (Fitbit, Pixel Watch).** You can create a new Google Cloud project for the
+Google Health API. Google Health scopes are restricted and require Google's review. HealthOS
+has not tested whether Google accepts a new project.
 
 1. The user follows Google's setup guide (https://developers.google.com/health/setup): links
    their account in the Google Health app, enables the API, adds themselves as a test user, adds

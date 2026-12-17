@@ -23,6 +23,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.support.host_clock import host_now
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.ps1"
 WINDOWS_DIR = ROOT / "deploy" / "windows"
@@ -1493,7 +1495,7 @@ def test_free_space_guard_refuses_before_writing(sandbox):
 
 def old_dumps(backups: Path, days: int) -> tuple[list[Path], list[Path]]:
     backups.mkdir(parents=True, exist_ok=True)
-    old = time.time() - days * 86_400
+    old = host_now().timestamp() - days * 86_400
     dumps = [
         backups / "health-20250101T000000Z.dump.age",
         backups / "health-20250102T000000Z.dump.gpg",
@@ -1747,3 +1749,59 @@ def test_register_tasks_replaces_old_task_names_in_a_dry_run(tmp_path: Path):
         line = f"[dry-run] Unregister-ScheduledTask \\HealtOS\\{old} (old name; replaced by \\HealthOS\\{new})"
         assert line in out
         assert out.index(f"Register-ScheduledTask \\HealthOS\\{new}") < out.index(line)
+
+
+def test_a_failed_compose_up_names_the_migration_log():
+    source = text(INSTALLER)
+    hint = source.split("docker compose up failed.", 1)[1].split("')", 1)[0]
+    assert "docker compose logs --tail=100 migrate" in hint
+    assert "docker compose logs --tail=100 app" in hint
+
+
+def test_the_bridge_warning_does_not_blame_login_alone():
+    source = text(INSTALLER)
+    warning = source.split("'The bridge did not start", 1)[1].split("-f (Join-Path", 1)[0]
+    assert '"codex login" is not done' in warning
+    assert "an older bridge is still running" in warning
+
+
+@needs_pwsh
+def test_an_existing_checkout_of_another_version_is_named(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[build-system]\nversion = "99"\n\n[project]\nname = "healthos"\nversion = "0.3.0"\n'
+        '\n[tool.example]\nversion = "98"\n',
+        encoding="utf-8",
+    )
+    result = run_installer_functions(
+        tmp_path,
+        f"$found = Get-CheckoutVersion '{repo}'\n"
+        'Write-Output "found=$found"\n'
+        "Write-Output (\"older=\" + (Get-CheckoutVersionNotice $found '0.3.1' 'C:\\hos'))\n"
+        "Write-Output (\"newer=\" + (Get-CheckoutVersionNotice '9.0.0' '0.3.1' 'C:\\hos'))\n"
+        "Write-Output (\"same=\" + (Get-CheckoutVersionNotice '0.3.1' '0.3.1' 'C:\\hos'))\n"
+        "Write-Output (\"bad=\" + (Get-CheckoutVersionNotice '1.0-rc1' '0.3.1' 'C:\\hos'))\n"
+        'Write-Output ("long=" + '
+        "(Get-CheckoutVersionNotice '0.3.1.202612171200' '0.3.1' 'C:\\hos'))\n"
+        f"$held = [System.IO.File]::Open('{repo / 'pyproject.toml'}', 'Open', 'ReadWrite', 'None')\n"
+        f"Write-Output (\"held=\" + (Get-CheckoutVersion '{repo}'))\n"
+        "$held.Dispose()\n"
+        "Write-Output (\"interim=\" + (Test-VersionOlder '0.3.1' '0.3.1.1'))\n"
+        "$script:InstallLang = 'tr'\n"
+        "Write-Output (\"tr=\" + (Get-CheckoutVersionNotice '0.3.0' '0.3.1' 'C:\\hos'))\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = output_values(result.stdout)
+    assert values["found"] == "0.3.0"
+    assert (
+        "builds and starts the checked-out 0.3.0 and does not change your code" in values["older"]
+    )
+    assert "git fetch --tags; git checkout v0.3.1" in values["older"]
+    assert "newer than this installer" in values["newer"] and "git checkout" not in values["newer"]
+    assert values["same"] == "" and values["bad"] == ""
+    # A part beyond Int32 and a file another program holds say nothing; neither stops the run.
+    assert values["long"] == "" and values["held"] == ""
+    assert values["interim"] == "True"
+    assert "derlenip ba" in values["tr"] and "C:\\hos\\install.ps1" not in values["tr"]
+    assert ".\\install.ps1'i oradan" in values["tr"]

@@ -12,10 +12,22 @@ import json
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, Text, and_, cast, literal, null, select, text, union_all
+from sqlalchemy import (
+    Select,
+    Text,
+    and_,
+    cast,
+    func,
+    literal,
+    literal_column,
+    null,
+    select,
+    text,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -29,6 +41,8 @@ from app.models.state import RawHealthData, RawJSON
 from . import current_heart, heart_projection
 
 HEART = "heart-rate"
+_FIRST = datetime.min.replace(tzinfo=UTC)
+_LAST = datetime.max.replace(tzinfo=UTC)
 # The cost model assumes cached index probes; on the production disk each probe of a
 # multi-gigabyte index is a random read, so only this read-only transaction forbids them.
 # Without parallel workers (a fetched cursor runs none anyway) 64 MB bounds each hash or sort;
@@ -66,6 +80,13 @@ def sample(raw_id: object, source_time: datetime, record: dict) -> list | None:
     # Hex preserves the original binary float, including signed zero, without
     # passing through Numeric(10,3) or JSONB's numeric canonicalization.
     return [str(raw_id), source_time.isoformat(), moment.isoformat(), bpm.hex(), platform]
+
+
+def visited(raw: Any, start: datetime, stop: datetime) -> tuple:
+    """The heart raw rows the fill visits in ``[start, stop)``: each gives its UTC hour a
+    packet, empty or not. A row without a start time (preserved, never normalized) is in no
+    window, as the trigger leaves it out too."""
+    return (raw.data_type == HEART, raw.source_start_time >= start, raw.source_start_time < stop)
 
 
 def rows(start: datetime, stop: datetime) -> Select:
@@ -116,10 +137,21 @@ def rows(start: datetime, stop: datetime) -> Select:
     )
     # Text: only counting payloads are decoded (``decode``), with the column type's own reader.
     payloads = select(wide.id, wide.source_start_time, literal(1), cast(wide.raw_json, Text)).where(
-        wide.data_type == HEART, wide.source_start_time >= start, wide.source_start_time < stop
+        *visited(wide, start, stop)
     )
     both = union_all(counting, payloads).subquery()
     return select(both).order_by(both.c.source_start_time, both.c.id, both.c.tag)
+
+
+async def packet_missing(session: AsyncSession) -> bool:
+    """Whether the UTC hour of some heart raw row has no packet (``hours`` gives every such
+    hour one, empty or not, so a filled projection has them all)."""
+    raw = RawHealthData
+    hour = func.date_trunc("hour", raw.source_start_time, literal_column("'UTC'"))
+    every = visited(raw, _FIRST, _LAST)
+    expected = select(hour.label("bucket")).where(*every).distinct().subquery()
+    held = select(1).where(HeartHour.bucket == expected.c.bucket).exists()
+    return bool(await session.scalar(select(1).select_from(expected).where(~held).limit(1)))
 
 
 def decoder(session: AsyncSession) -> Callable[[str], Any]:

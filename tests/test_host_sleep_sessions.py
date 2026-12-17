@@ -166,7 +166,7 @@ def garmin_body(day, start, end, seconds, awake):
     }
 
 
-async def test_negative_garmin_input_invalidates_whole_day_before_google_fallback(sessions):
+async def test_negative_garmin_input_leaves_neighbour_and_then_allows_google_fallback(sessions):
     preceding = DAY - timedelta(days=1)
     primary = garmin_body(DAY, at(0) - timedelta(hours=2), at(6), 18410, 110)
     second = garmin_body(preceding, at(7), at(8), 2750, 50)
@@ -194,8 +194,20 @@ async def test_negative_garmin_input_invalidates_whole_day_before_google_fallbac
         await normalize_window(session, preceding, DAY)
     result, _ = await host_read(sessions, "sleep_sessions", until=DAY + timedelta(days=2))
     [row] = result["rows"]
-    assert row["selected"] == {"source": HEALTH_KIT, "provider": GOOGLE}
+    assert row == first["rows"][1]
     assert result["coverage"]["missing_days"] == ((DAY + timedelta(days=1)).isoformat(),)
+    await store_page(
+        sessions,
+        "sleep",
+        [{**second, "awakeSleepSeconds": "-1e-1000"}],
+        NOW + timedelta(minutes=2),
+    )
+    async with sessions.begin() as session:
+        await normalize_window(session, preceding, DAY)
+    fallback, _ = await host_read(sessions, "sleep_sessions")
+    [row] = fallback["rows"]
+    assert row["selected"] == {"source": HEALTH_KIT, "provider": GOOGLE}
+    assert row["value"] == 7200
 
 
 @pytest.mark.parametrize("count", [256, 257])

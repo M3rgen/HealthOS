@@ -121,13 +121,14 @@ async def test_unrepresentable_interpretation_window_refuses_before_any_database
 @pytest.mark.parametrize("action", ["baseline", "analyze"])
 @pytest.mark.parametrize("lookback", [14, 56, 90])
 @pytest.mark.parametrize("zone,margin", [("UTC", 1), ("Etc/GMT-14", 2), ("Etc/GMT+12", 1)])
-async def test_first_representable_baseline_keeps_entire_history_and_separate_zero_sources(
+async def test_first_representable_baseline_keeps_entire_history_and_separate_sources(
     sessions, action, lookback, zone, margin
 ):
     first = date.min + timedelta(days=margin)
     day = first + timedelta(days=lookback)
-    await resting(sessions, [50] * lookback + [0], start=first)
-    await resting(sessions, [0], start=day, source=PHONE)
+    # A1 requires positive resting BPM; keep both source rows eligible at the date boundary.
+    await resting(sessions, [50] * lookback + [49], start=first)
+    await resting(sessions, [48], start=day, source=PHONE)
     async with sessions() as session:
         before = await snapshot(session)
     result = await call(
@@ -142,7 +143,7 @@ async def test_first_representable_baseline_keeps_entire_history_and_separate_ze
     rows = Interpretation.model_validate(result).summaries
     assert len(rows) == 2 and len({r.source for r in rows}) == 2
     reference = next(r for r in result["summaries"] if r["eligible"])
-    assert all(row["value"] == 0 for row in result["summaries"])
+    assert {row["value"] for row in result["summaries"]} == {48, 49}
     assert reference["statistics"]["count"] == lookback
     expected = [str(first + timedelta(days=i)) for i in range(lookback)]
     assert reference["comparison_dates"] == expected
@@ -159,7 +160,8 @@ async def test_other_interpretations_accept_first_representable_padded_day(
     sessions, action, zone, margin
 ):
     day = date.min + timedelta(days=margin)
-    await resting(sessions, [0], start=day)
+    # A1 keeps a positive resting sample eligible for the earliest relationship pair.
+    await resting(sessions, [61], start=day)
     async with sessions() as session:
         before = await snapshot(session)
     result = await call(
@@ -333,9 +335,12 @@ async def test_finite_extremes_keep_representable_statistics_and_explain_change(
         assert await snapshot(session) == before
 
 
-@pytest.mark.parametrize("scale,expected_z", [(1e-100, None), (1.7e308, 1 / 1.4826)])
-async def test_robust_ratio_overflow_never_creates_a_candidate(sessions, scale, expected_z):
-    await resting(sessions, [0, scale] * 14, start=DAY - timedelta(days=28))
+@pytest.mark.parametrize(
+    "floor,scale,expected_z", [(1e-200, 1e-100, None), (1, 1.7e308, 1 / 1.4826)]
+)
+async def test_robust_ratio_overflow_never_creates_a_candidate(sessions, floor, scale, expected_z):
+    # A1 excludes zero resting BPM; a positive low tail preserves the numeric stress test.
+    await resting(sessions, [floor, scale] * 14, start=DAY - timedelta(days=28))
     await resting(sessions, [1e308 if expected_z is None else scale])
     await store(
         sessions, "daily-oxygen-saturation", summary("daily-oxygen-saturation", averagePercentage=0)
@@ -351,7 +356,8 @@ async def test_robust_ratio_overflow_never_creates_a_candidate(sessions, scale, 
     else:
         assert row["robust_z"] == pytest.approx(expected_z) and row["eligible"]
     assert not result["candidates"]
-    assert any(r["metric"] == "spo2" and r["value"] == 0 for r in result["summaries"])
+    [oxygen] = [r for r in result["summaries"] if r["metric"] == "spo2"]
+    assert oxygen["value"] is None and not oxygen["eligible"]
     Interpretation.model_validate(result)
     json.dumps(result, allow_nan=False)
     async with sessions() as session:

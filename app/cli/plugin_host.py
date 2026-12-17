@@ -60,6 +60,29 @@ async def operator(owner: str | None = None) -> AsyncIterator[PluginOperator]:
             await await_worker(host.shutdown())
 
 
+async def umay_catalog() -> tuple[bytes, str]:
+    """Build the same catalog the app builds, from every active release, then stop the workers."""
+    settings = context.settings()
+    async with database_lifespan(settings, context.session_factory()) as sessions:
+        if settings.healthos_plugins_safe_mode or safe_marker(settings.healthos_plugin_state_dir):
+            raise PluginCommandError("safe_mode_active", 1)
+        host = plugin_host(settings, sessions, safe_mode=False)
+        try:
+            try:
+                await host.load_operator()
+            except PluginStateError as error:
+                if str(error) != "worker_in_use":
+                    raise
+                raise PluginCommandError("worker_in_use", 1) from None
+            try:
+                catalog = host.tools.snapshot()
+            except ValueError:
+                raise PluginCommandError("tool_catalog_invalid", 1) from None
+            return catalog.encoded, catalog.digest
+        finally:
+            await await_worker(host.shutdown())
+
+
 @asynccontextmanager
 async def recovery() -> AsyncIterator[CoreRecovery]:
     settings = context.settings()
@@ -97,4 +120,5 @@ def bind_commands(ctx: typer.Context) -> None:
             active_operator=operator,
             history=metric_history,
             status_reader=retained_status,
+            umay_catalog=umay_catalog,
         )

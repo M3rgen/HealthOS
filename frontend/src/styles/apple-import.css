@@ -58,6 +58,15 @@
   .apple-import .devices-list {
     margin-top: 4px;
   }
+  #apple-package {
+    margin-top: 8px;
+  }
+  .apple-package-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
   .devices-panel:has(+ .apple-import:not([hidden])) .device-row {
     padding-block: 6px;
   }

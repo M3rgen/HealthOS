@@ -10,6 +10,7 @@ from app.services.providers.apple_import_status import CLI
 
 HEAD = b'<?xml version="1.0" encoding="UTF-8"?><HealthData locale="en_US">'
 TAIL = b"</HealthData>"
+PRIVATE_ROUTE = "fixture-private-route.gpx"
 
 
 def record(number: int = 0) -> bytes:
@@ -28,6 +29,18 @@ def zipped(body: bytes, member: str = "fixture-folder/export.xml") -> bytes:
     stream = BytesIO()
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
         archive.writestr(member, body)
+    return stream.getvalue()
+
+
+def ratio_bomb() -> bytes:
+    stream = BytesIO()
+    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
+        with archive.open("fixture-folder/export.xml", "w") as member:
+            member.write(HEAD)
+            block = b" " * 2**20
+            for _ in range(66):
+                member.write(block)
+            member.write(record() + TAIL)
     return stream.getvalue()
 
 

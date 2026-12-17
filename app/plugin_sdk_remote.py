@@ -236,9 +236,18 @@ class _RemoteHealth:
             Op.HEALTH_DAILY, metric=metric, window=window, contract_version=contract_version
         )
 
-    async def sleep_sessions(self, *, window: sdk.CivilWindow, contract_version: int = 1):
+    async def sleep_sessions(
+        self, *, window: sdk.CivilWindow, contract_version: int = 1, include_roles: bool = False
+    ):
+        if include_roles is False:
+            return await self.remote.request(
+                Op.HEALTH_SLEEP, window=window, contract_version=contract_version
+            )
         return await self.remote.request(
-            Op.HEALTH_SLEEP, window=window, contract_version=contract_version
+            Op.HEALTH_SLEEP,
+            window=window,
+            contract_version=contract_version,
+            include_roles=include_roles,
         )
 
     async def coverage(
@@ -281,7 +290,10 @@ def _ports(remote: Remote, caps: frozenset[Op], context: Payload, body: bytes) -
     if Op.SECRETS_READ in caps:
         ports["secrets"] = SimpleNamespace(read=secret)
     if Op.HTTP_REQUEST in caps:
-        ports["http"] = _RemoteHttp(remote)
+        http = _RemoteHttp(remote)
+        ports["http"] = (
+            SimpleNamespace(request=http.request) if "read_source_url" in context else http
+        )
     if Op.JOBS_ENQUEUE in caps:
         ports["jobs"] = SimpleNamespace(enqueue=enqueue)
     if Op.WORK_ACQUIRE in caps and context.get("call_work", True) is True:
@@ -317,6 +329,10 @@ def remote_call(
     data = {key: values.frozen(raw[key]) for key in CALL_FIELDS if key in raw and key != "json"}
     if "json" in raw:
         data["json"] = values.plain(raw["json"])
+    if "read_source_url" in raw:
+        if Op.HTTP_REQUEST not in caps:
+            raise WireError()
+        data["read_source_url"] = values.exact(str, raw["read_source_url"])
     data["plugin_id"] = sdk.PluginId(values.exact(str, raw["plugin_id"]))
     if "body" in raw:
         data["body"] = body

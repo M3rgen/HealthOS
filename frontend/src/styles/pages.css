@@ -462,12 +462,16 @@ main:has(> #notice:not([hidden]) .notice-action:not([hidden]))
 }
 
 /* A notice can leave less than one tab row under System's two header actions.
-   Scroll the tabs with the selected group so its controls can still reach the viewport. */
+   Scroll the tabs with the selected group so its controls can still reach the viewport.
+   Durumu yenile and Ölçüm ekle keep their icon and aria-label, so each page's actions share one
+   row (Ölçüm ekle beside Bağlam). */
 @media (max-height: 14em) and (max-width: bp(w540)) {
-  #refresh-system > [data-i18n] {
+  #refresh-system > [data-i18n],
+  #measurements-add > [data-i18n] {
     display: none;
   }
-  #refresh-system {
+  #refresh-system,
+  #measurements-add {
     min-width: 44px;
     padding: 0;
   }

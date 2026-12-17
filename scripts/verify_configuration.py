@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
+from app.core.fit import RESERVED_TYPE_MESSAGE, reserved_extras
+from app.core.plugin_read_trust import (
+    ReadSourceTrustError,
+    permits,
+    read_source_problems,
+    read_source_trust,
+)
 from app.core.receiver_endpoints import APPLE_RECEIVER_PATH, canonical_receiver_endpoint
 from app.core.sources import (
     APPLE_IMPORT_MAX_BYTES,
@@ -42,6 +51,20 @@ APPLE_RECEIVER_SETTINGS = APPLE_RECEIVER_LIMITS.keys() | {
     "APPLE_RECEIVER_ENDPOINT_URI",
     "APPLE_RECEIVER_TOKEN_FILE",
 }
+READ_SOURCE_OVERLAY = "docker-compose.read-source.yml"
+READ_SOURCE_CA_OVERLAY = "docker-compose.read-source-ca.yml"
+READ_SOURCE_CA = "HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE"
+READ_SOURCE_CA_HOST = "HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE"
+READ_SOURCE_CA_TARGET = "/run/healthos-read-source/ca.pem"
+APP_UID = 10001
+# Groups of the image's runtime user (useradd's own group) and of the migration helper
+# (docker-compose.yml `user: "10002:10001"`); supplementary groups from overlays are not counted.
+APP_GIDS = (10001,)
+HELPER_UID = 10002
+HELPER_GIDS = (10001,)
+PLUGIN_REGISTRY_OVERLAY = "docker-compose.plugin-registry.yml"
+PLUGIN_REGISTRY_HOST = "HEALTHOS_PLUGIN_REGISTRY_HOST_DIR"
+PLUGIN_REGISTRY_TARGET = "/srv/healthos-plugin-registry"
 GOOGLE_REQUIRED = {
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
@@ -111,7 +134,86 @@ def check_apple_receiver(values: dict[str, str], sources: list[str]) -> list[str
     return errors
 
 
+def selected_overlays(values: dict[str, str]) -> set[str]:
+    separator = values.get("COMPOSE_PATH_SEPARATOR", ":") or ":"
+    return {Path(overlay).name for overlay in values.get("COMPOSE_FILE", "").split(separator)}
+
+
+def read_source_ca(values: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Check the one extra read-source CA; return errors and the notice that names it."""
+    overlays = selected_overlays(values)
+    selected = READ_SOURCE_CA_OVERLAY in overlays
+    errors = []
+    if selected and READ_SOURCE_OVERLAY not in overlays:
+        errors.append(f"{READ_SOURCE_CA_OVERLAY}: select {READ_SOURCE_OVERLAY} as well")
+    if values.get(READ_SOURCE_CA_HOST) and not selected:
+        errors.append(f"{READ_SOURCE_CA_HOST}: select {READ_SOURCE_CA_OVERLAY} or remove it")
+    name = READ_SOURCE_CA_HOST if selected else READ_SOURCE_CA
+    if not values.get(name):
+        return errors + ([f"{name}: missing or empty"] if selected else []), []
+    # The app checks the file as the user it runs as: in Compose that is the image's UID
+    # (root or APP_UID may own the file, and APP_UID must be able to read it whoever runs this
+    # check), without Compose the operator running this check.
+    reader, groups = (APP_UID, APP_GIDS) if selected else (os.geteuid(), ())
+    try:
+        trust = read_source_trust(Path(values[name]), runtime_uid=reader, runtime_gids=groups)
+    except ReadSourceTrustError as error:
+        return [*errors, f"{name}: {error}"], []
+    # Accepted by the app, yet it can never verify a server: refuse it here by name.
+    problems = [f"{name}: {code}" for code in read_source_problems(trust)]
+    if problems:
+        return [*errors, *problems], []
+    notice = (
+        f"{name}: {trust.certificates} CA certificate(s), sha256 {trust.sha256}, are trusted "
+        "for approved plugin read sources only, in addition to the system store"
+    )
+    if not selected and os.geteuid() == 0:
+        # Root reads every file: whether the app's own user can read it is not known here.
+        notice += "; checked as root, so read access for the app's own user is unverified"
+    return errors, [notice]
+
+
+def check_plugin_registry(values: dict[str, str]) -> list[str]:
+    """A selected local registry overlay needs a readable, unwritable host directory."""
+    if PLUGIN_REGISTRY_OVERLAY not in selected_overlays(values):
+        if values.get(PLUGIN_REGISTRY_HOST):
+            return [f"{PLUGIN_REGISTRY_HOST}: select {PLUGIN_REGISTRY_OVERLAY} or remove it"]
+        return []
+    raw = values.get(PLUGIN_REGISTRY_HOST, "")
+    if not raw:
+        return [f"{PLUGIN_REGISTRY_HOST}: missing or empty"]
+    root = Path(raw)
+    if not root.is_absolute():
+        return [f"{PLUGIN_REGISTRY_HOST}: must be an absolute path"]
+    # Fixed labels: the configured directory name never reaches the output.
+    for path, directory in ((root, True), (root / "index.json", False)):
+        label = "registry directory" if directory else "index.json"
+        try:
+            info = path.lstat()
+        except OSError:
+            return [f"{PLUGIN_REGISTRY_HOST}: {label} is missing or unreadable"]
+        kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+        if not kind or info.st_mode & 0o022:
+            return [f"{PLUGIN_REGISTRY_HOST}: {label} must be a real, unwritable-by-others entry"]
+        # Both services read it, whoever runs this check: judged by mode bits for their IDs.
+        wanted = 0o5 if directory else 0o4
+        if not all(
+            permits(info, uid, gids, wanted)
+            for uid, gids in ((APP_UID, APP_GIDS), (HELPER_UID, HELPER_GIDS))
+        ):
+            return [
+                f"{PLUGIN_REGISTRY_HOST}: {label} must be readable by UIDs "
+                f"{APP_UID} and {HELPER_UID}"
+            ]
+    return []
+
+
 def check_environment(path: Path) -> list[str]:
+    return environment_report(path)[0]
+
+
+def environment_report(path: Path) -> tuple[list[str], list[str]]:
+    """Errors and notices of one pass: every file is read once per invocation."""
     values = parse_env(path)
     errors: list[str] = []
     try:
@@ -121,7 +223,9 @@ def check_environment(path: Path) -> list[str]:
             and values.get("GARMIN_ENABLED", "false").lower() in {"true", "1", "yes", "on"},
         )
     except ValueError as exc:
-        return [str(exc)]
+        return [str(exc)], []
+    extras = [item.strip() for item in values.get("EXTRA_DATA_TYPES", "").split(",")]
+    errors.extend(RESERVED_TYPE_MESSAGE.format(name=name) for name in reserved_extras(extras))
     required = REQUIRED_PRODUCTION | (GOOGLE_REQUIRED if "google" in sources else set())
     for name in sorted(required):
         value = values.get(name, "").strip()
@@ -151,7 +255,10 @@ def check_environment(path: Path) -> list[str]:
         errors.append("GARMIN_API_KEY_FILE: missing, empty or unreadable")
     errors.extend(check_apple_import_limits(values))
     errors.extend(check_apple_receiver(values, sources))
-    return errors
+    ca_errors, notices = read_source_ca(values)
+    errors.extend(ca_errors)
+    errors.extend(check_plugin_registry(values))
+    return errors, notices
 
 
 def source_head() -> str:
@@ -689,6 +796,80 @@ def check_apple_overlay() -> list[str]:
     return []
 
 
+def check_read_source_overlay(compose_doc: object, overlay: object) -> list[str]:
+    setting = "HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY"
+    target = "/run/healthos-read-source/inventory.json"
+    app = {
+        "environment": {setting: target},
+        "volumes": [
+            {
+                "type": "bind",
+                "source": (
+                    "${HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY_HOST_FILE:"
+                    "?Set the host path of the read source inventory}"
+                ),
+                "target": target,
+                "read_only": True,
+                "bind": {"create_host_path": False},
+            }
+        ],
+    }
+    if setting in service_environment(compose_service(compose_doc, "app")) or overlay != {
+        "services": {"app": app}
+    }:
+        return ["docker-compose.read-source.yml: expected only the opt-in app inventory bind"]
+    return []
+
+
+def check_read_source_ca_overlay(compose_doc: object, overlay: object) -> list[str]:
+    app = {
+        "environment": {READ_SOURCE_CA: READ_SOURCE_CA_TARGET},
+        "volumes": [
+            {
+                "type": "bind",
+                "source": (
+                    "${HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE:"
+                    "?Set the host path of the read source CA file}"
+                ),
+                "target": READ_SOURCE_CA_TARGET,
+                "read_only": True,
+                "bind": {"create_host_path": False},
+            }
+        ],
+    }
+    # Only the app's read-source transport may see the file; no other service gets it.
+    if READ_SOURCE_CA in service_environment(compose_service(compose_doc, "app")) or overlay != {
+        "services": {"app": app}
+    }:
+        return [f"{READ_SOURCE_CA_OVERLAY}: expected only the opt-in app read-source CA bind"]
+    return []
+
+
+def check_plugin_registry_overlay(compose_doc: object, overlay: object) -> list[str]:
+    mount = {
+        "type": "bind",
+        "source": (
+            "${HEALTHOS_PLUGIN_REGISTRY_HOST_DIR:"
+            "?Set the host directory of the local plugin registry}"
+        ),
+        "target": PLUGIN_REGISTRY_TARGET,
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
+    service = {
+        "environment": {"HEALTHOS_PLUGIN_REGISTRY": PLUGIN_REGISTRY_TARGET},
+        "volumes": [mount],
+    }
+    # The app and the migration helper must name the same origin and read the same bytes.
+    if overlay != {"services": {"app": service, "plugin-migrations": service}} or any(
+        mount["target"]
+        in {item.get("target") for item in compose_mounts(compose_service(compose_doc, name))}
+        for name in ("app", "plugin-migrations")
+    ):
+        return [f"{PLUGIN_REGISTRY_OVERLAY}: expected only the read-only registry bind and origin"]
+    return []
+
+
 def check_repository() -> list[str]:
     errors: list[str] = []
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
@@ -755,6 +936,12 @@ def check_repository() -> list[str]:
     ):
         errors.append(".env.example must leave the Apple receiver off and unconfigured")
     errors.extend(check_apple_overlay())
+    read_source = (ROOT / "docker-compose.read-source.yml").read_text(encoding="utf-8")
+    errors.extend(check_read_source_overlay(compose_doc, yaml.safe_load(read_source)))
+    read_source_ca_overlay = (ROOT / READ_SOURCE_CA_OVERLAY).read_text(encoding="utf-8")
+    errors.extend(check_read_source_ca_overlay(compose_doc, yaml.safe_load(read_source_ca_overlay)))
+    registry_overlay = (ROOT / PLUGIN_REGISTRY_OVERLAY).read_text(encoding="utf-8")
+    errors.extend(check_plugin_registry_overlay(compose_doc, yaml.safe_load(registry_overlay)))
     if any(value.casefold() in PLACEHOLDERS for value in template.values()):
         errors.append(".env.example contains an accepted placeholder secret")
     errors.extend(check_documentation_links())
@@ -769,11 +956,16 @@ def main() -> int:
         help="validate a production env file without printing values",
     )
     args = parser.parse_args()
-    errors = check_environment(args.env_file) if args.env_file else check_repository()
+    if args.env_file:
+        errors, notices = environment_report(args.env_file)
+    else:
+        errors, notices = check_repository(), []
     if errors:
         for error in errors:
             print(f"ERROR: {error}")
         return 1
+    for notice in notices:
+        print(f"NOTICE: {notice}")
     print("Configuration validation passed; no secret values were printed.")
     return 0
 

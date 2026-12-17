@@ -29,7 +29,7 @@ never used Apple Health. [Upgrade from v0.2.2–v0.2.5](../RUNBOOK.md#upgrade-fr
 first XML member other than `export_cda.xml` with a HealthData marker in its first 64 KiB,
 so localized filenames work. It imports the main XML and retains workout route references
 from that XML. The ZIP itself and separate files such as GPX or ECG files are outside the
-record archive.
+record archive. See [File digest and member list](#file-digest-and-member-list) for the upload manifest.
 
 File imports write the `export` channel. Phone deliveries write the `hae` (Health Auto
 Export) channel. Channel is part of record identity.
@@ -63,14 +63,25 @@ SDNN values in seconds or milliseconds are normalized to milliseconds. Missing o
 unsupported units stay in the raw archive and count as skipped. The dashboard response
 identifies direct Apple values as `SDNN`.
 
-Supported direct Apple readings can appear in dashboard daily values and the top-level fields
-of Umay's `health_archive daily` response. The `analytics_*` views and Umay's `inventory`,
-`records` and `daily.derived` provider evidence currently use the Google raw archive.
-Their scope deliberately excludes direct Apple imports and phone deliveries. A day can
-therefore show an Apple value on the dashboard while the analytics and Umay evidence
-surfaces have no corresponding record. Apple data relayed by Google follows the Google
-archive's rules. [Analytics compatibility](analytics.md#analytics-compatibility) ·
-[Umay daily data](../ARCHITECTURE.md#source-separated-daily-foundation)
+When Apple is enabled, Umay's full `health_archive daily` reply can send supported measurements
+from direct imports and phone deliveries to OpenAI. These can appear in dashboard values and
+charts, selected values and alternatives, separate Apple streams, sleep intervals and session
+roles, and the associated evidence IDs, digests and counts. The reply also includes the latest
+profile measurements and can send provider scope and input row and byte counts. The analytics views use the
+Google archive. Umay's marked `inventory` and `records` also cover direct exports and HAE when
+Apple is disabled. Member and route filenames stay local, including when Umay reads JSON chunks.
+A filtered export record's evidence ID ends in an installation-keyed tag instead of its stored
+digest, so an omitted filename cannot be tested against it. Its internal export key can be derived
+from its content and stays local. An export record with more than 512 original reference
+occurrences or with one reference longer than 640 UTF-8 bytes, or whose type or kind would reveal
+a reference, refuses the whole page and inventory that contain it with
+`archive_record_unavailable`. The daily reply's evidence digests and IDs are not keyed.
+Apple data relayed by Google follows the Google archive's rules. [Analytics compatibility](analytics.md#analytics-compatibility) ·
+[Umay transfer receipts](../UMAY_TRANSFER.md) · [Türkçe](apple.tr.md)
+
+HealthOS checks Apple readings before it combines devices or averages samples. An invalid daily
+step total cannot hide valid timed steps. A sleep interval with equal start and end times is
+skipped. [Türkçe](apple.tr.md#günlük-değerlerden-önce-denetim)
 
 For steps, a phone daily total takes precedence over timed samples from the same channel
 and device within its source day. All representations remain in the archive. When the
@@ -138,6 +149,33 @@ stored members with a data descriptor. XML may have an internal DTD with declara
 as `ELEMENT` and `ATTLIST`. External DTDs and entity declarations are refused.
 [Configuration](config.md#configuration)
 
+### File digest and member list
+
+When HealthOS reads the entire ZIP or XML upload, it records the SHA-256 digest and total
+size of every uploaded byte, even if the import later fails. An upload cut off by a limit
+or disconnect has no package summary. HealthOS reads the upload once and keeps no original
+file bytes after processing.
+
+For a ZIP, HealthOS reads the central directory from the last 4 MiB of the upload. The
+manifest records each file member's name and declared compressed and uncompressed sizes.
+The XML member chosen by the import reader is `main` and is the only member imported.
+A filename ending in `.gpx` is `route`. A `.csv` file in an `electrocardiograms` folder is
+`ecg`. Those checks ignore case. The remaining files are `other`. Directory entries are
+excluded. The summary counts skipped `route`, `ecg` and `other` members by kind. The
+archive also records the parser's skipped-element counts per XML tag.
+
+A `complete` list contains every member. A `capped` list retains the first 10,000 rows
+and the main member if it appears later, with totals for the whole directory. A `too_large`
+list exceeds the 4 MiB window. An `unreadable` list has missing or inconsistent directory
+data. In both cases the digest remains available and the member count is unknown. A single
+XML file has list state `none`.
+
+A repeat upload of the same bytes runs the import again and reports the earliest earlier
+receipt and how many earlier uploads had the same digest. This includes fully read uploads
+whose import failed. Member names stay in the local database and UI. The digest also appears
+in local CLI receipts. Both `apple_import_packages` and `apple_import_package_members` are
+append-only.
+
 ### CLI
 
 ```sh
@@ -156,18 +194,21 @@ exclusive writer lock. On PostgreSQL this also excludes another process using th
 
 ### Local API
 
-Both routes are registered when `apple` is selected and require a login session or bearer UI
+The three routes are registered when `apple` is selected and require a login session or bearer UI
 token when authentication is configured. Successful responses use `Cache-Control: no-store`.
 
 | Route | Request and response |
 |---|---|
 | `POST /api/apple/import` | Raw ZIP or XML body with `X-HealthOS-Request: 1` and a same-origin request if an Origin is supplied. Accepts `application/zip`, `application/xml`, `text/xml` and `application/octet-stream`. Optional `X-Apple-Export-Filename` carries the percent-encoded filename. Returns HTTP 200 with the finished import receipt. |
 | `GET /api/apple/status` | Returns `running` with committed progress or null, `imports` with up to ten recent web or CLI file receipts, `receiver` with up to ten recent completed phone receipts, newest first, and `pending_payloads` with the total number of phone bodies awaiting a receipt. |
+| `GET /api/apple/imports/{import_id}/package` | Returns the package summary, import status and a page of members ordered by kind (`main`, `ecg`, `other`, `route`) and archive position. `offset` defaults to 0 and accepts 0–10,000. `limit` defaults to 200 and accepts 1–500. An import without a package returns `404`. |
 
 An upload returns `400` for malformed input or an invalid Content-Length, `409` when another
 Apple import or replay holds the lock, `413` for a size, expansion or record-count limit,
 `415` for an unsupported media type and `503` if the archive cannot be written. The status
-contains filenames, dates, counts and safe errors. `/health` separately reports the latest
+contains filenames, dates, counts and safe errors. The upload receipt and each file import
+in the status response carry `package`, which is null when no summary was recorded. Member
+names are returned by the package route. `/health` separately reports the latest
 successful file import time and the count of retained raw record versions.
 [Local API](api.md#local-api)
 

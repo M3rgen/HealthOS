@@ -12,7 +12,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import DBAPIError
 from support import sqlite_guards
 from support.garmin_files import NOW
-from support.migration_chain import upgrade_through_plugin_tables, without_raw_seen_views
+from support.migration_chain import assert_schema_preserved, upgrade_through_plugin_tables
 from test_garmin_migration import SCHEMA
 from test_garmin_migration import database as database
 
@@ -81,7 +81,7 @@ def test_file_upgrade_preserves_every_existing_row_and_empty_downgrade(database)
         config, engine, tables, set(garmin_files.TABLES + garmin_tracks.TABLES) | {"user_profile"}
     )
     with engine.connect() as connection:
-        assert without_raw_seen_views(schema) <= set(connection.execute(SCHEMA))
+        assert_schema_preserved(schema, connection.execute(SCHEMA).all(), at_head=True)
         for table in garmin_files.TABLES:
             assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
     command.downgrade(config, PREVIOUS)

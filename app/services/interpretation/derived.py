@@ -1,31 +1,55 @@
 """Bounded read-model rebuilds; dirty results are never returned as current."""
 
 import logging
+from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
-from typing import TypedDict
+from typing import Any, Protocol, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import (
+    Integer,
+    Select,
+    Text,
+    cast,
+    literal,
+    null,
+    or_,
+    select,
+    text,
+    type_coerce,
+    union_all,
+    update,
+)
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.contracts import SessionFactory
-from app.db.dialect import database_operation, dialect_insert
+from app.db.dialect import database, database_operation, dialect_insert
 from app.db.postgres import BUILD_LOCK
 from app.models.derived import DerivedDay
 from app.models.identity_queries import plan_each_query
 from app.services.readers import (
+    PreparedDayInputs,
     refresh_coverage_hours,
     refresh_heart_hours,
     refresh_step_hours,
 )
 
-from .canonical_daily import METHOD, bounds, canonical_day
+from .canonical_daily import METHOD, SELECTED_METHOD, bounds, canonical_day
+from .canonical_types import SelectedBuildContext, SelectedBuildRequest, bind_prepared_day
 
 logger = logging.getLogger(__name__)
 MAX_RANGE_DAYS = 366
 REFRESH_BATCH = 16
 BUILD_FAILED = "derived_build_failed"
+
+
+@dataclass(frozen=True)
+class _PreparedRevision:
+    key: tuple[date, str, str]
+    revision: int
+    inputs: PreparedDayInputs
 
 
 class RetryReport(TypedDict):
@@ -44,8 +68,12 @@ class RetryReport(TypedDict):
     skipped: int
 
 
-def _key(day: date, timezone: str):
-    return (DerivedDay.day == day, DerivedDay.timezone == timezone, DerivedDay.method == METHOD)
+def _method(context: SelectedBuildContext | None) -> str:
+    return METHOD if context is None else f"{SELECTED_METHOD}:{context.selection_key}"
+
+
+def _key(day: date, timezone: str, method: str):
+    return (DerivedDay.day == day, DerivedDay.timezone == timezone, DerivedDay.method == method)
 
 
 def _check(first: date, last: date) -> int:
@@ -72,7 +100,14 @@ def _error(day: date, revision: int | None = None) -> dict:
     return item | {"reason_codes": [BUILD_FAILED]}
 
 
-async def register_range(session: AsyncSession, first: date, last: date, timezone: str) -> None:
+async def register_range(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    timezone: str,
+    *,
+    context: SelectedBuildContext | None = None,
+) -> None:
     """Persist requested work before a bounded worker runs; no archive-wide discovery."""
     days = _check(first, last)
     rows = []
@@ -83,7 +118,7 @@ async def register_range(session: AsyncSession, first: date, last: date, timezon
             dict(
                 day=day,
                 timezone=timezone,
-                method=METHOD,
+                method=_method(context),
                 window_start=start,
                 window_stop=stop,
                 civil_start=datetime.combine(day, time.min, UTC),
@@ -96,8 +131,15 @@ async def register_range(session: AsyncSession, first: date, last: date, timezon
 
 
 async def rebuild_day(
-    session: AsyncSession, day: date, timezone: str, *, retry_failed: bool = False
+    session: AsyncSession,
+    day: date,
+    timezone: str,
+    *,
+    retry_failed: bool = False,
+    context: SelectedBuildContext | None = None,
+    prepared: _PreparedRevision | None = None,
 ) -> dict:
+    method = _method(context)
     # Lock BEFORE creating a missing day or reading any inputs. Writers acquire the shared
     # lock inside their triggers. They invalidate after this transaction commits, including
     # when the day did not exist when the writer started. No source row lock is taken here.
@@ -105,7 +147,7 @@ async def rebuild_day(
         row = (
             await session.execute(
                 select(DerivedDay.revision, DerivedDay.built_revision, DerivedDay.result).where(
-                    *_key(day, timezone)
+                    *_key(day, timezone, method)
                 )
             )
         ).first()
@@ -113,11 +155,13 @@ async def rebuild_day(
             return _error(day, row[0])
         return {"date": day.isoformat(), "state": "stale", "result": None}
     if not retry_failed:
-        await register_range(session, day, day, timezone)
+        await register_range(session, day, day, timezone, context=context)
     await plan_each_query(session)
     row = (
         await session.execute(
-            select(DerivedDay).where(*_key(day, timezone)).execution_options(populate_existing=True)
+            select(DerivedDay)
+            .where(*_key(day, timezone, method))
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     # Recheck AFTER the fence: another builder may have repaired this candidate while
@@ -127,8 +171,35 @@ async def rebuild_day(
     if row is None:
         raise RuntimeError("Derived day registration is missing")
     revision = row.revision
+    if (
+        context is not None
+        and not retry_failed
+        and row.built_revision == revision
+        and row.result is not None
+        and (
+            not context.account_inputs
+            or "_scoped_input_members" in row.result
+            or build_failed(row.result)
+        )
+    ):
+        return _current(day, revision, row.result)
     try:
-        result = await canonical_day(session, day, timezone)
+        if context is None:
+            result = await canonical_day(session, day, timezone)
+        else:
+            inputs = (
+                prepared.inputs
+                if prepared is not None
+                and prepared.key == (day, timezone, method)
+                and prepared.revision == revision
+                else None
+            )
+            request = SelectedBuildRequest(day, timezone, context.selection_key, prepared=inputs)
+            with bind_prepared_day(session, request):
+                selected = await context.build(session, day, timezone)
+                result = selected.model_dump(mode="json", exclude_unset=True)
+                if selected.input_members is not None:
+                    result["_scoped_input_members"] = selected.input_members
     except SQLAlchemyError:
         raise  # the transaction itself failed; nothing is recorded for this revision
     except Exception as exc:
@@ -138,7 +209,7 @@ async def rebuild_day(
         result = _failure(exc)
     await session.execute(
         update(DerivedDay)
-        .where(*_key(day, timezone))
+        .where(*_key(day, timezone, method))
         .values(
             result=result,
             built_revision=revision,
@@ -149,17 +220,31 @@ async def rebuild_day(
     )
     # A mutation in this transaction during calculation must remain pending as well.
     current = (
-        await session.execute(select(DerivedDay.revision).where(*_key(day, timezone)))
+        await session.execute(select(DerivedDay.revision).where(*_key(day, timezone, method)))
     ).scalar_one()
     if current != revision:
         return {"date": day.isoformat(), "state": "stale", "result": None}
+    return _current(day, revision, result)
+
+
+def _current(day: date, revision: int, result: dict) -> dict:
     if build_failed(result):
         return _error(day, revision)
-    return {"date": day.isoformat(), "state": "current", "revision": revision, "result": result}
+    item = {"date": day.isoformat(), "state": "current", "revision": revision, "result": result}
+    private = {"_input_members", "_scoped_input_members"}
+    if not private.isdisjoint(result):
+        item["result"] = {key: value for key, value in result.items() if key not in private}
+    return item
 
 
 async def _record_pending_failure(
-    session: AsyncSession, day: date, timezone: str, revision: int, exc: Exception
+    session: AsyncSession,
+    day: date,
+    timezone: str,
+    revision: int,
+    exc: Exception,
+    *,
+    method: str = METHOD,
 ) -> None:
     """Record a rolled-back build's failure only if its work is still pending.
 
@@ -173,7 +258,7 @@ async def _record_pending_failure(
     await session.execute(
         update(DerivedDay)
         .where(
-            *_key(day, timezone),
+            *_key(day, timezone, method),
             DerivedDay.revision == revision,
             or_(
                 DerivedDay.built_revision != DerivedDay.revision,
@@ -191,7 +276,13 @@ async def _record_pending_failure(
 
 
 async def build_day(
-    sessions: SessionFactory, day: date, timezone: str, revision: int | None = None
+    sessions: SessionFactory,
+    day: date,
+    timezone: str,
+    revision: int | None = None,
+    *,
+    context: SelectedBuildContext | None = None,
+    prepared: _PreparedRevision | None = None,
 ) -> dict:
     """One day in its own short transaction: the build lock covers this day only.
 
@@ -202,19 +293,39 @@ async def build_day(
     """
     try:
         async with sessions() as session, session.begin():
-            return await rebuild_day(session, day, timezone)
+            if prepared is not None:
+                return await rebuild_day(session, day, timezone, context=context, prepared=prepared)
+            return await rebuild_day(session, day, timezone, **_context_arg(context))
     except Exception as exc:
         logger.warning("Derived day build failed: %s", type(exc).__name__)
         if revision is not None and not isinstance(exc, (OperationalError, InterfaceError)):
             try:
                 async with sessions() as session, session.begin():
-                    await _record_pending_failure(session, day, timezone, revision, exc)
+                    await _record_pending_failure(
+                        session, day, timezone, revision, exc, method=_method(context)
+                    )
             except Exception as again:
                 logger.warning("Derived day failure not recorded: %s", type(again).__name__)
         return _error(day)
 
 
-async def build_range(sessions: SessionFactory, first: date, last: date, timezone: str) -> int:
+class _ContextArg(TypedDict, total=False):
+    context: SelectedBuildContext
+
+
+def _context_arg(context: SelectedBuildContext | None) -> _ContextArg:
+    return {} if context is None else {"context": context}
+
+
+async def build_range(
+    sessions: SessionFactory,
+    first: date,
+    last: date,
+    timezone: str,
+    *,
+    context: SelectedBuildContext | None = None,
+    account_inputs: bool = False,
+) -> int:
     """Build cold or pending days BEFORE a range is read, one transaction per day.
 
     Ingestion then waits for one day's build at most, never for a whole range, and the
@@ -224,29 +335,113 @@ async def build_range(sessions: SessionFactory, first: date, last: date, timezon
     Safe without the lock: a writer either bumps the committed row or commits before
     the day's build acquires the lock and reads its inputs.
     """
+    if account_inputs and context is not None:
+        context = replace(context, account_inputs=True)
     async with sessions() as session, session.begin():
-        await register_range(session, first, last, timezone)  # also bounds the range
+        await register_range(
+            session, first, last, timezone, context=context
+        )  # also bounds the range
+        missing = DerivedDay.result.is_(None)
+        if account_inputs:
+            missing = or_(
+                missing,
+                (
+                    DerivedDay.result["_scoped_input_members"].as_string().is_(None)
+                    & DerivedDay.result["build_error"].as_string().is_(None)
+                ),
+            )
         rows = (
             await session.execute(
                 select(
                     DerivedDay.day,
                     DerivedDay.revision,
                     DerivedDay.built_revision,
-                    DerivedDay.result.is_(None),
+                    missing,
                 ).where(
                     DerivedDay.day >= first,
                     DerivedDay.day <= last,
                     DerivedDay.timezone == timezone,
-                    DerivedDay.method == METHOD,
+                    DerivedDay.method == _method(context),
                 )
             )
         ).all()
-    count = 0
-    for day, revision, built, empty in sorted(rows):
-        if revision != built or empty:
-            await build_day(sessions, day, timezone, revision)
-            count += 1
-    return count
+    pending = [
+        (day, revision)
+        for day, revision, built, empty in sorted(rows)
+        if revision != built or empty
+    ]
+    if context is not None and context.prepare is not None and len(pending) > 1:
+        if await _preparation_barrier(sessions):
+            await _build_prepared(sessions, pending, timezone, context)
+            return len(pending)
+    for day, revision in pending:
+        await build_day(sessions, day, timezone, revision, **_context_arg(context))
+    return len(pending)
+
+
+async def _preparation_barrier(sessions: SessionFactory) -> bool:
+    # Drain writers whose triggers may have run before the range registration committed.
+    # The lock is released before opening the first snapshot.
+    try:
+        async with sessions() as session, session.begin():
+            return await build_fence(session)
+    except SQLAlchemyError:
+        return False
+
+
+def _pending_chunks(pending: list[tuple[date, int]]) -> Iterator[list[tuple[date, int]]]:
+    chunk = []
+    for item in pending:
+        if chunk and (item[0] - chunk[0][0]).days >= REFRESH_BATCH:
+            yield chunk
+            chunk = []
+        chunk.append(item)
+    if chunk:
+        yield chunk
+
+
+async def _prepare_chunk(
+    sessions: SessionFactory, days: tuple[date, ...], timezone: str, context: SelectedBuildContext
+) -> dict[date, _PreparedRevision]:
+    if context.prepare is None:
+        return {}
+    method = _method(context)
+    try:
+        async with sessions() as session, database(session).readonly(session, repeatable=True):
+            await plan_each_query(session)
+            rows = await session.execute(
+                select(DerivedDay.day, DerivedDay.revision).where(
+                    DerivedDay.day.in_(days),
+                    DerivedDay.timezone == timezone,
+                    DerivedDay.method == method,
+                )
+            )
+            revisions = {day: revision for day, revision in rows}
+            requested = tuple(day for day in days if day in revisions)
+            inputs = await context.prepare(session, requested, timezone) if requested else None
+    except SQLAlchemyError:
+        return {}
+    return {
+        day: _PreparedRevision((day, timezone, method), revisions[day], item)
+        for day, item in (inputs or {}).items()
+    }
+
+
+async def _build_prepared(
+    sessions: SessionFactory,
+    pending: list[tuple[date, int]],
+    timezone: str,
+    context: SelectedBuildContext,
+) -> None:
+    for chunk in _pending_chunks(pending):
+        prepared = await _prepare_chunk(sessions, tuple(day for day, _ in chunk), timezone, context)
+        for day, revision in chunk:
+            if day in prepared:
+                await build_day(
+                    sessions, day, timezone, revision, context=context, prepared=prepared.pop(day)
+                )
+            else:
+                await build_day(sessions, day, timezone, revision, context=context)
 
 
 def check_retry_range(first: date, last: date, timezone: str) -> int:
@@ -260,9 +455,15 @@ def check_retry_range(first: date, last: date, timezone: str) -> int:
 
 
 async def retry_failed_range(
-    sessions: SessionFactory, first: date, last: date, timezone: str, *, dry_run: bool = False
+    sessions: SessionFactory,
+    first: date,
+    last: date,
+    timezone: str,
+    *,
+    dry_run: bool = False,
+    context: SelectedBuildContext | None = None,
 ) -> RetryReport:
-    """Retry only existing build_error rows of METHOD in an explicit bounded window.
+    """Retry only existing build_error rows of the requested method in an explicit bounded window.
 
     Each day commits independently. Database failures roll back to the existing error
     marker; no unlocked fallback write can overwrite a concurrent successful build.
@@ -278,7 +479,7 @@ async def retry_failed_range(
                     DerivedDay.day >= first,
                     DerivedDay.day <= last,
                     DerivedDay.timezone == timezone,
-                    DerivedDay.method == METHOD,
+                    DerivedDay.method == _method(context),
                 )
                 .order_by(DerivedDay.day)
             )
@@ -297,7 +498,9 @@ async def retry_failed_range(
     for day in candidates:
         try:
             async with sessions() as session, session.begin():
-                item = await rebuild_day(session, day, timezone, retry_failed=True)
+                item = await rebuild_day(
+                    session, day, timezone, retry_failed=True, **_context_arg(context)
+                )
         except Exception as exc:
             logger.warning("Derived day retry failed: %s", type(exc).__name__)
             item = _error(day)
@@ -312,7 +515,14 @@ async def retry_failed_range(
     return report
 
 
-async def derived_range(session: AsyncSession, first: date, last: date, timezone: str) -> dict:
+async def derived_range(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    timezone: str,
+    *,
+    context: SelectedBuildContext | None = None,
+) -> dict:
     days = _check(first, last)
     rows = (
         (
@@ -322,7 +532,7 @@ async def derived_range(session: AsyncSession, first: date, last: date, timezone
                     DerivedDay.day >= first,
                     DerivedDay.day <= last,
                     DerivedDay.timezone == timezone,
-                    DerivedDay.method == METHOD,
+                    DerivedDay.method == _method(context),
                 )
                 .execution_options(populate_existing=True)
             )
@@ -335,19 +545,12 @@ async def derived_range(session: AsyncSession, first: date, last: date, timezone
     for offset in range(days):
         day = first + timedelta(days=offset)
         row = cached.get(day)
-        if row is not None and row.revision == row.built_revision and build_failed(row.result):
-            results.append(_error(day, row.revision))
-        elif row is not None and row.result is not None and row.revision == row.built_revision:
-            results.append(
-                {
-                    "date": day.isoformat(),
-                    "state": "current",
-                    "revision": row.revision,
-                    "result": row.result,
-                }
-            )
-        else:
+        if row is not None and row.result is not None and row.revision == row.built_revision:
+            results.append(_current(day, row.revision, row.result))
+        elif context is None:
             results.append(await rebuild_day(session, day, timezone))
+        else:
+            results.append({"date": day.isoformat(), "state": "stale", "result": None})
     # Recheck ALL revisions after builds: a change during a build may invalidate another
     # cached day of this response. Source writes outside this transaction are fenced.
     revisions = (
@@ -356,7 +559,7 @@ async def derived_range(session: AsyncSession, first: date, last: date, timezone
                 DerivedDay.day >= first,
                 DerivedDay.day <= last,
                 DerivedDay.timezone == timezone,
-                DerivedDay.method == METHOD,
+                DerivedDay.method == _method(context),
             )
         )
     ).all()
@@ -367,16 +570,226 @@ async def derived_range(session: AsyncSession, first: date, last: date, timezone
             item.pop("reason_codes", None)
     return {
         "schema_version": "1",
-        "method_version": METHOD,
+        "method_version": METHOD if context is None else SELECTED_METHOD,
         "timezone": timezone,
-        "source_selection": "none",
+        "source_selection": "none" if context is None else "core",
+        **({} if context is None else {"selection_key": context.selection_key}),
         "days": results,
     }
 
 
+# The per-day result arm of a counted item statement comes after every input arm.
+ITEM_DAY_ARM = 1000
+
+
+class ItemArms(Protocol):
+    """Arms placed before the per-day results in one item statement (the count arm).
+
+    ``columns`` name and type the arm columns after the integer ``tag``; ``order`` names
+    the columns each arm's rows are ordered by after the tag (``lead`` those before it).
+    ``consume`` takes each arm row in order; ``ready`` runs before each day is yielded,
+    after the arm rows that precede it."""
+
+    @property
+    def columns(self) -> tuple[tuple[str, Any], ...]: ...
+
+    @property
+    def order(self) -> tuple[str, ...]: ...
+
+    @property
+    def lead(self) -> tuple[str, ...]:
+        """Columns ordered before the tag: a batched statement's batch."""
+        ...
+
+    def arms(self, session: AsyncSession) -> Sequence[Select]: ...
+
+    def result_values(self, day: Any) -> Mapping[str, Any]:
+        """Values of the per-day result rows for arm columns (e.g. their batch)."""
+        ...
+
+    def consume(self, row: Any) -> None: ...
+
+    async def ready(self, day: date) -> None:
+        """Every arm row the day depends on was consumed; called before each day."""
+        ...
+
+
+@dataclass(frozen=True)
+class DailyCacheRead:
+    dates: tuple[date, ...]
+    timezone: str
+    selection_key: str
+    revisions: dict[date, tuple[int, int, bool]]
+    # With ``accounting``: each row's stored scoped members, skipped scopes and whether
+    # its build failed, read in the same revision projection (no result document).
+    accounting: Mapping[date, tuple[object, object, bool]] = field(default_factory=dict)
+
+    @property
+    def method(self) -> str:
+        return f"{SELECTED_METHOD}:{self.selection_key}"
+
+    def stale(self) -> bool:
+        return any(self._current_revision(day) is None for day in self.dates)
+
+    def revision_of(self, day: date) -> int | None:
+        """The day's revision when it is current, else ``None``."""
+        return self._current_revision(day)
+
+    def _current_revision(self, day: date) -> int | None:
+        version = self.revisions.get(day)
+        if version is not None and version[0] == version[1] and not version[2]:
+            return version[0]
+        return None
+
+    def card(self) -> dict:
+        return {
+            "schema_version": "1",
+            "method_version": SELECTED_METHOD,
+            "timezone": self.timezone,
+            "source_selection": "core",
+            "selection_key": self.selection_key,
+            "days": [],
+        }
+
+    def _statement(self, session: AsyncSession, counts: ItemArms | None) -> Select:
+        keys = _range_keys(self.dates[0], self.dates[-1], self.timezone, self.method)
+        days = (
+            DerivedDay.day,
+            DerivedDay.timezone,
+            DerivedDay.method,
+            DerivedDay.revision,
+            DerivedDay.built_revision,
+            DerivedDay.result,
+        )
+        if counts is None:
+            return select(*days).where(*keys).order_by(DerivedDay.day)
+        # One ordered statement: the input arms (by native ID), then the per-day results.
+        # The arms first: they settle the columns the results arm leaves blank.
+        tail = tuple((column.key, column.type) for column in days)
+        arms = [arm.add_columns(*_blank(tail)) for arm in counts.arms(session)]
+        given = counts.result_values(DerivedDay.day)
+        results = select(
+            literal(ITEM_DAY_ARM, Integer).label("tag"),
+            *(
+                type_coerce(given[name], kind).label(name)
+                if name in given
+                else cast(null(), kind).label(name)
+                for name, kind in counts.columns
+            ),
+            *days,
+        ).where(*keys)
+        union = union_all(*arms, results).subquery("cache_items")
+        lead = (union.c[name] for name in counts.lead)
+        ordered = (union.c[name] for name in counts.order)
+        return select(union).order_by(*lead, union.c.tag, *ordered, union.c.day)
+
+    async def items(
+        self,
+        session: AsyncSession,
+        *,
+        account_inputs: bool = False,
+        counts: ItemArms | None = None,
+    ) -> AsyncGenerator[dict, None]:
+        statement = self._statement(session, counts)
+        rows = await database(session).stream_one(session, statement)
+        try:
+            row = await rows.fetchone()
+            for day in self.dates:
+                if counts is not None:
+                    # The arm rows before this day (a batched statement's next batch).
+                    while row is not None and row.tag != ITEM_DAY_ARM:
+                        counts.consume(row)
+                        # Release each input row before requesting the next.
+                        row = None
+                        row = await rows.fetchone()
+                    await counts.ready(day)
+                revision = self._current_revision(day)
+                if row is None or row.day > day:
+                    yield _stale_cache_item(day, revision)
+                    continue
+                if (
+                    revision is not None
+                    and (row.day, row.timezone, row.method) == (day, self.timezone, self.method)
+                    and row.revision == row.built_revision == revision
+                    and row.result is not None
+                ):
+                    item = _current(day, revision, row.result)
+                    if account_inputs and item["state"] == "current":
+                        if "_scoped_input_members" in row.result:
+                            item["input_members"] = row.result["_scoped_input_members"]
+                        else:
+                            item = _stale_cache_item(day, revision)
+                else:
+                    item = _stale_cache_item(day, revision, failed=build_failed(row.result))
+                yield item
+                del item
+                # Release the decoded result before requesting the next row.
+                row = None
+                row = await rows.fetchone()
+        finally:
+            await rows.close()
+
+
+def _blank(columns: Sequence[tuple[str, Any]]) -> list:
+    """Typed NULL placeholders for another arm's columns."""
+    return [cast(null(), kind).label(name) for name, kind in columns]
+
+
+def _stale_cache_item(day: date, revision: int | None, *, failed: bool = False) -> dict:
+    item = {"date": day.isoformat(), "state": "stale"}
+    if revision is None:
+        return item | {"result": None}
+    # A revision recheck changes the state in place on the original current/error shape.
+    if failed:
+        return item | {"result": None, "revision": revision}
+    return item | {"revision": revision, "result": None}
+
+
+def _range_keys(first: date, last: date, timezone: str, method: str):
+    return (
+        DerivedDay.day >= first,
+        DerivedDay.day <= last,
+        DerivedDay.timezone == timezone,
+        DerivedDay.method == method,
+    )
+
+
+async def daily_cache_read(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    timezone: str,
+    *,
+    context: SelectedBuildContext,
+    accounting: bool = False,
+) -> DailyCacheRead:
+    """The revision vector of a range; with ``accounting`` the same statement also
+    projects each row's private scoped accounting, skipped scopes and build failure."""
+    dates = tuple(first + timedelta(days=offset) for offset in range(_check(first, last)))
+    empty = or_(DerivedDay.result.is_(None), cast(DerivedDay.result, Text) == "null")
+    columns = [DerivedDay.day, DerivedDay.revision, DerivedDay.built_revision, empty]
+    if accounting:
+        columns += [
+            DerivedDay.result["_scoped_input_members"],
+            DerivedDay.result[("scope", "skipped")],
+            DerivedDay.result["build_error"],
+        ]
+    rows = await session.execute(
+        select(*columns).where(*_range_keys(first, last, timezone, _method(context)))
+    )
+    revisions, found = {}, {}
+    for day, revision, built, is_empty, *private in rows:
+        revisions[day] = (revision, built, is_empty)
+        if private:
+            members, skipped, failure = private
+            found[day] = (members, skipped, failure is not None)
+    return DailyCacheRead(dates, timezone, context.selection_key, revisions, found)
+
+
 class DerivedRefresh:
-    def __init__(self, sessions: SessionFactory):
+    def __init__(self, sessions: SessionFactory, *, context: SelectedBuildContext | None = None):
         self.sessions = sessions
+        self.context = context
 
     async def run(self) -> int:
         """At most sixteen registered days per run, one transaction each, restart-safe.
@@ -396,7 +809,7 @@ class DerivedRefresh:
                 await session.execute(
                     select(DerivedDay.day, DerivedDay.timezone, DerivedDay.revision)
                     .where(
-                        DerivedDay.method == METHOD,
+                        DerivedDay.method == _method(self.context),
                         or_(
                             DerivedDay.revision != DerivedDay.built_revision,
                             DerivedDay.result.is_(None),
@@ -408,16 +821,23 @@ class DerivedRefresh:
             ).all()
         count = 0
         for day, timezone, revision in keys:
-            await build_day(self.sessions, day, timezone, revision)
+            await build_day(self.sessions, day, timezone, revision, **_context_arg(self.context))
             count += 1
         return count
 
 
 @database_operation
 async def build_fence(session: AsyncSession) -> bool:
-    """Only a fresh statement snapshot can follow the invalidation fence."""
-    isolation = await session.scalar(text("SELECT current_setting('transaction_isolation')"))
-    if isolation != "read committed":
-        return False
-    await session.execute(text(f"SELECT pg_advisory_xact_lock({BUILD_LOCK})"))
-    return True
+    """Only a fresh statement snapshot can follow the invalidation fence.
+
+    One round trip per build: CASE evaluates the lock only under READ COMMITTED, so a
+    REPEATABLE READ or SERIALIZABLE transaction gets False and takes no lock.
+    """
+    fenced = await session.scalar(
+        text(
+            "SELECT CASE WHEN pg_catalog.current_setting('transaction_isolation') = "
+            f"'read committed' THEN pg_catalog.pg_advisory_xact_lock({BUILD_LOCK}) IS NOT NULL "
+            "ELSE false END"
+        )
+    )
+    return fenced is True

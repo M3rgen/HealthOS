@@ -22,7 +22,7 @@ async def test_live_events_memory_and_queries_are_bounded(sessions, monkeypatch)
     monkeypatch.setattr(reader, "_SLEEP_BATCH", 16)
     original, add, value_type = (
         reader.SleepAccumulator,
-        reader.SleepAccumulator.add,
+        reader.SleepAccumulator.add_measure,
         reader.DailyValue,
     )
     live, values, peaks = weakref.WeakValueDictionary(), weakref.WeakValueDictionary(), []
@@ -45,7 +45,7 @@ async def test_live_events_memory_and_queries_are_bounded(sessions, monkeypatch)
         return value
 
     monkeypatch.setattr(reader, "SleepAccumulator", accumulator)
-    monkeypatch.setattr(original, "add", tracked_add)
+    monkeypatch.setattr(original, "add_measure", tracked_add)
     monkeypatch.setattr(reader, "DailyValue", measurement)
     memory = []
     for days, density in ((8, 16), (128, 16), (128, 48)):

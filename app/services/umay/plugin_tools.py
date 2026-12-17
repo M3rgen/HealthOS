@@ -5,15 +5,21 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
-from dataclasses import dataclass
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.core.plugin_dispatch_port import dispatch_for
 from app.core.plugin_manifest import validate_settings
 from app.core.plugin_paths import tool_name
+from app.core.plugin_result_evidence import (
+    evidence_refusal,
+    holds_issued_evidence,
+    issued_evidence,
+)
 from app.core.plugin_types import DEFAULT_BUDGETS
 from app.core.plugin_validation import bounded_value
 from app.services import operations
@@ -28,6 +34,17 @@ if TYPE_CHECKING:
         RegisteredDescriptor,
     )
     from app.services.synchronization.plugin_runtime import CallbackAdmission
+
+
+logger = logging.getLogger(__name__)
+
+# Round 3, B1: a read tool's result that echoes evidence the host issued to that same call is
+# refused with a fixed, value-free reply. The rule and the refusal live in the plugin contract
+# layer (``app.core.plugin_result_evidence``) so the plugin test kit applies the same ones.
+
+
+class ResultHoldsEvidence(Exception):
+    """Carries nothing: the refusal and its log line are fixed."""
 
 
 def plain(value: Any) -> Any:
@@ -47,6 +64,9 @@ def unique_json(pairs: list[tuple[str, object]]) -> dict:
     return out
 
 
+type SourceCheck = Callable[[], Awaitable[bool]]
+
+
 @dataclass(frozen=True)
 class ToolInvocation:
     """Authority and reply channel of the browser turn requesting this tool."""
@@ -56,6 +76,7 @@ class ToolInvocation:
     authorized: Callable[[], bool]
     grants: ToolGrants
     notify: Callable[[dict], Awaitable[None]]
+    watch_source: Callable[[SourceCheck], None] | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -88,6 +109,18 @@ class Runtime(Protocol):
     ) -> AbstractAsyncContextManager[CallbackAdmission]: ...
 
 
+class ToolScope(Protocol):
+    def __call__(
+        self,
+        entry: ToolEntry,
+        destination: str,
+        arguments: Mapping,
+        authorized: Callable[[], bool],
+        *,
+        watch_source: Callable[[SourceCheck], None] | None = None,
+    ) -> AbstractAsyncContextManager[Any]: ...
+
+
 class PluginTools:
     def __init__(
         self,
@@ -98,12 +131,7 @@ class PluginTools:
             [PluginRegistrations, RegisteredDescriptor], Sequence[str] | str
         ],
     ):
-        self.scoped_context: (
-            Callable[
-                [ToolEntry, str, Mapping, Callable[[], bool]], AbstractAsyncContextManager[Any]
-            ]
-            | None
-        ) = None
+        self.scoped_context: ToolScope | None = None
         self.registry, self.runtime = registry, runtime
         self.context_factory, self.destination_resolver = context_factory, destination_resolver
 
@@ -178,27 +206,46 @@ class PluginTools:
                 return self.current(catalog) and call.authorized()
 
             scope = (
-                self.scoped_context(entry, destination, args, authorized)
+                self.scoped_context(
+                    entry, destination, args, authorized, watch_source=call.watch_source
+                )
                 if self.scoped_context is not None
                 else nullcontext(self.context_factory(entry.owner, entry.descriptor, destination))
             )
-            async with scope as context:
-                async with self.runtime.admit(
-                    entry.owner.plugin_id, expected=entry.owner
-                ) as admission:
-                    result = await dispatch_for(admission.published).umay(
-                        entry.descriptor.registration.callback,
-                        context,
-                        args,
-                        deadline=admission.deadline,
-                    )
+            admit = self.runtime.admit(entry.owner.plugin_id, expected=entry.owner)
+            async with AsyncExitStack() as stack:
+                # Bind read ports inside the callback deadline and published release.
+                if (
+                    self.scoped_context is not None
+                    and entry.descriptor.registration.effect == "read"
+                ):
+                    admission = await stack.enter_async_context(admit)
+                    context = await stack.enter_async_context(scope)
+                else:
+                    context = await stack.enter_async_context(scope)
+                    admission = await stack.enter_async_context(admit)
+                issued = issued_evidence(context)
+                result = await dispatch_for(admission.published).umay(
+                    entry.descriptor.registration.callback,
+                    context,
+                    args,
+                    deadline=admission.deadline,
+                )
             if not self.current(catalog) or not call.authorized():
                 raise ToolRefused("tool_catalog_stale")
             bounded_value(result, postgres=True)
             output = wire(result)
             if len(output) > DEFAULT_BUDGETS.json_output_bytes:
                 raise ToolRefused("tool_output_limit")
+            if holds_issued_evidence(issued, output):
+                raise ResultHoldsEvidence
             return json.loads(output), True
+        except ResultHoldsEvidence:
+            logger.warning(
+                "Umay plugin tool result refused: it held archive evidence issued to the call (%s)",
+                name,
+            )
+            return evidence_refusal(), False
         except operations.plugin_process_watch.OutcomeUnknown:
             return {"error": "outcome_unknown"}, False
         except (

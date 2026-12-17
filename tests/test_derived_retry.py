@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -16,6 +17,7 @@ from support.invalidation import drain_invalidations
 from app.cli import derived_retry
 from app.db.base import Base
 from app.models.derived import DerivedDay
+from app.services.dashboard_views import selected_build_context
 from app.services.interpretation import derived
 
 
@@ -34,8 +36,15 @@ async def test_real_module_recovers_once_and_preserves_all_source_tables(tmp_pat
         await store(sessions, "steps", steps(count=100))
         await store(sessions, "steps", steps(count=120))  # archive history too
         await manual(sessions, 80)
-        await fail_derived_range(sessions, monkeypatch)
-        failed = await cache(sessions)
+        context = selected_build_context()
+
+        async def fail(*args):
+            raise ValueError("998877")
+
+        method = f"source-daily/15:{context.selection_key}"
+        await derived.build_range(sessions, DAY, DAY, "UTC", context=replace(context, build=fail))
+        async with sessions() as session:
+            failed = await session.get(DerivedDay, (DAY, "UTC", method))
         async with sessions() as session:
             before = await snapshot(session)
         env = os.environ | {"DATABASE_URL": url}
@@ -70,10 +79,12 @@ async def test_real_module_recovers_once_and_preserves_all_source_tables(tmp_pat
             assert result.returncode == 0, result.stderr
             assert expected in result.stdout
             assert "998877" not in result.stdout + result.stderr
-        current = await cache(sessions)
-        assert current.build_count == failed.build_count + 1
-        assert current.revision == current.built_revision == failed.revision
-        assert (await read(sessions))["days"][0]["state"] == "current"
+        async with sessions() as session:
+            current = await session.get(DerivedDay, (DAY, "UTC", method))
+            assert current.build_count == failed.build_count + 1
+            assert current.revision == current.built_revision == failed.revision
+            result = await derived.derived_range(session, DAY, DAY, "UTC", context=context)
+            assert result["days"][0]["state"] == "current"
         async with sessions() as session:
             assert await snapshot(session) == before
     finally:

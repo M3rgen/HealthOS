@@ -33,10 +33,11 @@ class State:
         return {"id": operation_id, "stage": "done", "status": "succeeded"}
 
 
-def management(sessions, *, safe_mode=False, grants=None, state=None):
+def management(storage, *, safe_mode=False, grants=None, state=None):
+    sessions, pointers = storage
     lifecycle = SimpleNamespace(
         state=state or State(sessions),
-        configuration=SimpleNamespace(),
+        configuration=SimpleNamespace(secret_root=pointers.root.parent / "secrets"),
         safe_mode=safe_mode,
         boot_generation=1,
     )
@@ -48,7 +49,7 @@ async def test_source_status_decorates_only_active_plugins_and_tolerates_failure
     store = PluginStateStore(sessions, pointers)
     request, release, manifest = await seed_catalog(sessions)
     await activate_release(store, request, release, manifest, boot=1)
-    service = management(sessions)
+    service = management(storage)
     calls = []
 
     async def source_status(owner):
@@ -74,8 +75,7 @@ async def test_source_status_decorates_only_active_plugins_and_tolerates_failure
 
 
 async def test_unknown_release_and_uninstalled_target_are_refused(storage):
-    sessions, _ = storage
-    service = management(sessions)
+    service = management(storage)
     with pytest.raises(ManagementError, match="^release_not_found$"):
         await service.release(PLUGIN, "0.1.0")
     with pytest.raises(ManagementError, match="^release_not_found$"):
@@ -92,8 +92,7 @@ def test_preview_without_material_is_unavailable():
 
 
 async def test_activation_requires_supported_runtime(storage):
-    sessions, _ = storage
-    service = management(sessions)
+    service = management(storage)
 
     async def unsupported(session):
         return False
@@ -106,7 +105,7 @@ async def test_activation_requires_supported_runtime(storage):
 async def test_replayed_pending_activation_requests_restart(storage):
     sessions, _ = storage
     replayed = {"id": "op", "stage": "pending_restart", "status": "running"}
-    service = management(sessions, state=State(sessions, replayed))
+    service = management(storage, state=State(sessions, replayed))
     restarts = []
 
     async def restart(operation_id, actor):
@@ -128,7 +127,7 @@ async def test_replayed_pending_activation_requests_restart(storage):
 async def test_activation_shape_is_checked_before_admission(storage, action, handle, safe, code):
     sessions, _ = storage
     state = State(sessions)
-    service = management(sessions, safe_mode=safe, state=state)
+    service = management(storage, safe_mode=safe, state=state)
     with pytest.raises(ManagementError, match=f"^{code}$"):
         await service.activate(OTHER, action, "session", "key", handle)
     assert state.admitted == []
@@ -137,15 +136,14 @@ async def test_activation_shape_is_checked_before_admission(storage, action, han
 async def test_maintenance_activation_without_lease_reports_operation(storage):
     sessions, _ = storage
     state = State(sessions)
-    service = management(sessions, state=state)
+    service = management(storage, state=state)
     result = await service.activate(OTHER, "disable", "session", "key", None)
     assert result == {"id": "op", "stage": "done", "status": "succeeded"}
     assert [request.action for request in state.admitted] == ["disable"]
 
 
 def test_confirmation_tokens_are_bound_and_short_lived(storage):
-    sessions, _ = storage
-    service = management(sessions)
+    service = management(storage)
     token = service.confirmation("session", "receiver", ["evidence"])
     assert service.confirmation("session", "receiver", ["evidence"], token) == token
     for session, evidence, candidate in (
@@ -161,8 +159,8 @@ def test_confirmation_tokens_are_bound_and_short_lived(storage):
 async def test_receiver_management_requires_grants_and_known_receiver(storage, tmp_path):
     sessions, _ = storage
     with pytest.raises(ManagementError, match="^management_unavailable$"):
-        await management(sessions).receiver(OTHER, "daily", "session")
-    service = management(sessions, grants=ReceiverGrants(sessions, tmp_path / "grants"))
+        await management(storage).receiver(OTHER, "daily", "session")
+    service = management(storage, grants=ReceiverGrants(sessions, tmp_path / "grants"))
     with pytest.raises(ManagementError, match="^receiver_not_found$"):
         await service.receiver(OTHER, "daily", "session")
 
@@ -173,7 +171,7 @@ async def test_receiver_confirmation_without_grantable_target_is_refused(storage
     request, release, manifest = await seed_catalog(sessions)
     await activate_release(store, request, release, manifest, boot=1)
     secrets = SimpleNamespace(read=lambda name: _none())
-    service = management(sessions, grants=ReceiverGrants(sessions, tmp_path / "grants"))
+    service = management(storage, grants=ReceiverGrants(sessions, tmp_path / "grants"))
     service.config = SimpleNamespace(secrets=lambda plugin_id, manifest: secrets)
     status = await service.receiver(PLUGIN, "daily", "session")
     assert status["granted"] is False and status["endpoint"] is None

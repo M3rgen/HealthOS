@@ -100,6 +100,23 @@ async def test_management_errors_become_fixed_codes(failure, status, detail):
     )
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "changed_release_history",
+        "lost_entry_history",
+        "lost_security_history",
+        "catalog_rollback",
+        "future_catalog",
+    ],
+)
+@pytest.mark.parametrize("path", ["/api/plugins/catalog", "/api/plugins/catalog/refresh"])
+async def test_catalog_history_refusals_are_named(code, path):
+    management = Management(ValueError(code))
+    method = "POST" if path.endswith("/refresh") else "GET"
+    assert (await _call(management, method, path))[:2] == (409, code)
+
+
 @pytest.mark.parametrize("candidate", ["short", "x" * 43 + "!", None])
 async def test_candidate_header_must_be_one_handle(candidate):
     management = Management()

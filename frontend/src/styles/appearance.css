@@ -9,7 +9,6 @@
 }
 .appearance-mark.is-mask {
   background: var(--amber);
-  -webkit-mask: var(--mark) center/contain no-repeat;
   mask: var(--mark) center/contain no-repeat;
 }
 .appearance-mark img {
@@ -44,7 +43,6 @@
 }
 .glyph-mask {
   background: currentColor;
-  -webkit-mask: var(--glyph) center/contain no-repeat;
   mask: var(--glyph) center/contain no-repeat;
 }
 
@@ -346,7 +344,7 @@
     height: 26px;
   }
 }
-/* The default header mark is lane C artwork with its own colours and strokes. */
+/* The default header mark uses the colours and strokes in the artwork. */
 .brand .brand-mark.brand-mark-art {
   stroke: none;
   stroke-width: initial;

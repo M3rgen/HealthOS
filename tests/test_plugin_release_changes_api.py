@@ -173,3 +173,18 @@ async def test_older_selection_remains_ineligible_and_direction_is_serialized(si
         json={"handle": response.json()["handle"], "idempotency_key": "older-review-only"},
     )
     assert refused.status_code == 400
+
+
+async def test_republished_release_bytes_are_refused_by_name(site):
+    """The acceptance reproduction: same version, other bytes, higher generation."""
+    first = await review(site, "0.1.0")
+    assert first.status_code == 200, first.text
+    publish(site, "0.2.0", MANIFEST.replace(b"0.1.0", b"0.2.0"))
+    assert (await site.client.post("/api/plugins/catalog/refresh")).status_code == 200
+    changed = site.doc["plugins"][0]["releases"]
+    changed[-1] = {**changed[-1], "sha256": "c" * 64}
+    site.doc["generation"] += 1
+    site.index.write_bytes(encoded(site.doc))
+    refused = await site.client.post("/api/plugins/catalog/refresh")
+    assert refused.status_code == 409
+    assert refused.json() == {"detail": "changed_release_history"}

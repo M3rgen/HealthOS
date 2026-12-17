@@ -106,6 +106,7 @@ class Dashboard(TypedDict):
     profile: dict[str, ProfileMeasurement]
     charts: dict[str, Any]
     precedence: dict[str, Any]
+    selection_key: str
     sleep_method: str
 
 
@@ -125,3 +126,106 @@ class History(TypedDict):
     latest_date: date | None
     timezone: str
     days: list[HistoryDay]
+
+
+class SleepSessionRow(TypedDict):
+    key: str
+    start: str
+    end: str
+    start_local: str
+    end_local: str
+    asleep_seconds: float | None
+    elapsed_seconds: float
+    role: Literal["main", "additional"]
+    overlaps_main: bool
+    choosable: bool
+    unchoosable_reason: Literal["invalid_interval", "duplicate_key", "source_too_long"] | None
+    assumptions: list[str]
+    method_version: str
+
+
+class SleepSourceRef(TypedDict):
+    source: str
+    label: str
+    provider: str
+
+
+class SleepOtherSource(SleepSourceRef):
+    value: float
+    sessions: int | None
+
+
+class SleepDay(TypedDict):
+    date: str
+    partial: bool
+    total_seconds: float | None
+    source: SleepSourceRef | None
+    sessions_state: Literal["listed", "none", "daily_total_only", "over_limit"]
+    main_by: Literal["rule", "user"] | None
+    choice_stale: bool
+    sessions: list[SleepSessionRow]
+    other_sources: list[SleepOtherSource]
+
+
+class SleepView(TypedDict):
+    timezone: str
+    start_date: date
+    end_date: date
+    main_sleep_rule: Literal["main_sleep/1"]
+    main_sleep_min_seconds: Literal[10800]
+    days: list[SleepDay]
+    unavailable_readers: NotRequired[list[UnavailableReader]]
+
+
+class SleepChoiceResult(TypedDict):
+    changed: bool
+    day: SleepDay
+
+
+class BaselineStatistics(TypedDict):
+    count: int
+    median: float | None
+    mad: float | None
+    minimum: float | None
+    maximum: float | None
+    p10: float | None
+    p90: float | None
+
+
+class BaselineRow(TypedDict):
+    state: Literal["insufficient", "unavailable", "available"]
+    provider: NotRequired[str]
+    evidence_digest: NotRequired[str]
+    metric: str
+    source: str
+    definition: str
+    unit: str
+    method_version: str
+    method_details: dict[str, Any]
+    time_basis: str
+    reason_codes: list[str]
+    date: str
+    value: float | None
+    eligible: bool
+    support_days: int
+    expected_days: int
+    minimum_support: int
+    statistics: BaselineStatistics
+    percentile: float | None
+    robust_z: float | None
+
+
+class DashboardBaseline(TypedDict):
+    date: str
+    timezone: str
+    state: Literal["ready", "refused"]
+    refusal: str | None
+    method: Literal["median-mad-linear-quantile-midrank/2"]
+    band: Literal["p10_p90"]
+    lookback_days: int
+    required_days: int
+    basis: NotRequired[Literal["streams"]]
+    selection_key: NotRequired[str]
+    not_comparable: NotRequired[dict[str, str]]
+    rows: list[BaselineRow]
+    provider_scope: dict[str, Any]

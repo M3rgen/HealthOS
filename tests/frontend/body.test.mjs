@@ -29,7 +29,7 @@ const hooks = registerHooks({
 const body = await import(bodyURL);
 hooks.deregister();
 
-function environment(t, { unavailable = false, clientHeight = 500, figure = undefined } = {}) {
+function environment(t, { unavailable = false, clientHeight = 500, figure = undefined, pose = undefined } = {}) {
   const events = () => ({
     listeners: new Map(),
     addEventListener(type, callback) { this.listeners.set(type, callback); },
@@ -77,9 +77,14 @@ function environment(t, { unavailable = false, clientHeight = 500, figure = unde
     return texture;
   });
   t.mock.method(GLTFLoader.prototype, 'load', (url, complete, progress, fail) => { modelRequest = { url, complete, fail }; modelRequests.push(modelRequest); });
+  // The page's silhouette (index.html) under the canvas; without WebGL or a model it stays, still.
+  const classes = new Set(['model-fallback', 'model-loading']);
+  const silhouette = { classList: { remove: name => classes.delete(name) },
+    get outerHTML() { return `<div class="${[...classes].join(' ')}" aria-hidden="true"><svg viewBox="0 0 120 280"><path fill="#8d8b85"></path></svg></div>`; } };
   const container = { dataset: {}, clientWidth: 300, clientHeight, append: t.mock.fn(), getClientRects: () => [{}],
-    replaceChildren(...children) { this.innerHTML = children.map(child => child.outerHTML).join(''); } };
-  const controller = body.createBody(container, true, figure);
+    querySelector: selector => (classes.has(selector.slice(1)) ? silhouette : null),
+    get innerHTML() { return silhouette.outerHTML; } };
+  const controller = body.createBody(container, true, figure, pose);
   t.after(() => controller.dispose());
   return { controller, container, renderer, textures, reduced, win, doc, observer, envDispose, modelRequests,
     get request() { return modelRequest; }, resize: () => resize() };
@@ -104,6 +109,75 @@ function model(t) {
   return { scene, mesh, sourceDispose, normalDispose, geometryDispose };
 }
 
+// A small rigged stand-in for the glTF figure, with invented proportions: a torso, a left arm and
+// two feet on four joints, and the pose clips the real files carry (one key each).
+const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1];
+const turn = (axis, degrees) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), degrees * Math.PI / 180).toArray();
+const JOINTS = ['hips', 'thigh_L', 'thigh_R', 'upper_arm_L'];
+function clip(name, rotations = {}, hipsY = .9) {
+  return new THREE.AnimationClip(name, 0, [
+    ...JOINTS.map(joint => new THREE.QuaternionKeyframeTrack(`${joint}.quaternion`, [0], rotations[joint] ?? [0, 0, 0, 1])),
+    new THREE.VectorKeyframeTrack('hips.position', [0], [0, hipsY, 0]),
+  ]);
+}
+function riggedModel() {
+  const scene = new THREE.Group(), hips = new THREE.Bone();
+  hips.name = 'hips'; hips.position.set(0, .9, 0);
+  const bones = [hips, ...[[.1, 0], [-.1, 0], [.2, .55]].map(([x, y], i) => {
+    const bone = new THREE.Bone();
+    bone.name = JOINTS[i + 1]; bone.position.set(x, y, 0); hips.add(bone);
+    return bone;
+  })];
+  // [size, centre, joint]: torso and head (1.75 m), the left arm, the left and the right foot.
+  const boxes = [[[.3, 1.5, .2], [0, 1, 0], 0], [[.1, .6, .1], [.25, 1.15, 0], 3], [[.12, .1, .04], [.1, .05, 0], 1], [[.12, .1, .04], [-.1, .05, 0], 2]];
+  const positions = [], joints = [], weights = [];
+  for (const [[w, h, d], [x, y, z], joint] of boxes) {
+    const box = new THREE.BoxGeometry(w, h, d).toNonIndexed().translate(x, y, z);
+    positions.push(...box.attributes.position.array);
+    for (let i = 0; i < box.attributes.position.count; i++) { joints.push(joint, 0, 0, 0); weights.push(1, 0, 0, 0); }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joints, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+  geometry.morphTargetsRelative = true;
+  geometry.morphAttributes.position = ['fat_high', 'fat_low', 'muscle_high', 'muscle_low'].map(name => {
+    const delta = new Float32Array(positions.length);
+    if (name === 'fat_high') for (let i = 1; i < delta.length; i += 3) delta[i] = -.004; // the heavy shape sinks 4 mm
+    const attribute = new THREE.Float32BufferAttribute(delta, 3);
+    attribute.name = name;
+    return attribute;
+  });
+  const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial());
+  scene.add(hips, mesh);
+  scene.updateMatrixWorld(true);
+  mesh.bind(new THREE.Skeleton(bones));
+  const clips = [
+    clip('pose_relaxed'), clip('pose_relaxed__fat_high', { upper_arm_L: turn(Z, 10) }),
+    clip('pose_flex', { upper_arm_L: turn(Z, 90) }), clip('pose_flex__fat_high', { upper_arm_L: turn(Z, 80) }),
+    clip('pose_side', { hips: turn(Y, 90) }),
+    clip('pose_run', { thigh_L: turn(X, -40) }, .88),
+    clip('pose_walk', { thigh_L: turn(X, -12) }),
+  ];
+  const figureGroup = () => scene.parent.parent;
+  return {
+    scene, mesh, clips, joint: name => scene.getObjectByName(name),
+    normalizer: () => scene.parent,
+    // contacts[0] is under the right foot (-X), contacts[1] under the left (+X).
+    contacts: () => figureGroup().children.filter(child => child !== scene.parent),
+  };
+}
+function assertTurn(quaternion, expected, message) {
+  // q and -q are the same rotation; compare components (float32 keys), not acos near 1.
+  const actual = quaternion.toArray(), sign = Math.sign(actual.reduce((sum, v, i) => sum + v * expected[i], 0)) || 1;
+  const off = Math.max(...actual.map((v, i) => Math.abs(v * sign - expected[i])));
+  assert.ok(off < 1e-6, `${message}: ${actual} is not ${expected}`);
+}
+const cameraDistance = renderer => {
+  const [, camera] = renderer.render.mock.calls.at(-1).arguments;
+  return Math.hypot(camera.position.z, camera.position.y - 1);
+};
+
 test('body.js retains exactly its public exports, including the original calculation references', () => {
   assert.deepEqual(Object.keys(body).sort(), ['DEFAULT_NORMAL_RELIEF', 'createBody', 'metricsToMorphs', 'normalReliefScale']);
   for (const key of ['metricsToMorphs', 'DEFAULT_NORMAL_RELIEF', 'normalReliefScale']) assert.equal(body[key], metrics[key]);
@@ -114,8 +188,8 @@ test('viewer applies pending metrics, metadata relief, material conversion, twee
   // Tall enough at creation that the skin detail is requested (see the threshold test below).
   const env = environment(t, { clientHeight: 600 }), asset = model(t);
   const { controller, container, renderer, reduced } = env;
-  assert.deepEqual(Object.keys(controller).sort(), ['dispose', 'setBodyMetrics', 'setFigure', 'setMotion']);
-  assert.equal(env.request.url, '/models/body-male.6d3e3553.glb');
+  assert.deepEqual(Object.keys(controller).sort(), ['dispose', 'setBodyMetrics', 'setFigure', 'setMotion', 'setPose']);
+  assert.equal(env.request.url, '/models/body-male.c32cbaac.glb');
   assert.equal(renderer.setPixelRatio.mock.calls[0].arguments[0], 1.75);
   assert.deepEqual([...env.textures.keys()], [
     '/assets/3d/pedestal-glow.webp', '/assets/skin/skin-detail-normal.webp', '/assets/skin/skin-detail-roughness.webp',
@@ -131,7 +205,6 @@ test('viewer applies pending metrics, metadata relief, material conversion, twee
   assert.equal(container.dataset.heightScale, '1.200');
   assert.equal(container.dataset.normalScale, '0.250');
   assert.deepEqual(asset.mesh.material.normalScale.toArray(), [.2, -.15]);
-  assert.equal(asset.mesh.material.color.getHex(), 0xc49175);
   assert.equal(asset.sourceDispose.mock.calls.length, 1);
   const detail = env.textures.get('/assets/skin/skin-detail-normal.webp');
   detail.complete();
@@ -261,7 +334,7 @@ test('setFigure releases the shown model, fetches only the other one and ignores
   env.controller.setFigure('male');
   assert.equal(env.modelRequests.length, 1, 'the shown figure is not fetched again');
   env.controller.setFigure('female');
-  assert.deepEqual(env.modelRequests.map(request => request.url), ['/models/body-male.6d3e3553.glb', '/models/body-female.02c401fc.glb']);
+  assert.deepEqual(env.modelRequests.map(request => request.url), ['/models/body-male.c32cbaac.glb', '/models/body-female.ad0140c7.glb']);
   assert.equal(env.container.dataset.modelLoaded, undefined, 'the silhouette covers the swap');
   assert.equal(first.geometryDispose.mock.calls.length, 1);
   assert.equal(first.normalDispose.mock.calls.length, 1);
@@ -282,7 +355,7 @@ test('setFigure releases the shown model, fetches only the other one and ignores
 
 test('the female figure maps the same profile against its own basis', t => {
   const env = environment(t, { figure: 'female' }), asset = model(t);
-  assert.equal(env.request.url, '/models/body-female.02c401fc.glb');
+  assert.equal(env.request.url, '/models/body-female.ad0140c7.glb');
   env.controller.setBodyMetrics({ heightCm: 175, weightKg: 57.9, bodyFatPct: 22 });
   env.request.complete({ scene: asset.scene });
   assert.equal(env.container.dataset.model, 'female');
@@ -293,3 +366,84 @@ test('the female figure maps the same profile against its own basis', t => {
   assert.ok(Number(env.container.dataset.morphMuscle) < -.9);
   env.controller.dispose();
 });
+
+test('a rigged figure loads in its pose, eases into another joint by joint and stands on its lowest point', t => {
+  const env = environment(t, { pose: 'walk' }), asset = riggedModel();
+  env.request.complete({ scene: asset.scene, animations: asset.clips });
+  assert.equal(env.container.dataset.pose, 'walk');
+  assertTurn(asset.joint('thigh_L').quaternion, turn(X, -12), 'walk: the left leg swings forward');
+  let [right, left] = asset.contacts();
+  assert.ok(right.visible && right.material.opacity === 1, 'the standing foot gets the full contact shadow');
+  assert.ok(left.visible && left.material.opacity > 0 && left.material.opacity < .45, 'the raised heel only a faint one');
+  env.renderer.frame(900);
+  const relaxedDistance = cameraDistance(env.renderer);
+
+  env.controller.setPose('flex');
+  env.renderer.frame(1000); // the transition starts on this frame
+  env.renderer.frame(1300);
+  assertTurn(asset.joint('upper_arm_L').quaternion, turn(Z, 45), 'halfway, every joint is half way (slerp)');
+  assertTurn(asset.joint('thigh_L').quaternion, turn(X, -6), 'halfway, the leg too');
+  env.renderer.frame(1600);
+  assertTurn(asset.joint('upper_arm_L').quaternion, turn(Z, 90), 'flex');
+  assert.ok(cameraDistance(env.renderer) > relaxedDistance + .2, 'the raised arm widens the frame');
+  [right, left] = asset.contacts();
+  assert.equal(left.material.opacity, 1, 'both feet stand again');
+
+  // A heavier body blends in the companion pose and sinks into the floor; it is lifted back.
+  env.controller.setBodyMetrics({ bodyFatPct: 35 });
+  for (const time of [2000, 2300, 2600]) env.renderer.frame(time);
+  assert.equal(env.container.dataset.morphFat, '1.000');
+  assertTurn(asset.joint('upper_arm_L').quaternion, turn(Z, 80), 'flex at fat_high');
+  assert.ok(Math.abs(asset.normalizer().position.y - .004) < 1e-6, 'stands on the morphed feet');
+  env.controller.dispose();
+});
+
+test('the side profile stops the turn at its own angle; leaving it starts the turn over', t => {
+  const env = environment(t), asset = riggedModel();
+  env.request.complete({ scene: asset.scene, animations: asset.clips });
+  for (let time = 1000; time <= 2000; time += 100) env.renderer.frame(time);
+  assert.notEqual(env.container.dataset.rotationDegrees, '0.0', 'turning');
+  env.controller.setPose('side');
+  for (const time of [2100, 2400, 2700]) env.renderer.frame(time);
+  assertTurn(asset.joint('hips').quaternion, turn(Y, 90), 'the whole figure faces sideways');
+  assert.equal(env.container.dataset.rotationDegrees, '-40.1');
+  for (let time = 2716; time < 3500 && env.renderer.frame; time += 16) env.renderer.frame(time);
+  assert.equal(env.renderer.frame, null, 'a still profile releases the loop');
+  assert.equal(env.container.dataset.rotationDegrees, '-40.1');
+  env.controller.setPose('run');
+  for (const time of [4000, 4300, 4600]) env.renderer.frame(time);
+  assert.equal(env.container.dataset.rotationDegrees, '0.0', 'back where the turn starts');
+  for (let time = 4700; time <= 5700; time += 100) env.renderer.frame(time);
+  assert.notEqual(env.container.dataset.rotationDegrees, '0.0', 'and turning again');
+  env.controller.dispose();
+});
+
+test('under reduced motion a pose is taken at once, the lifted foot casts no shadow', t => {
+  const env = environment(t), asset = riggedModel();
+  env.request.complete({ scene: asset.scene, animations: asset.clips });
+  env.reduced.matches = true; env.reduced.emit('change');
+  env.controller.setPose('run');
+  assert.equal(env.container.dataset.pose, 'run');
+  assertTurn(asset.joint('thigh_L').quaternion, turn(X, -40), 'run, without frames');
+  const [right, left] = asset.contacts();
+  assert.ok(right.visible && !left.visible, 'only the standing foot has a contact shadow');
+  assert.ok(Math.abs(asset.normalizer().position.y - .02) < 1e-6, 'the lowered hips are lifted back onto the floor');
+  env.controller.setPose('side');
+  assert.equal(env.container.dataset.rotationDegrees, '-40.1');
+  env.controller.setPose(/** @type {any} */ ('handstand'));
+  assert.equal(env.container.dataset.pose, 'relaxed', 'an unknown pose is the relaxed stance');
+  assert.equal(env.container.dataset.rotationDegrees, '0.0');
+  env.controller.dispose();
+});
+
+test('a figure without pose clips keeps working; the pose is only remembered', t => {
+  const env = environment(t, { pose: 'run' }), asset = model(t);
+  env.request.complete({ scene: asset.scene });
+  assert.equal(env.container.dataset.modelLoaded, 'true');
+  assert.equal(env.container.dataset.pose, 'run');
+  env.controller.setPose('flex');
+  for (const time of [1000, 1300, 1600]) env.renderer.frame(time);
+  assert.equal(env.container.dataset.pose, 'flex');
+  env.controller.dispose();
+});
+

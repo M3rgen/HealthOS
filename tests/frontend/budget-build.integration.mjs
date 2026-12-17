@@ -69,6 +69,41 @@ test('a real production build rejects a static import of body and three.js', t =
   assert.match(result.log, /body\/three.js entered the initial static graph/);
 });
 
+test('the production graph loads the receipt view and its painters on demand', async () => {
+  let chunks;
+  await build({
+    root: frontend, configFile: productionConfig, logLevel: 'silent',
+    build: { write: false },
+    plugins: [{
+      name: 'observe-receipt-chunks',
+      generateBundle(_options, bundle) {
+        chunks = new Map(Object.values(bundle).filter(item => item.type === 'chunk')
+          .map(chunk => [chunk.fileName, chunk]));
+      },
+    }],
+  });
+  const closure = (roots, edges) => {
+    const seen = new Set(roots);
+    for (const file of seen) for (const dependency of edges(chunks.get(file))) seen.add(dependency);
+    return seen;
+  };
+  const entries = [...chunks.values()].filter(chunk => chunk.isEntry).map(chunk => chunk.fileName);
+  const statics = chunk => chunk.imports;
+  const initial = closure(entries, statics);
+  const reachable = closure(entries, chunk => [...chunk.imports, ...chunk.dynamicImports]);
+  function containing(module) {
+    return [...chunks.values()].filter(chunk => chunk.moduleIds.some(id => id.endsWith(`/src/${module}`)))
+      .map(chunk => chunk.fileName);
+  }
+  const views = containing('chat-transfer.js'), painters = containing('i18n/umay-archive.js');
+  for (const [module, files] of [['chat-transfer.js', views], ['i18n/umay-archive.js', painters]]) {
+    assert.ok(files.length, `${module} is absent from the production graph`);
+    assert.ok(files.every(file => !initial.has(file) && reachable.has(file)), `${module} must be deferred`);
+  }
+  const receiptGraph = closure(views, statics);
+  assert.ok(painters.every(file => receiptGraph.has(file)), 'the deferred view loads its painters together');
+});
+
 test('the real frontend build budgets the model and its textures', () => {
   const report = cliRealBuild();
   const { figure, deferred, initial, notice } = report;

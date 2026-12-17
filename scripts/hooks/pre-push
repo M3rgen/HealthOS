@@ -1,32 +1,976 @@
-#!/usr/bin/env bash
-# Installed by `make hooks`. Protect the public remote; private mirrors are unaffected.
-# Git supplies: local-ref local-object remote-ref remote-object, once per pushed ref.
-set -euo pipefail
-[ "${1:-}" = origin ] || exit 0
+#!/bin/bash -p
+# Installed by `make hooks`. Protect GitHub and verify exemptions for listed private mirrors.
+# Git supplies two arguments, the remote's name (or the address typed when no named remote is used)
+# and the address pushed to, after url.*.insteadOf/pushInsteadOf and remote.*.pushurl; then, on
+# standard input, local-ref local-object remote-ref remote-object, once per pushed ref.
+#
+# The address decides. GitHub pushes get the checks below. A private target must be listed exactly:
+#   git config --local --add healthos.privatePushUrl <address>   # repeatable; never GitHub
+# Every other target is refused.
 
-fail() { echo "pre-push: $*" >&2; exit 1; }
+# Refusal is the default, by construction. This trap is the first command: every way out of
+# this file except the two explicit approvals below (`hook_accept` in the entry point and
+# `hook_exempt`/`hook_approved` in the checked run) exits 1, whatever went wrong before it (a
+# quoting slip, an unset variable, an `exit 0` anywhere, a failed command without `set -e`).
+trap 'exit 1' EXIT
+
+# A known environment before anything else runs (docs/DEVELOPMENT.md, "The hook's environment").
+# `bash -p` reads no BASH_ENV or ENV file and imports no functions. The entry point (the block
+# below that ends in `hook_accept`) runs the checks as a child, under exactly that environment,
+# through a supervisor, and exits 0 only when the supervisor relays one approval line for this
+# push. Standard input and the arguments pass through unchanged. Every other variable is dropped:
+# it can no longer choose the hook's shell, interpreter or Git helpers. The configuration the push
+# itself uses (HOOK_DESTINATION_CONFIG and the numbered GIT_CONFIG_KEY_n/VALUE_n pairs below
+# GIT_CONFIG_COUNT) is kept, but only the calls that classify where the push goes see it
+# (destination_git below).
+#
+# The supervisor reads the ref list itself and hashes it (the batch digest), hands it to the
+# checked run and gives that run one approval channel, descriptor 4. It approves only when the
+# run exited 0 AND wrote exactly one line for this digest: `healthos-pre-push-approved <digest>`,
+# which only the receipt verifier writes after every pushed commit has a valid receipt, or
+# `healthos-pre-push-exempt <reason> <digest>` for a reason in HOOK_EXEMPT, which the supervisor
+# checks again against the ref list where it can. After HOOK_SECONDS it ends the run and its
+# process group and refuses. Anything else (no line, a wrong digest, an exception or syntax error
+# in any embedded program, a missing interpreter, a signal) is a refusal.
+PYTHON=/usr/bin/python3
+HOOK_SECONDS=600
+# Every push the hook lets through without a snapshot receipt, all of them, in one place:
+#   private-target      a listed private address that does not resolve to GitHub
+#   no-updates          Git sent no ref update (the supervisor checks the list is empty)
+#   candidate-deletion  a GitHub batch of snapshot candidate deletions only (checked again)
+HOOK_EXEMPT=(private-target no-updates candidate-deletion)
+HOOK_SUPERVISOR='
+import hashlib
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+
+seconds, exempt, command = int(sys.argv[1]), sys.argv[2].split(), sys.argv[3:]
+child = None
+
+
+# The supervisor prints nothing: it ends with a status the entry point turns into one line of
+# HOOK_REFUSALS (3: the checked run refused and said so; 70: no approval; 71: deadline; 72: the
+# ref list cannot be read; 73: too large; 74: the checked run ended without saying why).
+def refuse(status):
+    sys.exit(status)
+
+
+def end_group():
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except (ProcessLookupError, PermissionError):  # macOS: EPERM for a zombie group
+            pass
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def interrupted(signum, frame):
+    if child is not None:
+        end_group()
+    refuse(74)
+
+
+for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+    signal.signal(getattr(signal, name), interrupted)
+# The ref list from Git arrives on descriptor 3; this interpreter has /dev/null as its own input.
+chunks = []
+while True:
+    try:
+        chunk = os.read(3, 65536)
+    except OSError:
+        refuse(72)
+    if not chunk:
+        break
+    chunks.append(chunk)
+    if sum(map(len, chunks)) > 16 * 1024 * 1024:
+        refuse(73)
+os.close(3)
+data = b"".join(chunks)
+digest = hashlib.sha256(data).hexdigest()
+reader, writer = os.pipe()
+if reader == 4:
+    reader, old = os.dup(reader), reader
+    os.close(old)
+if writer != 4:
+    os.dup2(writer, 4)
+    os.close(writer)
+child = subprocess.Popen(command, stdin=subprocess.PIPE, pass_fds=(4, 9), start_new_session=True)
+os.close(4)
+
+
+def feed():
+    try:
+        child.stdin.write(data)
+        child.stdin.close()
+    except OSError:
+        pass
+
+
+threading.Thread(target=feed, daemon=True).start()
+try:
+    status = child.wait(timeout=seconds)
+except subprocess.TimeoutExpired:
+    end_group()
+    refuse(71)
+os.set_blocking(reader, False)
+try:
+    line = os.read(reader, 4096).decode("ascii", "replace")
+except BlockingIOError:
+    line = ""
+if status != 0:
+    refuse(3 if status == 3 else 74)
+deletion = re.compile(r"\(delete\) 0+ refs/heads/snapshot/v[0-9.]+ [0-9a-f]{40,64}")
+lines = data.decode("ascii", "replace").splitlines()
+holds = {
+    "private-target": True,
+    "no-updates": data == b"",
+    "candidate-deletion": bool(lines) and all(deletion.fullmatch(entry) for entry in lines),
+}
+match = re.fullmatch(r"healthos-pre-push-exempt ([a-z-]+) ([0-9a-f]{64})\n", line)
+approved = line == "healthos-pre-push-approved " + digest + "\n" or (
+    match is not None
+    and match.group(1) in exempt
+    and holds.get(match.group(1), False)
+    and match.group(2) == digest
+)
+if not approved:
+    refuse(70)
+os.write(5, line.encode("ascii"))
+sys.exit(0)
+'
+# Every refusal, all of them, in one place: `fail <code> [<number>]` prints exactly one line,
+# `pre-push: refused: <code>: <text>` ({n} is the number), from this table and nothing else, then
+# writes what the checked run and its programs wrote to an owner-only diagnostic file in the
+# common Git directory and says where. No output of a child (Git, Gitleaks, ssh, the verifier) and
+# nothing taken from a ref, an address, a commit, a file or an argument reaches stdout or stderr
+# on the way: the checked run sends its own stdout and stderr to a private capture file from its
+# start. tests/test_snapshot_refusals.py drives every entry.
+HOOK_REFUSALS='
+environment-unknown|cannot establish the hook'"'"'s known environment
+python-unusable|the hook'"'"'s /usr/bin/python3 is missing or cannot run (on macOS: install the Command Line Tools and accept the licence)
+git-missing|this hook needs git in its fixed PATH
+supervisor-failed|the hook'"'"'s supervisor stopped without a decision
+no-approval|the checks ended without an approval for this push
+deadline-exceeded|the checks did not finish within the hook'"'"'s deadline
+ref-list-unreadable|cannot read the Git ref update list
+ref-list-too-large|the Git ref update list is too large
+checks-ended-unexpectedly|the checks ended without a refusal or an approval
+unexpected-failure|the hook stopped at an unexpected failure
+no-approval-channel|no approval channel; the hook decides only under its supervisor
+unknown-exemption|an exemption the hook does not list was claimed
+capture-unavailable|cannot create the hook'"'"'s private capture file in TMPDIR
+object-directory-relative|GIT_OBJECT_DIRECTORY: absolute paths are required
+alternates-relative|GIT_ALTERNATE_OBJECT_DIRECTORIES: absolute paths are required
+shared-copy-incomplete|the shared hook copy lacks its scanner policy; run make hooks
+git-dir-unreadable|cannot locate the Git directory to scan
+ref-list-invalid|invalid Git ref update list
+ref-list-incomplete|incomplete Git ref update list
+ref-record-invalid|invalid Git ref update record
+private-ssh-unverifiable|cannot verify the listed private SSH target: its destination, GIT_SSH, the SSH variant or the SSH command
+private-ssh-timeout|SSH configuration lookup timed out after 10 seconds
+private-ssh-too-large|SSH configuration lookup exceeded 64 KiB
+private-ssh-failed|SSH configuration lookup failed for a listed private target
+private-ssh-proxy|listed private SSH targets require a direct connection without ProxyCommand or ProxyJump
+private-ssh-no-hostname|SSH configuration lookup did not prove a hostname for a listed private target
+private-list-unreadable|cannot read the local healthos.privatePushUrl list
+private-receivepack|a listed private target cannot use remote.<name>.receivepack
+unknown-target|unknown push target; for a trusted private target, check git remote get-url --push --all <name> and list its exact address with git config --local --add healthos.privatePushUrl '"'"'<address>'"'"'
+shallow|cannot prove GitHub push ancestry from a shallow repository, or cannot tell whether it is one
+exec-path|git --exec-path or GIT_EXEC_PATH names a folder that is not an installed Git'"'"'s own helpers; push to GitHub without it
+ancestry-unreadable|cannot read remotes, refs or published commits for the GitHub ancestry check
+private-commits|GitHub push contains {n} new private commit(s), reachable from a private ref; make a snapshot with scripts/github_snapshot.sh
+listing-unusable|the GitHub receiver ref listing cannot be prepared: its address would be rewritten again, or its address or SSH command cannot be read
+listing-timeout|GitHub receiver ref listing timed out after 15 seconds
+listing-too-large|GitHub receiver ref listing exceeded 1 MiB
+listing-failed|GitHub receiver ref listing failed
+listing-malformed|GitHub receiver ref listing is malformed
+ref-not-allowed|GitHub accepts only github-main:main, github-main:snapshot/vVERSION (the project version) or a release tag vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.N (interim, N >= 1)
+not-a-commit|pushed ref {n} does not name a commit
+ci-receipt-missing|no CI gate receipt for pushed ref {n}; run make ci-gate REV=<that commit>
+ci-receipt-mismatch|the CI gate receipt for pushed ref {n} could not be read or does not record its tree; run make ci-gate REV=<that commit>
+tag-exists|release tags are immutable: the tag already exists on GitHub
+version-unreadable|cannot read pyproject.toml of pushed ref {n}
+version-mismatch|pushed ref {n} does not match the project version of its commit
+notes-unreadable|cannot read the release notes folder of the tag
+notes-missing|the tag has no release notes: commit docs/release-notes/v<version>.md before tagging
+tag-off-branch|the tag is not on the published snapshot branch github-main
+tag-ancestry-unreadable|cannot confirm whether the tag is on github-main: the exact branch or the ancestry could not be read
+gitleaks-missing|gitleaks is required before pushing to GitHub
+remote-base-missing|remote base is missing locally; fetch the GitHub remote before pushing
+gitleaks-rejected|gitleaks rejected the push
+annotation-unreadable|cannot read or scan the annotation of a pushed tag
+verifier-missing|the snapshot receipt verifier is missing beside this hook; run make hooks
+receipts-invalid|GitHub push lacks valid snapshot receipts; restore the protected builder'"'"'s original receipts with python3 scripts/github_snapshot_receipt.py import <file>..., or build the snapshot again in the builder account (docs/DEVELOPMENT.md)
+'
+# Descriptor 9 carries refusal lines to the terminal. The entry point sets it to its stderr and
+# passes it through the supervisor (whose own stderr goes nowhere) to the checked run.
+if [ "${HEALTHOS_PRE_PUSH_CLEAN-}" = 1 ] && { : >&9; } 2>/dev/null; then :; else exec 9>&2; fi
+hook_status=1    # what a refusal exits with: 1 in the entry point, 3 in the checked run
+hook_capture=""  # the checked run's private capture of its own and its programs' output
+hook_notices=""  # fixed notices, printed only with an approval
+fail_line() {
+  local code="$1" number="${2-}" line text="" where=""
+  while IFS= read -r line; do
+    [ "${line%%|*}" = "$code" ] || continue
+    text="${line#*|}"
+    break
+  done <<< "$HOOK_REFUSALS"
+  if [ -z "$text" ]; then
+    code=unexpected-failure
+    text="the hook stopped at an unexpected failure"
+  fi
+  [[ "$number" =~ ^[0-9]{1,9}$ ]] || number=0
+  text="${text//\{n\}/$number}"
+  if [ -n "$hook_capture" ] && [ -s "$hook_capture" ]; then
+    where="$(hook_witness < "$hook_capture" 2>/dev/null)" || where=""
+  fi
+  # In a subshell: a write that fails leaves nothing in this shell's output buffer.
+  ( printf 'pre-push: refused: %s: %s%s\n' "$code" "$text" "$where" ) >&9 || :
+  hook_refused=1
+  # Also called inside $(...), whose variables die with it: the mark tells the checked run.
+  [ -z "$hook_capture" ] || : > "$hook_capture.refused" 2>/dev/null || :
+}
+# A refusal leaves through the exit trap, which cleans up and adds no second line.
+fail() {
+  fail_line "$@"
+  exit "$hook_status"
+}
+hook_refused=0
+# shellcheck disable=SC2329  # invoked by the exit trap
+hook_unexpected() {
+  if [ "$hook_refused" != 1 ] && { [ -z "$hook_capture" ] || [ ! -e "$hook_capture.refused" ]; }; then
+    fail_line unexpected-failure || :
+  fi
+  [ -z "$hook_capture" ] || rm -f -- "$hook_capture" "$hook_capture.refused" 2>/dev/null || :
+  exit "$hook_status"
+}
+# Any other way out of this file is a refusal with a listed line (the plain trap above stays if
+# this line is never reached).
+trap hook_unexpected EXIT
+HOOK_PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
+HOOK_ENVIRONMENT=(
+  HOME TMPDIR SSH_AUTH_SOCK
+  GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+  GIT_GRAFT_FILE GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT GIT_ALLOW_PROTOCOL
+)
+HOOK_DESTINATION_CONFIG=(
+  GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  XDG_CONFIG_HOME
+)
+# Git reads GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for n below GIT_CONFIG_COUNT only.
+hook_numbered_config() {
+  local index
+  [[ "$1" =~ ^GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]{0,3})$ ]] || return 1
+  index="${BASH_REMATCH[2]}"
+  [[ "${GIT_CONFIG_COUNT-}" =~ ^(0|[1-9][0-9]{0,3})$ ]] && [ "$index" -lt "$GIT_CONFIG_COUNT" ]
+}
+hook_environment_is_known() {
+  local name allowed
+  for name in $(compgen -e); do
+    case "$name" in
+      PATH | LC_ALL | LANG | PWD | OLDPWD | SHLVL | _ | HEALTHOS_PRE_PUSH_CLEAN) continue ;;
+      HEALTHOS_PRE_PUSH_EXEC_PATH) continue ;;
+    esac
+    for allowed in "${HOOK_ENVIRONMENT[@]}" "${HOOK_DESTINATION_CONFIG[@]}"; do
+      [ "$name" != "$allowed" ] || continue 2
+    done
+    ! hook_numbered_config "$name" || continue
+    return 1
+  done
+  [ "${PATH-}" = "$HOOK_PATH" ] && [ "${LC_ALL-}" = C ] && [ "${LANG-}" = C ]
+}
+# The entry point. Refusal is the default (the trap above); only `hook_accept` exits 0.
+hook_accept() {  # <decision>: exit 0 only for one approval line of the supervisor
+  local exempt
+  exempt="$(IFS='|'; printf '%s' "${HOOK_EXEMPT[*]}")"
+  [[ "$1" =~ ^healthos-pre-push-(approved|exempt\ ($exempt))\ [0-9a-f]{64}$ ]] || fail no-approval
+  trap - EXIT
+  exit 0
+}
+if [ "${HEALTHOS_PRE_PUSH_CLEAN-}" != 1 ] || ! hook_environment_is_known; then
+  [ "${HEALTHOS_PRE_PUSH_CLEAN-}" != 1 ] || fail environment-unknown
+  [ -x "$PYTHON" ] || fail python-unusable
+  "$PYTHON" -I -S -c '' </dev/null 2>/dev/null || fail python-unusable
+  hook_kept=()
+  for hook_name in "${HOOK_ENVIRONMENT[@]}" "${HOOK_DESTINATION_CONFIG[@]}"; do
+    [ -z "${!hook_name+set}" ] || hook_kept+=("$hook_name=${!hook_name}")
+  done
+  for hook_name in $(compgen -e); do
+    ! hook_numbered_config "$hook_name" || hook_kept+=("$hook_name=${!hook_name}")
+  done
+  # Git names its helper folder in GIT_EXEC_PATH; `git --exec-path=<folder>` names another one.
+  # Kept under another name only to compare it below, never to run anything from it.
+  [ -z "${GIT_EXEC_PATH+set}" ] || hook_kept+=("HEALTHOS_PRE_PUSH_EXEC_PATH=$GIT_EXEC_PATH")
+  # The macOS /usr/bin/python3 shim adds variables (SDKROOT, CPATH, ...) to what it starts, so the
+  # supervisor starts the checked run through `env -i` with the same list again. The supervisor
+  # writes its decision on descriptor 5; its standard output stays the hook's (descriptor 6).
+  exec 6>&1
+  hook_decision="$(/usr/bin/env -i ${hook_kept[@]+"${hook_kept[@]}"} PATH="$HOOK_PATH" LC_ALL=C LANG=C \
+    HEALTHOS_PRE_PUSH_CLEAN=1 "$PYTHON" -I -S -c "$HOOK_SUPERVISOR" "$HOOK_SECONDS" "${HOOK_EXEMPT[*]}" \
+    /usr/bin/env -i ${hook_kept[@]+"${hook_kept[@]}"} PATH="$HOOK_PATH" LC_ALL=C LANG=C \
+    HEALTHOS_PRE_PUSH_CLEAN=1 /bin/bash -p "$0" "$@" 3<&0 </dev/null 5>&1 >&6 6>&- 2>/dev/null)" ||
+    case "$?" in
+      3) trap - EXIT; exit 1 ;;  # the checked run printed its refusal
+      70) fail no-approval ;;
+      71) fail deadline-exceeded ;;
+      72) fail ref-list-unreadable ;;
+      73) fail ref-list-too-large ;;
+      74) fail checks-ended-unexpectedly ;;
+      *) fail supervisor-failed ;;
+    esac
+  hook_accept "$hook_decision"
+fi
+
+set -euo pipefail
+unset TMOUT
+export LC_ALL=C
+# Raw objects only. With replacement objects a tag or commit could be read as a substitute while
+# git push sends the original, so every check below would judge something else. Python is the
+# fixed system interpreter in isolated mode without site packages; the scripts need only the
+# standard library.
+export GIT_NO_REPLACE_OBJECTS=1
+unset GIT_REPLACE_REF_BASE
+
+# From here on the checked run: a refusal exits 3 (the supervisor relays that it printed its line),
+# and everything it and its programs write goes to its private capture file, never the terminal.
+hook_status=3
+hook_capture="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/healthos-pre-push.XXXXXX" 2>/dev/null)" ||
+  fail capture-unavailable
+exec >>"$hook_capture" 2>&1
+# Ended by the supervisor (deadline) or a signal: the entry point prints the one line.
+trap 'hook_refused=1; exit "$hook_status"' TERM HUP INT
+hook_notice() { hook_notices+="pre-push: $1"$'\n'; }
+hook_print_notices() { [ -z "$hook_notices" ] || ( printf '%s' "$hook_notices" ) >&9; }
+# The checked run approves in exactly two ways; both need the supervisor's channel (descriptor 4).
+hook_exempt() {  # <reason in HOOK_EXEMPT>
+  local known
+  for known in "${HOOK_EXEMPT[@]}"; do
+    [ "$known" = "$1" ] || continue
+    printf 'healthos-pre-push-exempt %s %s\n' "$1" "$batch" >&4 || fail no-approval-channel
+    hook_print_notices
+    trap - EXIT
+    rm -f -- "$hook_capture" "$hook_capture.refused"
+    exit 0
+  done
+  fail unknown-exemption
+}
+hook_approved() {  # after the receipt verifier wrote its approval for this batch
+  hook_print_notices
+  trap - EXIT
+  rm -f -- "$hook_capture" "$hook_capture.refused"
+  exit 0
+}
+[ -x "$PYTHON" ] || fail python-unusable
+"$PYTHON" -I -S -c '' </dev/null 2>/dev/null || fail python-unusable
+# Git, resolved once from the fixed PATH; every call below uses this program, in one of two styles.
+GIT_PROGRAM="$(command -v git)" && [[ "$GIT_PROGRAM" == /* ]] || fail git-missing
+# The push's own configuration for this push (command line, environment, chosen files), removed
+# for everything that decides WHAT is pushed or reads objects: `git`, the scans and the verifier.
+without_push_config() {
+  local name
+  for name in "${HOOK_DESTINATION_CONFIG[@]}" $(compgen -e); do
+    case "$name" in
+      GIT_CONFIG_* | XDG_CONFIG_HOME) unset "$name" ;;
+    esac
+  done
+}
+git() { (without_push_config && exec "$GIT_PROGRAM" "$@"); }
+# WHERE the push goes and how it gets there (its SSH command and variant, receive-pack override,
+# address rewriting and the receiver listing) must be judged with exactly the configuration the
+# push uses, or a redirect given only to this push would go unseen.
+destination_git() { "$GIT_PROGRAM" "$@"; }
+
+# The scans and the receipt check name objects by path; a relative object directory could resolve
+# to another store here than in the git push that runs this hook.
+require_absolute_object_paths() {
+  # $1 names the purpose for the reader of this file; the refusal codes say which variable.
+  local alternates alternate quoted_alternate
+  if [[ ${GIT_OBJECT_DIRECTORY+x} && "$GIT_OBJECT_DIRECTORY" != /* ]]; then
+    fail object-directory-relative
+  fi
+  # Git separates alternates with colons outside C-style quoted entries.
+  alternates="${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}"
+  quoted_alternate='^"(([^"\\]|\\([abfnrtv"\\]|[0-3][0-7][0-7]))*)"(:|$)'
+  while [ -n "$alternates" ]; do
+    if [[ "$alternates" =~ $quoted_alternate ]]; then
+      alternate="${BASH_REMATCH[1]}"
+      alternates="${alternates:${#BASH_REMATCH[0]}}"
+      # A leading slash can also be octal-escaped inside a quoted path.
+      [[ "$alternate" != '\057'* ]] || continue
+    else
+      alternate="${alternates%%:*}"
+      alternates="${alternates#"$alternate"}"
+      alternates="${alternates#:}"
+    fi
+    case "$alternate" in
+      '' | /*) ;;
+      *) fail alternates-relative ;;
+    esac
+  done
+}
+
+# `make hooks` also installs this file, with the scanner policy of the same reviewed commit, in the
+# common Git directory and registers it as the configured hook healthos-guard. Git runs it with
+# --shared plus its own two arguments before the checked-out hook in every worktree of the clone,
+# so a checkout at an older revision cannot push under older rules. The shared copy always applies
+# every check itself. Because it runs in old checkouts, this hook decides from Git objects and
+# configuration only; it reads a checkout file just to compare it for the notice below.
+scanner_policy=()
+shared_dir=""
+if [ "$#" -eq 3 ] && [ "$1" = --shared ]; then
+  shift
+  shared_dir="${0%/*}"
+  [ -f "$shared_dir/gitleaks.toml" ] && [ -f "$shared_dir/gitleaksignore" ] ||
+    fail shared-copy-incomplete
+  scanner_policy=(--config "$shared_dir/gitleaks.toml" --gitleaks-ignore-path "$shared_dir/gitleaksignore")
+  # Scans run in the installed version directory with the repository named by GIT_DIR, because
+  # Gitleaks also loads a .gitleaksignore from its working directory and scan target.
+  require_absolute_object_paths "the shared scan"
+  scan_git_dir="$(git rev-parse --absolute-git-dir)" || fail git-dir-unreadable
+  # A different hook in a checkout that contains the copy's revision may be a newer one.
+  checked_out="$(git rev-parse --path-format=absolute --git-path hooks/pre-push 2>/dev/null)" ||
+    checked_out=""
+  installed="$(sed -n 1p "$shared_dir/revision" 2>/dev/null)" || installed=""
+  if [ -n "$checked_out" ] && [ -f "$checked_out" ] && ! cmp -s -- "$0" "$checked_out" &&
+    [[ "$installed" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] &&
+    GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$installed" HEAD 2>/dev/null; then
+    hook_notice "this checkout's hook differs from the shared copy, which changes only when make hooks installs it from the reviewed commit named by healthos.hookSource"
+  fi
+fi
+
+OID='([0-9a-f]{40}|[0-9a-f]{64})'
+REF_FIELD='[^[:space:][:cntrl:]]+'
+REF_UPDATE="^([^[:cntrl:]]+) $OID ($REF_FIELD) $OID\$"
+updates=()
+# Only this reader gets Git's stdin. The marker preserves the final newline in Bash.
+ref_stream="$("$PYTHON" -I -S -c '
+import hashlib
+import sys
+
+data = sys.stdin.buffer.read()
+if b"\0" in data:
+    sys.exit(2)
+header = "healthos-ref-list " + hashlib.sha256(data).hexdigest() + "\n"
+sys.stdout.buffer.write(header.encode("ascii") + data + b".")
+' 2>/dev/null)" || {
+  [ "$?" -ne 2 ] || fail ref-list-invalid
+  fail ref-list-unreadable
+}
+exec </dev/null
+# The batch digest the approval must name; no header or no end marker is an incomplete read.
+[[ "${ref_stream%%$'\n'*}" =~ ^healthos-ref-list\ ([0-9a-f]{64})$ ]] ||
+  fail ref-list-unreadable
+batch="${BASH_REMATCH[1]}"
+ref_stream="${ref_stream#*$'\n'}"
+[[ "$ref_stream" == *. ]] || fail ref-list-unreadable
+ref_stream="${ref_stream%.}"
+if [ -n "$ref_stream" ]; then
+  [[ "$ref_stream" == *$'\n' ]] || fail ref-list-incomplete
+  while IFS= read -r update; do
+    [[ "$update" =~ $REF_UPDATE ]] || fail ref-record-invalid
+    local_ref="${BASH_REMATCH[1]}" local_oid="${BASH_REMATCH[2]}" remote_oid="${BASH_REMATCH[4]}"
+    [ "${#local_oid}" -eq "${#remote_oid}" ] || fail ref-record-invalid
+    if [[ "$local_oid" =~ ^0+$ ]]; then
+      [ "$local_ref" = '(delete)' ] && [[ ! "$remote_oid" =~ ^0+$ ]] ||
+        fail ref-record-invalid
+    elif [ "$local_ref" = '(delete)' ]; then
+      fail ref-record-invalid
+    fi
+    updates+=("$update")
+  done <<< "${ref_stream%$'\n'}"
+fi
+unset ref_stream
+
+SSH_URL='^(ssh|git\+ssh|ssh\+git)://([^/]*)'
+SCP_TARGET='^([^/@]*@)?(\[[^]/]*\]|[^]/:[]+):'
+
+# Git decodes URL escapes before passing an SSH destination to the transport.
+decode_authority() {
+  local rest="$1" decoded='' hex
+  while [[ "$rest" =~ ^([^%]*)%([[:xdigit:]]{2})(.*)$ ]]; do
+    hex="${BASH_REMATCH[2]}"
+    case "$hex" in 0?|1?|7[fF]) return 1 ;; esac
+    decoded+="${BASH_REMATCH[1]}$(printf '%b' "\\x$hex")"
+    rest="${BASH_REMATCH[3]}"
+  done
+  printf '%s%s' "$decoded" "$rest"
+}
+
+# Host of a URL or scp-like address, lower-cased; empty for a local path.
+target_host() {
+  local url host
+  url="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  while [[ "$url" =~ ^[a-z0-9+.-]+::(.*)$ ]]; do url="${BASH_REMATCH[1]}"; done  # helper::address
+  if [[ "$url" =~ $SSH_URL ]]; then
+    host="$(decode_authority "${BASH_REMATCH[2]}")" || return 0
+    host="${host%%/*}"
+    host="${host##*@}"
+  elif [[ "$url" =~ ^[a-z][a-z0-9+.-]*://([^/?#]*) ]]; then
+    host="${BASH_REMATCH[1]##*@}"
+    host="$(decode_authority "$host")" || return 0
+  elif [[ "$url" =~ $SCP_TARGET ]]; then
+    host="${BASH_REMATCH[2]}"
+    host="$(decode_authority "$host")" || return 0
+  else
+    return 0
+  fi
+  host="${host#[}"
+  if [[ "$host" == *]* ]]; then host="${host%%]*}"; else host="${host%%:*}"; fi
+  printf '%s' "${host%.}" | tr '[:upper:]' '[:lower:]'
+}
+
+is_github_host() { [ "$1" = github.com ] || [[ "$1" == *.github.com ]]; }
+is_github() { is_github_host "$(target_host "$1")"; }
+
+# Limit both the wall clock and bytes read before handing output back to Bash.
+bounded_output() {
+  local output
+  output="$("$PYTHON" -I -S -c '
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+seconds, byte_limit, *command = sys.argv[1:]
+# The hook supervisor ends the hook with SIGTERM: leave through the finally below, which ends
+# this child too (it runs in its own session, out of reach of the supervisor).
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(124))
+deadline = time.monotonic() + int(seconds)
+limit = int(byte_limit)
+output = bytearray()
+with subprocess.Popen(
+    command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True,
+) as child, selectors.DefaultSelector() as selector:
+    try:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                sys.exit(124)
+            chunk = os.read(child.stdout.fileno(), min(65536, limit - len(output) + 1))
+            if not chunk:
+                break
+            output.extend(chunk)
+            if len(output) > limit:
+                sys.exit(125)
+        if child.wait(timeout=max(0, deadline - time.monotonic())) != 0 or b"\0" in output:
+            sys.exit(1)
+    except subprocess.TimeoutExpired:
+        sys.exit(124)
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # macOS: EPERM for a zombie group
+            pass
+sys.stdout.buffer.write(bytes(output) + b"healthos-output-complete")
+' "$@" 2>/dev/null)" || return
+  # Without the marker the program did not finish its work, whatever its status.
+  [[ "$output" == *healthos-output-complete ]] || return 1
+  printf '%s' "${output%healthos-output-complete}"
+}
+
+# The marker preserves the configured command while stripping git config's newline.
+configured_ssh_command() {
+  local command status
+  if [[ ${GIT_SSH_COMMAND+x} ]]; then
+    printf '%s.' "$GIT_SSH_COMMAND"
+  elif command="$(destination_git config --get core.sshCommand 2>/dev/null && printf '.')"; then
+    printf '%s.' "${command%$'\n.'}"
+  else
+    status=$?
+    [ "$status" -eq 1 ] || return 1
+    if [[ ${GIT_SSH+x} ]]; then
+      "$PYTHON" -I -S -c 'import shlex, sys; print(shlex.quote(sys.argv[1]) + ".", end="")' "$GIT_SSH"
+    else
+      printf 'ssh.'
+    fi
+  fi
+}
+
+# Resolve the listed SSH address with the destination and command Git uses.
+listed_ssh_host() {
+  local url="$1" lower authority user host port='' ssh_command variant result status
+  local ssh_authority='^(.*@)?(\[[^]]+\]|[^:]+)(:([0-9]+))?$'
+  local -a args=()
+  lower="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$lower" =~ $SSH_URL ]]; then
+    authority="${url#*://}"
+    authority="$(decode_authority "${authority%%/*}")" ||
+      fail private-ssh-unverifiable
+    authority="${authority%%/*}"
+    [[ "$authority" =~ $ssh_authority ]] || fail private-ssh-unverifiable
+    user="${BASH_REMATCH[1]:-}"
+    host="${BASH_REMATCH[2]}"
+    port="${BASH_REMATCH[4]:-}"
+  elif [[ ! "$lower" =~ ^[a-z0-9+.-]+:: ]] && [[ ! "$lower" =~ :// ]] &&
+    [[ "$url" =~ $SCP_TARGET ]]; then
+    user="${BASH_REMATCH[1]:-}"
+    host="${BASH_REMATCH[2]}"
+  else
+    return 0
+  fi
+
+  [[ ! ${GIT_SSH+x} ]] || fail private-ssh-unverifiable
+  variant="${GIT_SSH_VARIANT-}"
+  if [[ ! ${GIT_SSH_VARIANT+x} ]]; then
+    variant="$(destination_git config --get ssh.variant 2>/dev/null)" || {
+      status=$?
+      [ "$status" -eq 1 ] || fail private-ssh-unverifiable
+      variant=auto
+    }
+  fi
+  case "$variant" in
+    ssh|auto) ;;
+    *) fail private-ssh-unverifiable ;;
+  esac
+  ssh_command="$(configured_ssh_command)" && [[ "$ssh_command" == *. ]] ||
+    fail private-ssh-unverifiable
+  ssh_command="${ssh_command%.}"
+  [[ -n "$ssh_command" && "$ssh_command" != *$'\n'* ]] ||
+    fail private-ssh-unverifiable
+  host="${host#[}"
+  host="${host%]}"
+  [[ "$user$host" != -* && "$user$host" != *[[:cntrl:]]* ]] ||
+    fail private-ssh-unverifiable
+  args=(-G -o BatchMode=yes)
+  [ -z "$port" ] || args+=(-p "$port")
+  args+=("$user$host")
+  # Git appends arguments to a configured shell command using the same quoted "$@".
+  result="$(bounded_output 10 65536 /bin/sh -c "$ssh_command \"\$@\"" "$ssh_command" "${args[@]}")" || {
+    status=$?
+    [ "$status" -ne 124 ] || fail private-ssh-timeout
+    [ "$status" -ne 125 ] || fail private-ssh-too-large
+    fail private-ssh-failed
+  }
+  printf '%s\n' "$result" | awk '
+    tolower($1) == "hostname" { count++; if (NF == 2) host = $2 }
+    tolower($1) ~ /^proxy(command|jump)$/ && (NF != 2 || tolower($2) != "none") { proxy = 1 }
+    END {
+      if (proxy) exit 2
+      if (count != 1 || host !~ /^[[:alnum:]._%:-]+$/) exit 1
+      print host
+    }
+  ' || {
+    status=$?
+    [ "$status" -ne 2 ] || fail private-ssh-proxy
+    fail private-ssh-no-hostname
+  }
+}
+
+private_urls=()
+read_private_urls() {
+  local listed invalid=0
+  while IFS= read -r -d '' listed; do
+    if [[ "$listed" == *[[:cntrl:]]* ]]; then
+      invalid=1
+    elif [ -n "$listed" ]; then
+      private_urls+=("$listed")
+    fi
+  done < <(
+    status=0
+    git config --local --no-includes --null --get-all healthos.privatePushUrl 2>/dev/null || status=$?
+    # An unterminated marker distinguishes a complete read from a failed git config.
+    [ "$status" -le 1 ] && printf 'complete'
+  )
+  [ "$listed" = complete ] || fail private-list-unreadable
+  if [ "$invalid" -eq 1 ]; then
+    hook_notice "ignoring healthos.privatePushUrl values containing control characters"
+  fi
+}
+
+is_listed_private() {
+  local listed
+  for listed in ${private_urls[@]+"${private_urls[@]}"}; do
+    [ "$listed" != "$1" ] || return 0
+  done
+  return 1
+}
+
+remote_name="${1:-}"
+push_url="${2:-}"
+read_private_urls
+if is_github "$push_url"; then
+  :  # The public remote: checked below.
+elif is_listed_private "$push_url"; then
+  if [ -n "$remote_name" ]; then
+    if destination_git config --get "remote.$remote_name.receivepack" >/dev/null 2>&1; then
+      fail private-receivepack
+    else
+      [ "$?" -eq 1 ] || fail private-receivepack
+    fi
+  fi
+  resolved_host="$(listed_ssh_host "$push_url")" || exit 1
+  is_github_host "$(printf '%s' "${resolved_host%.}" | tr '[:upper:]' '[:lower:]')" ||
+    hook_exempt private-target
+else
+  fail unknown-target
+fi
+
+[ "${#updates[@]}" -ne 0 ] || hook_exempt no-updates
+shallow="$(git rev-parse --is-shallow-repository 2>/dev/null)" ||
+  fail shallow
+[ "$shallow" = false ] || fail shallow
+# `git --exec-path=<folder>` (or GIT_EXEC_PATH) lets a chosen folder supply the helpers of the push
+# itself, such as pack-objects; this hook cannot vouch for what they send. Accept only the real
+# helper folder of a Git installed on the fixed PATH.
+known_exec_path() {
+  local candidate program helpers
+  candidate="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+  for program in /usr/bin/git /usr/local/bin/git /opt/homebrew/bin/git; do
+    [ -x "$program" ] || continue
+    helpers="$("$program" --exec-path 2>/dev/null)" || continue
+    helpers="$(cd -P -- "$helpers" 2>/dev/null && pwd -P)" || continue
+    [ "$candidate" != "$helpers" ] || return 0
+  done
+  return 1
+}
+if [ -n "${HEALTHOS_PRE_PUSH_EXEC_PATH+set}" ] && ! known_exec_path "$HEALTHOS_PRE_PUSH_EXEC_PATH"; then
+  fail exec-path
+fi
+
+SNAPSHOT_SOURCE=refs/heads/github-main
+private_refs=()
+private_oids=()
+collect_private_refs() {
+  local remotes remote urls url refs oid ref prefix
+  local -a github_prefixes=()
+  remotes="$(git remote 2>/dev/null)" || fail ancestry-unreadable
+  while IFS= read -r remote; do
+    [ -n "$remote" ] || continue
+    urls="$(git remote get-url --push --all -- "$remote" 2>/dev/null)" ||
+      fail ancestry-unreadable
+    while IFS= read -r url; do
+      if [ "$url" = "$push_url" ] || is_github "$url"; then
+        github_prefixes+=("refs/remotes/$remote/")
+        break
+      fi
+    done <<< "$urls"
+  done <<< "$remotes"
+
+  refs="$(git for-each-ref --format='%(objectname) %(refname)' refs/heads/ refs/remotes/ 2>/dev/null)" ||
+    fail ancestry-unreadable
+  while read -r oid ref; do
+    [ -n "$ref" ] && [ "$ref" != "$SNAPSHOT_SOURCE" ] || continue
+    for prefix in ${github_prefixes[@]+"${github_prefixes[@]}"}; do
+      [[ "$ref" != "$prefix"* ]] || continue 2
+    done
+    private_refs+=("$ref")
+    private_oids+=("$oid")
+  done <<< "$refs"
+}
+
+collect_published_exclusions() {
+  local listing_url ssh_command status listed listed_oids update oid
+  # Keep Git's newline so even a rewrite that adds a trailing newline differs.
+  listing_url="$(destination_git ls-remote --get-url -- "$push_url" 2>/dev/null && printf '.')" ||
+    fail listing-unusable
+  # A second rewrite of the address: the listing could reach another receiver than the push.
+  [[ "$listing_url" == "$push_url"$'\n.' ]] || fail listing-unusable
+  ssh_command="$(configured_ssh_command)" && [[ "$ssh_command" == *. ]] ||
+    fail listing-unusable
+  listed="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${ssh_command%.} -o BatchMode=yes" \
+    bounded_output 15 1048576 "$GIT_PROGRAM" ls-remote -- "$push_url")" || {  # as destination_git
+    status=$?
+    [ "$status" -ne 124 ] || fail listing-timeout
+    [ "$status" -ne 125 ] || fail listing-too-large
+    fail listing-failed
+  }
+
+  listed_oids="$(printf '%s\n' "$listed" | awk -F '\t' '
+    NF == 2 && $1 ~ /^[0-9a-f]+$/ && (length($1) == 40 || length($1) == 64) {
+      print $1 "^{commit}"
+      next
+    }
+    NF { exit 1 }
+  ')" || fail listing-malformed
+
+  # Peeling each local object ignores missing objects and tags pointing to non-commits.
+  {
+    if [ -n "$listed_oids" ]; then
+      printf '%s\n' "$listed_oids"
+    fi
+    for update in "${updates[@]}"; do
+      oid="${update##* }"
+      if [[ ! "$oid" =~ ^0+$ ]]; then
+        printf '%s^{commit}\n' "$oid"
+      fi
+    done
+  } | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
+    awk '$2 == "commit" { print "^" $1 }' || fail ancestry-unreadable
+}
+
+count_outgoing() {
+  local oid="$1" excluded
+  shift
+  {
+    printf '%s\n' "$oid"
+    if [ -n "$published_exclusions" ]; then
+      printf '%s\n' "$published_exclusions"
+    fi
+    for excluded in "$@"; do
+      printf '^%s\n' "$excluded"
+    done
+  } | GIT_NO_LAZY_FETCH=1 git rev-list --count --stdin 2>/dev/null
+}
+
+# A witness the operator may need, such as the name of a private ref, never goes to stdout or
+# stderr: it is written to a new owner-only file in the common Git directory, and this prints
+# where (or nothing when it cannot be written).
+hook_witness() {
+  local common
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  "$PYTHON" -I -S -c '
+import os
+import stat
+import sys
+import time
+
+directory = os.path.join(sys.argv[1], "healthos-pre-push-diagnostics")
+name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + sys.argv[2] + ".log"
+try:
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        sys.exit(0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(os.path.join(directory, name), flags, 0o600), "wb") as stream:
+        stream.write(sys.stdin.buffer.read())
+except OSError:
+    sys.exit(0)
+sys.stdout.write(" [details: healthos-pre-push-diagnostics/%s]" % name)
+' "$common" "$$" 2>/dev/null || :
+}
+
+check_private_ancestry() {
+  local oid="$1" new outside outside_ref index where
+  if ! new="$(count_outgoing "$oid")" ||
+    ! outside="$(count_outgoing "$oid" "${private_oids[@]}")"; then
+    fail ancestry-unreadable
+  fi
+  [ "$new" != "$outside" ] || return 0
+  for index in "${!private_refs[@]}"; do
+    outside_ref="$(count_outgoing "$oid" "${private_oids[index]}")" ||
+      fail ancestry-unreadable
+    if [ "$new" != "$outside_ref" ]; then
+      # The ref name goes to the capture, which the refusal writes to the diagnostic file only.
+      printf 'new private commits reachable from %s\n' "${private_refs[index]}"
+      fail private-commits "$((new - outside))"
+    fi
+  done
+  fail ancestry-unreadable
+}
+
+published_exclusions="$(collect_published_exclusions)" || exit 1
+collect_private_refs
 
 # `make ci-gate` writes one receipt per commit after every ci.yml job passed under act.
 require_gate() {
   local commit tree receipt recorded
-  commit="$(git rev-parse --verify "$1^{commit}")" || fail "$1 is not a commit"
+  commit="$(git rev-parse --verify "$1^{commit}")" || fail not-a-commit "$2"
   tree="$(git rev-parse --verify "$commit^{tree}")"
   receipt="$(git rev-parse --git-common-dir)/healthos-ci-gate/$commit"
-  recorded="$(sed -n 's/^tree //p' "$receipt" 2>/dev/null || true)"
-  [ "$recorded" = "$tree" ] || fail "no CI gate receipt for $commit; run: make ci-gate REV=$commit"
+  # Missing only when it is provably not there: its folder can be searched (or does not exist in
+  # a common directory that can be); anything else that does not prove this tree could not be
+  # confirmed.
+  local folder="${receipt%/*}"
+  if [ ! -e "$receipt" ] && [ ! -L "$receipt" ]; then
+    if { [ -d "$folder" ] && [ -x "$folder" ]; } ||
+      { [ ! -e "$folder" ] && [ ! -L "$folder" ] && [ -x "${folder%/*}" ]; }; then
+      fail ci-receipt-missing "$2"
+    fi
+  fi
+  recorded="$(sed -n 's/^tree //p' "$receipt")" || fail ci-receipt-mismatch "$2"
+  [ "$recorded" = "$tree" ] || fail ci-receipt-mismatch "$2"
+}
+
+# refs/heads/github-main exactly: prints the ID it holds; status 2 when proven absent, 1 when it
+# is symbolic or cannot be read. No name is resolved and no symbolic ref is followed.
+exact_github_main() {
+  local ref=refs/heads/github-main status=0 listed line rest count=0 oid="" target=""
+  git show-ref --exists "$ref" || status=$?
+  case "$status" in 0) ;; 2) return 2 ;; *) return 1 ;; esac
+  # The ID and the symbolic target in one exact-name row: they describe one moment.
+  listed="$(git for-each-ref --format='%(refname) %(objectname) %(symref)' "$ref" && printf '.')" ||
+    return 1
+  while IFS= read -r line; do
+    [ "${line%% *}" = "$ref" ] || continue
+    count=$((count + 1))
+    rest="${line#* }"
+    oid="${rest%% *}"
+    target="${rest#* }"
+  done <<< "${listed%.}"
+  # No row (a symbolic ref to nothing lists none), several rows, or a symbolic target: refused.
+  [ "$count" -eq 1 ] && [ -z "$target" ] || return 1
+  [[ "$oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  printf '%s' "$oid"
 }
 
 check_release_tag() {
-  local tag="$1" oid="$2" remote_oid="$3" commit version
+  local tag="$1" oid="$2" remote_oid="$3" commit version notes
   # Check the raw record too: read would otherwise erase whitespace inside a ref.
   [ "$4" = "$tag $oid $tag $remote_oid" ] || return 1
   [[ "$tag" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.[1-9][0-9]*)?$ ]] || return 1
-  [[ "$remote_oid" =~ ^0+$ ]] || fail "release tags are immutable: $tag already exists on origin"
-  commit="$(git rev-parse --verify "$oid^{commit}")" || fail "$tag does not name a commit"
-  version="$(git show "$commit:pyproject.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
-  [ "refs/tags/v$version" = "$tag" ] || fail "$tag does not match project version $version"
-  git merge-base --is-ancestor "$commit" refs/heads/github-main ||
-    fail "$tag is not on the published snapshot branch github-main"
+  [[ "$remote_oid" =~ ^0+$ ]] || fail tag-exists
+  commit="$(git rev-parse --verify "$oid^{commit}")" || fail not-a-commit "$position"
+  version="$(require_version "$tag" "$commit" refs/tags/v)" || exit 1
+  # Trees from before docs/release-notes (v0.3.0 and older) carry no notes; later ones must. An
+  # absent folder lists nothing; a failed read refuses rather than counting as absent.
+  notes="$(git ls-tree "$commit" -- docs/release-notes)" ||
+    fail notes-unreadable
+  if [ -n "$notes" ]; then
+    [ "$(git cat-file -s "$commit:docs/release-notes/v$version.md" 2> /dev/null || echo 0)" -gt 0 ] ||
+      fail notes-missing
+  fi
+  local published status=0
+  published="$(exact_github_main)" || status=$?
+  case "$status" in
+    0) ;;
+    2) fail tag-off-branch ;;  # proven absent: nothing is on it
+    *) fail tag-ancestry-unreadable ;;
+  esac
+  git merge-base --is-ancestor "$commit" "$published" || status=$?
+  case "$status" in
+    0) ;;
+    1) fail tag-off-branch ;;
+    *) fail tag-ancestry-unreadable ;;
+  esac
+}
+
+# The first `version = "..."` line of the commit's pyproject.toml, read completely. Only a release
+# version is ever printed: the text comes from history that may be private.
+RELEASE_VERSION='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.[1-9][0-9]*)?$'
+project_version() {
+  local pyproject line version
+  pyproject="$(git show "$1:pyproject.toml" 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^version\ =\ \"(.*)\"$ ]]; then
+      version="${BASH_REMATCH[1]}"
+      [[ "$version" =~ $RELEASE_VERSION ]] || return 2
+      printf '%s' "$version"
+      return 0
+    fi
+  done <<< "$pyproject"
+  return 2
+}
+require_version() {  # <ref> <commit> <expected ref prefix>: version or refusal
+  local version status=0
+  version="$(project_version "$2")" || status=$?
+  [ "$status" -ne 1 ] || fail version-unreadable "$position"
+  [ "$status" -eq 0 ] || fail version-mismatch "$position"
+  [ "$3$version" = "$1" ] || fail version-mismatch "$position"
+  printf '%s' "$version"
 }
 
 # A snapshot candidate is the same commit github-main would publish, on a branch named after its
@@ -35,53 +979,122 @@ CANDIDATE='^refs/heads/snapshot/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]
 
 check_candidate_branch() {
   local ref="$1" oid="$2" commit version
-  [ "$4" = "refs/heads/github-main $oid $ref $3" ] || return 1
+  [ "$4" = "$SNAPSHOT_SOURCE $oid $ref $3" ] || return 1
   [[ "$ref" =~ $CANDIDATE ]] || return 1
-  commit="$(git rev-parse --verify "$oid^{commit}")" || fail "$ref does not name a commit"
-  version="$(git show "$commit:pyproject.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
-  [ "refs/heads/snapshot/v$version" = "$ref" ] || fail "$ref does not match project version $version"
+  commit="$(git rev-parse --verify "$oid^{commit}")" || fail not-a-commit "$position"
+  version="$(require_version "$ref" "$commit" refs/heads/snapshot/v)" || exit 1
+}
+
+# The worktree's own hook scans as before; the shared copy adds its installed policy and runs the
+# scanner where no checkout file can be discovered.
+scan() {
+  local mode="$1"
+  shift
+  if [ -n "$shared_dir" ]; then
+    (without_push_config && cd "$shared_dir" &&
+      GIT_DIR="$scan_git_dir" exec "$GITLEAKS_PROGRAM" "$mode" "${scanner_policy[@]}" "$@")
+  else
+    (without_push_config && exec "$GITLEAKS_PROGRAM" "$mode" "$@")
+  fi
 }
 
 branch_updates=()
 tag_updates=()
-while IFS= read -r update; do
-  read -r local_ref local_oid remote_ref remote_oid <<< "$update"
+position=0  # each ref update is named by its position in Git's list
+for update in "${updates[@]}"; do
+  position=$((position + 1))
+  [[ "$update" =~ $REF_UPDATE ]] || fail ref-record-invalid
+  local_ref="${BASH_REMATCH[1]}" local_oid="${BASH_REMATCH[2]}"
+  remote_ref="${BASH_REMATCH[3]}" remote_oid="${BASH_REMATCH[4]}"
+  if [ "${#private_refs[@]}" -ne 0 ] && [[ ! "$local_oid" =~ ^0+$ ]]; then
+    check_private_ancestry "$local_oid"
+  fi
   # GitHub main and a snapshot candidate branch receive only the local snapshot branch; a merged
   # candidate may be deleted (nothing is sent); tags only well-formed release tags.
-  if [ "$local_ref" = refs/heads/github-main ] && [ "$remote_ref" = refs/heads/main ]; then
-    branch_updates+=("$remote_oid $local_oid")
+  if [ "$local_ref" = "$SNAPSHOT_SOURCE" ] && [ "$remote_ref" = refs/heads/main ]; then
+    branch_updates+=("$remote_oid $local_oid $position")
   elif check_candidate_branch "$remote_ref" "$local_oid" "$remote_oid" "$update"; then
-    branch_updates+=("$remote_oid $local_oid")
+    branch_updates+=("$remote_oid $local_oid $position")
   elif [ "$update" = "(delete) $local_oid $remote_ref $remote_oid" ] &&
     [[ "$local_oid" =~ ^0+$ ]] && [[ "$remote_ref" =~ $CANDIDATE ]]; then
     continue
   elif [ "$local_ref" = "$remote_ref" ] && check_release_tag "$remote_ref" "$local_oid" "$remote_oid" "$update"; then
-    tag_updates+=("$remote_ref $local_oid")
+    tag_updates+=("$remote_ref $local_oid $position")
   else
-    fail "origin accepts only github-main:main, github-main:snapshot/vVERSION (the project version) or a release tag vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.N (interim, N ≥ 1)"
+    fail ref-not-allowed
   fi
 done
-[ "$(( ${#branch_updates[@]} + ${#tag_updates[@]} ))" -gt 0 ] || exit 0
-command -v gitleaks >/dev/null || fail "gitleaks is required before pushing to origin"
+if [ "$(( ${#branch_updates[@]} + ${#tag_updates[@]} ))" -gt 0 ]; then
+  # Resolved once from the fixed PATH, like git.
+  GITLEAKS_PROGRAM="$(command -v gitleaks)" && [[ "$GITLEAKS_PROGRAM" == /* ]] ||
+    fail gitleaks-missing
+fi
 for update in ${branch_updates[@]+"${branch_updates[@]}"}; do
-  read -r old_oid new_oid <<< "$update"
-  require_gate "$new_oid"
+  read -r old_oid new_oid position <<< "$update"
+  require_gate "$new_oid" "$position"
   if [[ "$old_oid" =~ ^0+$ ]]; then
     range="$new_oid"  # new remote branch: scan all reachable history
   else
     git cat-file -e "$old_oid^{commit}" 2>/dev/null ||
-      fail "remote base is missing locally; fetch origin before pushing"
+      fail remote-base-missing
     range="$old_oid..$new_oid"
   fi
-  gitleaks git --log-opts="$range" --redact --no-banner || fail "gitleaks rejected the push"
+  scan git --log-opts="$range" --redact --no-banner || fail gitleaks-rejected
 done
 for update in ${tag_updates[@]+"${tag_updates[@]}"}; do
-  read -r tag oid <<< "$update"
-  require_gate "$oid"
-  gitleaks git --log-opts="$oid" --redact --no-banner || fail "gitleaks rejected the push"
-  # An annotated tag's message is not part of commit history; scan it separately.
-  if [ "$(git cat-file -t "$oid")" = tag ]; then
-    gitleaks stdin --redact --no-banner < <(git cat-file -p "$oid") ||
-      fail "gitleaks rejected the tag $tag"
-  fi
+  read -r tag oid position <<< "$update"
+  require_gate "$oid" "$position"
+  commit="$(git rev-parse --verify "$oid^{commit}")" || fail not-a-commit "$position"
+  scan git --log-opts="$commit" --redact --no-banner || fail gitleaks-rejected
+  # Scan each annotated tag in the chain as well as the peeled commit's history.
+  while [ "$oid" != "$commit" ]; do
+    git cat-file -p "$oid" 2>/dev/null | scan stdin --redact --no-banner ||
+      fail annotation-unreadable
+    oid="$(git cat-file -p "$oid" 2>/dev/null | sed -n '1s/^object //p')" ||
+      fail annotation-unreadable
+    [[ "$oid" =~ ^$OID$ ]] || fail annotation-unreadable
+  done
 done
+# Snapshot receipts (scripts/github_snapshot_receipt.py), last, so every refusal above keeps its
+# message. Each proposed branch tip and peeled release tag target, and every commit reachable from
+# them that the receiver does not already have, needs the protected builder's signed receipt. Only
+# the receiver listing and Git's old IDs are subtracted, never private, tracking or proposed refs;
+# this runs whether or not there are private refs. A content scanner cannot recognise a health
+# value; the receipt says the builder audited and produced exactly this commit.
+# The verifier receives the raw IDs Git sends and peels them itself, without replacement objects.
+receipt_request=""
+for update in ${branch_updates[@]+"${branch_updates[@]}"}; do
+  read -r _ new_oid _ <<< "$update"
+  receipt_request+="push $new_oid"$'\n'
+done
+for update in ${tag_updates[@]+"${tag_updates[@]}"}; do
+  read -r _ oid _ <<< "$update"
+  receipt_request+="push $oid"$'\n'
+done
+if [ -n "$receipt_request" ]; then
+  require_absolute_object_paths "the receipt check"
+  if [ -n "$shared_dir" ]; then
+    receipt_tool="$shared_dir/github_snapshot_receipt.py"
+  else
+    receipt_tool="$(dirname -- "$0")/../github_snapshot_receipt.py"
+  fi
+  [ -f "$receipt_tool" ] ||
+    fail verifier-missing
+  while IFS= read -r excluded; do
+    [ -z "$excluded" ] || receipt_request+="exclude ${excluded#^}"$'\n'
+  done <<< "$published_exclusions"
+  # The verifier itself writes the approval for this batch on descriptor 4, only when every
+  # required commit has a valid receipt; nothing else in this file writes that line.
+  printf '%s' "$receipt_request" |
+    (without_push_config &&
+      exec "$PYTHON" -I -S "$receipt_tool" check-push --approval-fd 4 --batch "$batch") ||
+    fail receipts-invalid
+fi
+if [ "${#private_refs[@]}" -eq 0 ]; then
+  hook_notice "GitHub ancestry check skipped because there are no private refs"
+fi
+if [ -n "$receipt_request" ]; then
+  hook_approved
+fi
+# No branch or tag update is left: only allowed snapshot candidate deletions.
+hook_exempt candidate-deletion

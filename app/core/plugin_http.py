@@ -84,6 +84,7 @@ class PinnedRequest:
     read_timeout: float = 30
     deadline: float | None = None
     response_limit: int = DEFAULT_BUDGETS.http_response_bytes
+    guard: Callable[[], None] | None = None
 
 
 class WireResponse(Protocol):
@@ -361,17 +362,34 @@ class StrictHttpResponse(http.client.HTTPResponse):
 
 
 class PinnedTlsTransport:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, system_trust_only: bool = False, additional_cadata: str | None = None
+    ) -> None:
+        # System trust only means the compiled-in store: SSL_CERT_FILE and SSL_CERT_DIR are not
+        # read, so the process environment cannot change whom this transport trusts. The only
+        # addition is explicit, already validated CA data, and only on top of that store.
+        if additional_cadata is not None and not system_trust_only:
+            raise ValueError("additional_cadata_requires_system_trust_only")
         # The default factory also opts in to key logging through SSLKEYLOGFILE.
         # Built in a local first: CodeQL follows minimum_version on a local, not on self.context.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         if sys.version_info >= (3, 13):
             context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
-        context.load_default_certs()
+        if system_trust_only:
+            defaults = ssl.get_default_verify_paths()
+            cafile = defaults.openssl_cafile if Path(defaults.openssl_cafile).is_file() else None
+            capath = defaults.openssl_capath if Path(defaults.openssl_capath).is_dir() else None
+            context.load_verify_locations(cafile=cafile, capath=capath)
+            if additional_cadata is not None:
+                context.load_verify_locations(cadata=additional_cadata)
+        else:
+            context.load_default_certs()
         self.context = context
 
     def open(self, request: PinnedRequest) -> WireResponse:
+        if request.guard is not None:
+            request.guard()
         raw = socket.socket(request.address.family, socket.SOCK_STREAM)
         connection = None
         deadline = (
@@ -381,6 +399,8 @@ class PinnedTlsTransport:
         )
         try:
             raw.settimeout(remaining_time(deadline, request.connect_timeout))
+            if request.guard is not None:
+                request.guard()
             # Already numeric, with the selected address family: never a second DNS lookup.
             raw.connect((request.address.value, 443))
             raw.settimeout(remaining_time(deadline, request.connect_timeout))
@@ -404,6 +424,8 @@ class PinnedTlsTransport:
                 + "".join(f"{key}: {value}\r\n" for key, value in fields.items())
                 + "\r\n"
             )
+            if request.guard is not None:
+                request.guard()
             connection.sendall(head.encode("ascii") + (request.body or b""))
             wire = DeadlineSocket(connection, deadline, request)
             response = StrictHttpResponse(wire, request.method)
@@ -571,23 +593,35 @@ class PluginHttpClient:
         deadline: float,
         destination: BinaryIO | None = None,
     ) -> Response:
-        length = int(headers["content-length"]) if "content-length" in headers else None
-        if length is not None and length > self.response_limit:
+        return consume_response(
+            response, headers, self.response_limit, lambda: remaining_time(deadline), destination
+        )
+
+
+def consume_response(
+    response: WireResponse,
+    headers: dict[str, str],
+    limit: int,
+    check: Callable[[], object],
+    destination: BinaryIO | None = None,
+) -> Response:
+    length = int(headers["content-length"]) if "content-length" in headers else None
+    if length is not None and length > limit:
+        raise PluginHttpError("response_limit")
+    buffer = io.BytesIO()
+    sink = buffer if destination is None else destination
+    size = 0
+    while True:
+        check()
+        chunk = response.read(min(64 * 1024, limit + 1 - size))
+        check()
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > limit:
             raise PluginHttpError("response_limit")
-        buffer = io.BytesIO()
-        sink = buffer if destination is None else destination
-        size = 0
-        while True:
-            remaining_time(deadline)
-            chunk = response.read(min(64 * 1024, self.response_limit + 1 - size))
-            remaining_time(deadline)
-            if not chunk:
-                break
-            size += len(chunk)
-            if size > self.response_limit:
-                raise PluginHttpError("response_limit")
-            if sink.write(chunk) != len(chunk):
-                raise PluginHttpError("incomplete_download_write")
-        if length is not None and size != length:
-            raise PluginHttpError("incomplete_response")
-        return Response(response.status_code, headers, buffer.getvalue())
+        if sink.write(chunk) != len(chunk):
+            raise PluginHttpError("incomplete_download_write")
+    if length is not None and size != length:
+        raise PluginHttpError("incomplete_response")
+    return Response(response.status_code, headers, buffer.getvalue())

@@ -1,6 +1,7 @@
 """Apple step, sleep, sample and workout readers with synthetic records."""
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -77,7 +78,7 @@ async def test_bed_bounds_do_not_supply_a_missing_asleep_quantity(
             )
         ).one()
         total = quantities.get("totalSleep")
-        assert duration == (total * 3600 if total is not None else None)
+        assert duration == (Decimal.from_float(total * 3600) if total is not None else None)
         assert awake == (quantities["awake"] * 3600 if "awake" in quantities else None)
         assert await apple_sleep.sleep_days(session, window.start, window.stop, ZONE) == expected
 

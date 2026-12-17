@@ -1,5 +1,7 @@
 """scripts/release_gate.py: the tag, version, ancestry and CI checks behind release.yml."""
 
+import base64
+import hashlib
 import json
 import subprocess
 import threading
@@ -198,3 +200,68 @@ def test_green_ci_run_exposes_the_run_id_for_the_smoke_manifest_download(
     monkeypatch.setenv("GH_REPO", "owner/repo")
     assert gate.main(["ci", "--commit", COMMIT]) == 0
     assert output.read_text() == "run_id=987654\n"
+
+
+# A synthetic ed25519 public key blob: type string and 32 key bytes, not a real key.
+KEY_BLOB = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
+
+
+def notes_tree(tmp_path, body="Short summary.\n\n## Highlights\n\n- One thing.\n"):
+    (tmp_path / "docs/release-notes").mkdir(parents=True)
+    if body is not None:
+        (tmp_path / "docs/release-notes/v1.2.3.md").write_text(body, encoding="utf-8")
+    (tmp_path / "install.sh").write_bytes(b"#!/bin/sh\necho synthetic\n")
+    (tmp_path / "install.ps1").write_bytes(b"Write-Output synthetic\r\n")
+    (tmp_path / "deploy").mkdir()
+    key = base64.b64encode(KEY_BLOB).decode()
+    (tmp_path / "deploy/release-signers").write_text(
+        f'# comment\nhealthos-release namespaces="git" ssh-ed25519 {key}\n', encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_signer_fingerprint_matches_the_openssh_format():
+    key = base64.b64encode(KEY_BLOB).decode()
+    expected = base64.b64encode(hashlib.sha256(KEY_BLOB).digest()).decode().rstrip("=")
+    line = f'healthos-release namespaces="git" ssh-ed25519 {key}'
+    assert gate.signer_fingerprint(line) == f"SHA256:{expected}"
+    with pytest.raises(gate.GateError, match="without a public key"):
+        gate.signer_fingerprint('healthos-release namespaces="git"')
+
+
+def test_release_notes_append_what_the_tagged_tree_says(tmp_path):
+    root = notes_tree(tmp_path)
+    notes = gate.release_notes("v1.2.3", COMMIT, root)
+    assert notes.startswith(
+        "Short summary.\n\n## Highlights\n\n- One thing.\n\n## Verify this release\n"
+    )
+    for name in ("install.sh", "install.ps1"):
+        digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        assert f"| `{name}` | `{digest}` |" in notes
+    assert f"Commit: `{COMMIT}`" in notes
+    fingerprint = gate.signer_fingerprint(
+        (root / "deploy/release-signers").read_text().splitlines()[1]
+    )
+    assert f"Release signing key: `{fingerprint}`" in notes
+    assert notes.endswith("\n") and not notes.endswith("\n\n")
+
+
+@pytest.mark.parametrize(
+    ("body", "message"), [(None, "no release notes for v1.2.3"), (" \n\n", "is empty")]
+)
+def test_missing_or_empty_release_notes_refuse_the_release(tmp_path, body, message):
+    root = notes_tree(tmp_path, body)
+    with pytest.raises(gate.GateError, match=message):
+        gate.release_notes("v1.2.3", COMMIT, root)
+
+
+def test_main_notes_writes_the_file_or_refuses(tmp_path, monkeypatch, capsys):
+    root = notes_tree(tmp_path)
+    monkeypatch.chdir(root)
+    assert gate.main(["notes", "--tag", "v1.2.3", "--commit", COMMIT, "--output", "out.md"]) == 0
+    assert (root / "out.md").read_text(encoding="utf-8") == gate.release_notes(
+        "v1.2.3", COMMIT, root
+    )
+    assert gate.main(["notes", "--tag", "v1.2.4", "--commit", COMMIT, "--output", "other.md"]) == 1
+    assert "no release notes for v1.2.4" in capsys.readouterr().err
+    assert not (root / "other.md").exists()

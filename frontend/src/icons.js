@@ -1,4 +1,4 @@
-// HealthOS icon set (lane C, see public/assets/ASSETS.md): 24×24 grid, 1.75
+// HealthOS icon set (see public/assets/ASSETS.md): 24×24 grid, 1.75
 // round stroke, currentColor. Inlined so CSS colours them and no request is
 // needed. CSS sizes the wrapper (`.button-icon`, `.metric-icon`, …); the SVG
 // fills it. An entry may also be a complete "<svg …>" string, inserted as-is.
@@ -15,6 +15,8 @@ const icons = {
   height: '<circle cx="8" cy="5.5" r="2"/><path d="M8 8.5v6L5 20.5m3-6 3 6M4.5 12.5 8 9.5l3.5 3M15 3h6m-6 18h6M18 6.5v11m-1.5-9.5L18 6.5 19.5 8m-3 8L18 17.5l1.5-1.5"/>',
   weight: '<rect x="3.5" y="4.5" width="17" height="16" rx="2"/><path d="M7.5 11.5a4.5 4.5 0 0 1 9 0M12 11.5l2-2"/>',
   'body-fat': '<path d="M12 3.5c-2.5 3-7 7.5-7 10.5a7 7 0 0 0 14 0c0-3-4.5-7.5-7-10.5Z"/><path d="m9 17.5 6-7"/><circle cx="9" cy="12" r="1.25"/><circle cx="15" cy="16" r="1.25"/>',
+  // A figure mid-stride: the body figure's pose (pose-picker.js).
+  pose: '<circle cx="12.5" cy="4.5" r="2"/><path d="m12 8-1 6 3 2.5.5 4.5M11 14l-3 6.5M7.5 12.5 9.5 9l2.5-1 2.5 3 2.5 1"/>',
   muscle: '<path d="M3 14v4c4 1.5 10.5 2 15.5 1.2 1.7-.4 2.5-1.6 2.5-3.2l-.5-7.5-.7-3.6c-.2-.8-.8-1.2-1.6-1.2h-1.2c-.8 0-1.3.5-1.5 1.2l-.4 1.7c-.2.7.1 1.2.7 1.5l1.4.7-1.7 5.1c-.7-3-2.6-4.7-4.7-4.7-2.9 0-4.7 2-5 4.8H3Z"/><path d="M9.5 14.2c1-1 2.5-1.2 3.8-.5"/>',
   sync: '<path d="M20.5 10A8.5 8.5 0 0 0 6 5.5L3.5 8m0-4v4h4M3.5 14A8.5 8.5 0 0 0 18 18.5l2.5-2.5m-4 0h4v4"/>',
   download: '<path d="M12 3.5v11m-4-4 4 4 4-4M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4"/>',
@@ -27,7 +29,7 @@ const icons = {
   'chat-new': '<path d="M20.5 6.5v9a2 2 0 0 1-2 2H8l-4.5 3v-14a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"/><path d="M8 11h8m-4-4v8"/>',
   'chevron-down': '<path d="m7 9.5 5 5 5-5"/>',
   'chevron-up': '<path d="m7 14.5 5-5 5 5"/>',
-  // Not in the lane C set; drawn on the same grid and stroke.
+  // Additional icons use the same grid and stroke.
   brush: '<path d="M14.5 5.5 18.5 9.5M20 4a1.4 1.4 0 0 0-2 0l-8.5 8.5 2 2L20 6a1.4 1.4 0 0 0 0-2Z"/><path d="M9.5 12.5c-2 0-3.5 1.5-3.5 3.5 0 1.5-1 2.5-2.5 2.5 1 1.5 2.8 2 4.5 2a4 4 0 0 0 3.5-6"/>',
   external: '<path d="M14 4.5h5.5V10m0-5.5L11 13m6 1v4.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 4 18.5v-10A1.5 1.5 0 0 1 5.5 7H10"/>',
   umay: '<path d="m10.6 8.7-3.3-1-4.2.3 1.3 3.2 2-.6.3 2.4 2-.8.7 1.6 1.3-.6.3 1.9-2.1 2.5Q12 19.3 15.1 17.6L13 15.1l.3-1.9 1.3.6.7-1.6 2 .8.3-2.4 2 .6 1.3-3.2-4.2-.3-3.3 1V6.6Q12 3.3 10.6 6.6Z"/>',

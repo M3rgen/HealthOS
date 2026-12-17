@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 from fit_factory import activity
+from support.refusals import refused
 from test_branch_scripts import ROOT, Repo
 from test_branch_scripts import repo as repo
 
@@ -47,10 +48,11 @@ def commit_bytes(repo: Repo, path: str, data: bytes) -> None:
 def assert_blocked(repo: Repo, path: str, size: int, reason: str) -> None:
     before = repo.git("rev-parse", "github-main"), repo.git("write-tree")
     result = repo.run("github_snapshot.sh", "--dry-run", "--allow-references")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert path in result.stderr and reason in result.stderr
-    assert f"{size} bytes" in result.stderr
-    assert PAYLOAD.decode() not in result.stdout + result.stderr
+    # One refusal line on the terminal; reasons, the path and the size in the diagnostic file.
+    assert refused(result, "github_snapshot", "data-files", status=1)
+    diagnostics = repo.diagnostics(result)
+    assert path in diagnostics and f"{size} bytes" in diagnostics and reason in diagnostics
+    assert PAYLOAD.decode() not in result.stdout + result.stderr + diagnostics
     assert before == (repo.git("rev-parse", "github-main"), repo.git("write-tree"))
 
 
@@ -121,8 +123,8 @@ def test_json_limit_cannot_weaken_gate(repo: Repo, limit: str) -> None:
     repo.git("config", "--local", "healthos.githubDataJsonLimit", limit)
     before = repo.git("rev-parse", "github-main")
     result = repo.run("github_snapshot.sh", "--dry-run")
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "healthos.githubDataJsonLimit" in result.stderr
+    assert refused(result, "github_snapshot", "data-setting-invalid", status=2)
+    assert "healthos.githubDataJsonLimit" in repo.diagnostics(result)
     assert repo.git("rev-parse", "github-main") == before
 
 
@@ -145,8 +147,8 @@ def test_additional_forbidden_extensions_are_repeatable(repo: Repo, extension: s
 def test_invalid_additional_extensions_fail_closed(repo: Repo, extension: str) -> None:
     repo.git("config", "--local", "healthos.githubDataForbidExtension", extension)
     result = repo.run("github_snapshot.sh", "--dry-run")
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "healthos.githubDataForbidExtension" in result.stderr
+    assert refused(result, "github_snapshot", "data-setting-invalid", status=2)
+    assert "healthos.githubDataForbidExtension" in repo.diagnostics(result)
 
 
 @pytest.mark.parametrize("origin", ["extension", "override"])
@@ -160,9 +162,10 @@ def test_final_tree_includes_data_from_extensions_and_overrides(repo: Repo, orig
         arguments += ("--no-extensions", "--override", f"{path}=eklenti/apple")
     before = repo.git("rev-parse", "github-main")
     result = repo.run("github_snapshot.sh", *arguments)
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert path in result.stderr and "extension" in result.stderr
-    assert PAYLOAD.decode() not in result.stdout + result.stderr
+    assert refused(result, "github_snapshot", "data-files", status=1)
+    assert "extension" in repo.diagnostics(result)
+    assert path in repo.diagnostics(result)
+    assert PAYLOAD.decode() not in result.stdout + result.stderr + repo.diagnostics(result)
     assert repo.git("rev-parse", "github-main") == before
 
 
@@ -178,9 +181,11 @@ def test_multiple_findings_and_normal_run_cannot_bypass_gate(repo: Repo) -> None
         commit_bytes(repo, path, PAYLOAD)
     before = repo.git("rev-parse", "github-main")
     result = repo.run("github_snapshot.sh", "--allow-references")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert all(path in result.stderr for path in ("exports/one.csv", "exports/two.sql"))
-    assert PAYLOAD.decode() not in result.stdout + result.stderr
+    assert refused(result, "github_snapshot", "data-files", status=1)
+    assert all(path in repo.diagnostics(result) for path in ("exports/one.csv", "exports/two.sql"))
+    assert "data file, extension .csv: 1" in repo.diagnostics(result)
+    assert "data file, extension .sql: 1" in repo.diagnostics(result)
+    assert PAYLOAD.decode() not in result.stdout + result.stderr + repo.diagnostics(result)
     assert repo.git("rev-parse", "github-main") == before
 
 

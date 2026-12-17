@@ -78,15 +78,17 @@ async function check(browser, { scenario, width, height, font, problems }) {
     for (const view of await views(page)) {
       await show(page, view);
       for (const item of await overflow(page)) problems.push(`${scenario} ${width}x${height} font ${font ?? 16} ${view}: ${JSON.stringify(item)}`);
-      if (view === 'system' && scenario === 'error' && width === 320 && height === 256 && font === 32) {
-        const controls = [page.getByRole('link',{name:'Eklentiler'}), page.getByRole('button',{name:'Durumu yenile'}),
-          page.locator('#system-tab-status'), page.locator('#coverage-open')];
+      if (['system', 'measurements'].includes(view) && scenario === 'error' && width === 320 && height === 256 && font === 32) {
+        const controls = view === 'measurements'
+          ? [page.getByRole('button',{name:'Ölçüm ekle',exact:true}), page.getByRole('button',{name:'Bağlam',exact:true})]
+          : [page.getByRole('link',{name:'Eklentiler'}), page.getByRole('button',{name:'Durumu yenile'}),
+            page.locator('#system-tab-status'), page.locator('#coverage-open')];
         for (const control of controls) {
           await control.focus();
           assert.ok(await control.evaluate(el => {
             const r = el.getBoundingClientRect();
             return r.width >= 44 && r.height >= 44 && el.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
-          }), 'the focused System action is reachable even while the error notice is visible');
+          }), `the focused ${view} action is reachable and named even while the error notice is visible`);
         }
       }
     }

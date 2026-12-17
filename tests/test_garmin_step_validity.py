@@ -65,7 +65,7 @@ async def test_json_tokens_keep_step_sign_before_driver_decoding(
                     normalized_key=values["google_data_point_id"],
                 )
             )
-    expected = None if "-1e" in token else normalized
+    expected = None if "-1e" in token or (token == "1e-1000" and normalized == 0) else normalized
     await assert_read(sessions, expected)
     if projected:
         await store_page(sessions, "steps", [{"calendarDate": str(DAY), "totalSteps": 80}], NOW)
@@ -107,10 +107,11 @@ async def assert_read(sessions, expected):
         ("-1e-10000", None),
         (0, 0),
         (-0.0, 0),
+        (0.0004, 0),
         ("-0e-10000", 0),
         (12.25, 12.25),
         ("12.25", 12.25),
-        ("1e-10000", 0),
+        ("1e-10000", None),
     ],
 )
 async def test_committed_source_sign_survives_rounding_pending_inputs_and_reversions(

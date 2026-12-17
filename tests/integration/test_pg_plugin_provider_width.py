@@ -1,12 +1,19 @@
 """Prove provider widening against the shipped views, indexes, triggers and populated rows."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
-from support.migration_chain import HEAD, RAW_SEEN_VIEWS, RECEIVER_GRANTS, step_packet_triggers
+from support.migration_chain import (
+    HEAD,
+    RAW_SEEN_VIEWS,
+    RECEIVER_GRANTS,
+    SELECTED_MIGRATION,
+    step_packet_triggers,
+)
 
 from app.models.health import Steps
 from migrations.versions.plugin_projection_provider_width import NORMALIZED_TABLES
@@ -29,9 +36,10 @@ def schema_definitions(conn):
     ).all()
     triggers = conn.execute(
         text(
-            "SELECT t.tgrelid,t.tgname,t.tgenabled::text,pg_get_triggerdef(t.oid) FROM pg_trigger t"
+            "SELECT t.tgrelid,c.relname,t.tgname,t.tgenabled::text,pg_get_triggerdef(t.oid) AS ddl"
+            " FROM pg_trigger t"
             " JOIN pg_class c ON c.oid=t.tgrelid WHERE NOT t.tgisinternal "
-            "AND c.relname=ANY(:tables) "
+            "AND c.relnamespace='public'::regnamespace AND c.relname=ANY(:tables) "
             "ORDER BY t.tgrelid,t.tgname"
         ),
         {"tables": list(NORMALIZED_TABLES)},
@@ -39,7 +47,31 @@ def schema_definitions(conn):
     return views, indexes, triggers
 
 
-def besides_step_packets(objects, before):
+def assert_replaced_triggers(conn, triggers, updated):
+    observed = {row.tgname: row for row in triggers}
+    for name in sorted(updated):
+        table, definition = SELECTED_MIGRATION.PG_TRIGGERS[name]
+        row = observed[name]
+        assert row.relname == table
+        assert row.tgenabled == "A"
+        sample = f"check_0058_{table}"
+        conn.exec_driver_sql(f"CREATE TEMP TABLE {sample} (LIKE public.{table})")
+        conn.exec_driver_sql(definition.replace(f" ON {table} ", f" ON pg_temp.{sample} ", 1))
+        expected = conn.scalar(
+            text("""
+                SELECT pg_get_triggerdef(oid) FROM pg_trigger
+                WHERE tgrelid=CAST(:relation AS regclass) AND tgname=:name
+            """),
+            {"relation": f"pg_temp.{sample}", "name": name},
+        )
+        canonical = re.compile(r" ON \S+ ")
+        assert canonical.sub(" ON checked_table ", expected, count=1) == canonical.sub(
+            " ON checked_table ", row.ddl, count=1
+        ), name
+        conn.exec_driver_sql(f"DROP TABLE pg_temp.{sample}")
+
+
+def besides_step_packets(conn, objects, before):
     """Schema objects at head, once 0050's step packet triggers on ``steps`` and 0051's
     history view are set apart.
 
@@ -56,7 +88,17 @@ def besides_step_packets(objects, before):
     assert len(replaced) == 1 and "raw_health_data_seen" in replaced[0].definition
     kept = [view for view in views if view.viewname not in RAW_SEEN_VIEWS]
     kept += [view for view in before[0] if view.viewname in RAW_SEEN_VIEWS]
-    return sorted(kept), indexes, [row for row in triggers if row.tgname not in added]
+    updated = {
+        name
+        for name, (table, _) in SELECTED_MIGRATION.PG_TRIGGERS.items()
+        if table in NORMALIZED_TABLES
+    }
+    assert updated <= {row.tgname for row in before[2]}
+    assert updated <= {row.tgname for row in triggers}
+    assert_replaced_triggers(conn, triggers, updated)
+    kept_triggers = [row for row in triggers if row.tgname not in added | updated]
+    kept_triggers.extend(row for row in before[2] if row.tgname in updated)
+    return sorted(kept), indexes, sorted(kept_triggers)
 
 
 def widths(conn):
@@ -101,7 +143,14 @@ def test_width_preserves_existing_objects_and_refuses_loss(database_url, alembic
         with engine.begin() as conn:
             assert widths(conn) == dict.fromkeys(NORMALIZED_TABLES, 40)
             assert rows(conn) == before
-            assert besides_step_packets(schema_definitions(conn), objects) == objects
+            assert besides_step_packets(conn, schema_definitions(conn), objects) == objects
+            savepoint = conn.begin_nested()
+            try:
+                conn.exec_driver_sql("DROP TRIGGER derived_steps_insert ON public.steps")
+                with pytest.raises(AssertionError):
+                    besides_step_packets(conn, schema_definitions(conn), objects)
+            finally:
+                savepoint.rollback()
         command.downgrade(alembic_config, RECEIVER_GRANTS)
         with engine.begin() as conn:
             assert widths(conn) == dict.fromkeys(NORMALIZED_TABLES, 16)
@@ -115,7 +164,7 @@ def test_width_preserves_existing_objects_and_refuses_loss(database_url, alembic
         with engine.begin() as conn:
             assert widths(conn) == dict.fromkeys(NORMALIZED_TABLES, 40)
             assert rows(conn) == full
-            assert besides_step_packets(schema_definitions(conn), objects) == objects
+            assert besides_step_packets(conn, schema_definitions(conn), objects) == objects
             assert conn.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
     finally:
         engine.dispose()

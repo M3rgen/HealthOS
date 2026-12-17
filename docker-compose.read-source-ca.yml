@@ -1,0 +1,14 @@
+# Optional private CA for operator-approved plugin read sources only. Select it after
+# docker-compose.read-source.yml. Only the read-source transport reads this file; it is added to
+# the image's system trust for that one connection and changes no other HTTPS call.
+services:
+  app:
+    environment:
+      HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE: /run/healthos-read-source/ca.pem
+    volumes:
+      - type: bind
+        source: ${HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE:?Set the host path of the read source CA file}
+        target: /run/healthos-read-source/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false

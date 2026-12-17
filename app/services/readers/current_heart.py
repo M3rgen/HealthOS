@@ -77,7 +77,8 @@ async def heart_rate_samples(
             HeartRate.is_quarantined.is_(False),
             source_filter,
         )
-        .order_by(raw.source_start_time)
+        # The id breaks ties at one instant, as the hour packets order them.
+        .order_by(raw.source_start_time, raw.id)
         .execution_options(yield_per=_HEART_BATCH)
     )
     found = []
@@ -113,16 +114,14 @@ async def chart_heart_rate_samples(
     found = []
     bucket = heart_projection.hour(start)
     while bucket < stop:
+        following = heart_projection.hour_end(bucket)
         if bucket in cached:
             found.extend(cached[bucket])
         else:
             found.extend(
                 await heart_rate_samples(
-                    session,
-                    max(start, bucket),
-                    min(stop, bucket + heart_projection.HOUR),
-                    source_filter,
+                    session, max(start, bucket), min(stop, following), source_filter
                 )
             )
-        bucket += heart_projection.HOUR
+        bucket = following
     return found

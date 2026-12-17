@@ -18,6 +18,32 @@ records have separate archives. The dashboard can count their projections, so it
 day can differ from a query of these views. The views deliberately retain their Google archive
 scope for now.
 
+### Providers each view reads
+
+The [`provider_scope` codes](../../app/core/provider_scope.py) identify the channel through which a provider's records enter HealthOS.
+
+| View | Normalized table | Providers read |
+| --- | --- | --- |
+| `analytics_active_zone_minutes` | `active_zone_minutes` | `google` |
+| `analytics_distance` | `distance` | `google` |
+| `analytics_energy_expenditure` | `energy_expenditure` | `google` |
+| `analytics_exercise_sessions` | `exercise_sessions` | `google` |
+| `analytics_heart_rate` | `heart_rate` | `google` |
+| `analytics_heart_rate_variability` | `heart_rate_variability` | `google` |
+| `analytics_oxygen_saturation` | `oxygen_saturation` | `google` |
+| `analytics_respiratory_rate` | `respiratory_rate` | `google` |
+| `analytics_resting_heart_rate` | `resting_heart_rate` | `google` |
+| `analytics_scalar_metrics` | `scalar_metrics` | `google` |
+| `analytics_sleep_sessions` | `sleep_sessions` | `google` |
+| `analytics_steps` | `steps` | `google` |
+| `analytics_temperature` | `temperature` | `google` |
+| `analytics_vo2_max` | `vo2_max` | `google` |
+| `analytics_weight` | `weight` | `google` |
+
+Google relays of Apple and Garmin count as `google`, and the views exclude direct Garmin, FIT, direct Apple, sample, manual and plugin records.
+
+In `analytics_sleep_sessions`, `duration_seconds` is the provider's stated duration when the record supplies one and otherwise the end time minus the start time, whereas the dashboard shows time asleep.
+
 Before, `20261021_0012` left out only quarantined rows
 and rows whose raw record was marked deleted or superseded, so a normalized row without a raw row,
 or one whose raw row alone was quarantined, still counted in the views (and on the dashboard,

@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import garmin_records
@@ -154,16 +155,43 @@ async def test_numeric_preparation_can_invalidate_a_daily_projection(
 
 
 @pytest.mark.parametrize(
-    "kind,model,body,path,metric,zero",
-    [c + (0,) for c in CASES if c[1] is not SleepSession]
-    + [
-        c + (zero,)
-        for c in CASES
-        if c[-1] in ("resting_bpm", "hrv_ms", "spo2")
-        for zero in (-0.0, "-0e-10000")
-    ],
+    "kind,model,body,path,metric",
+    [c for c in CASES if c[-1] in ("steps", None)],
 )
-async def test_daily_zero_is_valid(sessions, kind, model, body, path, metric, zero):
+async def test_daily_step_and_non_scalar_zero_are_valid(sessions, kind, model, body, path, metric):
+    await store_daily_zero(sessions, kind, body, path, 0)
+    async with sessions() as session:
+        assert len((await session.scalars(select(model).where(current_row(model)))).all()) == 1
+        if metric:
+            assert (await garmin_readers.daily_values(session, DAY, DAY, ZoneInfo("UTC")))[DAY][
+                metric
+            ] == 0
+
+
+@pytest.mark.parametrize(
+    "kind,model,body,path,metric", [c for c in CASES if c[-1] in ("resting_bpm", "hrv_ms", "spo2")]
+)
+@pytest.mark.parametrize("zero", [0, -0.0, "-0e-10000"])
+async def test_daily_scalar_zero_stays_in_projection_but_is_absent(
+    sessions, kind, model, body, path, metric, zero
+):
+    await store_daily_zero(sessions, kind, body, path, zero)
+    async with sessions() as session:
+        (row,) = (await session.scalars(select(model).where(current_row(model)))).all()
+        column = {"resting_bpm": "bpm", "hrv_ms": "rmssd", "spo2": "spo2"}[metric]
+        assert getattr(row, column) == Decimal(0)
+        days = await garmin_readers.daily_values(session, DAY, DAY, ZoneInfo("UTC"))
+        assert metric not in days.get(DAY, {})
+
+
+async def test_daily_sleep_accepts_zero_awake(sessions):
+    await store_daily_zero(sessions, "sleep", garmin_sleep(DAY), ("awakeSleepSeconds",), 0)
+    async with sessions() as session:
+        days = await garmin_readers.daily_values(session, DAY, DAY, ZoneInfo("UTC"))
+        assert days[DAY]["sleep_seconds"] == 28800
+
+
+async def store_daily_zero(sessions, kind, body, path, zero):
     payload = deepcopy(body)
     target = payload
     for name in path[:-1]:
@@ -173,12 +201,6 @@ async def test_daily_zero_is_valid(sessions, kind, model, body, path, metric, ze
     await garmin_records.store_page(sessions, kind, [payload], NOW)
     async with sessions.begin() as session:
         await normalize_window(session, DAY, DAY)
-    async with sessions() as session:
-        assert len((await session.scalars(select(model).where(current_row(model)))).all()) == 1
-        if metric:
-            assert (await garmin_readers.daily_values(session, DAY, DAY, ZoneInfo("UTC")))[DAY][
-                metric
-            ] == 0
 
 
 @pytest.mark.parametrize("kind,model,body,path,metric", CASES)

@@ -102,9 +102,10 @@ export async function configuration(page, manifest, options = {}) {
   let dirty = false;
   const edited = () => { dirty = true; options.ready?.(false); };
   settingsForm(page, manifest, state, {...options, dirty:edited}, async () => { dirty = false; await reload(); });
-  if (manifest.secrets?.length) {
+  const ordinarySecrets = (manifest.secrets ?? []).filter(item => item.name !== manifest.read_source?.secret);
+  if (ordinarySecrets.length) {
     const area = group(page.panel, t(page.lang, 'secrets'));
-    for (const descriptor of manifest.secrets) {
+    for (const descriptor of ordinarySecrets) {
       const name = key(descriptor.name);
       const stateOf = () => state.secrets_present[name] === true;
       const target = {id:manifest.id, name, descriptor, candidate:options.candidate, present:stateOf, reload};

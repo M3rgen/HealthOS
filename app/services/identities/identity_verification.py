@@ -12,9 +12,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.schema import CreateIndex
 
+from app.core.jsonb import readable, stored_body
 from app.core.timeutil import as_utc
 from app.db.base import Base
-from app.db.dialect import database_operation
+from app.db.dialect import database, database_operation
 from app.db.guards import definitions
 from app.models.eligibility import raw_counted
 from app.models.identity_constants import DECIDERS
@@ -442,8 +443,14 @@ async def _counted_twice(
         .having(func.count() > 1)
         .subquery()
     )
+    # The stored text, read once the strict way: a body no writer produced is the payload
+    # check's mismatch already and is left out here instead of failing a second reading.
     query = (
-        select(RawHealthData.data_type, RawHealthData.source_start_time, RawHealthData.raw_json)
+        select(
+            RawHealthData.data_type,
+            RawHealthData.source_start_time,
+            database(session).retained_text(RawHealthData.raw_json),
+        )
         .join(
             shared,
             (shared.c.data_type == RawHealthData.data_type)
@@ -464,10 +471,12 @@ async def _counted_twice(
             twice_by_one[current[0]] += sum(1 for count in by_source.values() if count > 1)
 
     result = await session.stream(query.execution_options(yield_per=5_000))
-    async for data_type, start, raw_json in result:
+    async for data_type, start, stored in result:
         if (data_type, start) != current:
             close()
             current, group, by_source = (data_type, start), Counter(), Counter()
+        if not readable(raw_json := stored_body(stored)):
+            continue
         spec = spec_for(data_type)
         identity = record_identity(spec, raw_json)
         if identity is None:

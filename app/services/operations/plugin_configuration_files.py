@@ -22,15 +22,13 @@ from app.core.plugin_manifest import setting_value, validate_settings
 from app.core.plugin_paths import pinned_directory
 from app.core.plugin_types import (
     Candidate,
+    CatalogDocument,
     PluginStateError,
     SecretDescriptor,
 )
 from app.core.plugin_validation import PluginValidationError
 from app.services.operations.plugin_activation_records import (
     ActorCategory,
-)
-from app.services.operations.plugin_state import (
-    CatalogDocument,
 )
 from app.services.operations.plugin_state_storage import (
     SHA256,
@@ -475,7 +473,20 @@ def purge_members(root: Path, plugin_id: str) -> dict:
                 file_inventory(folder, lambda name: name == "." + plugin_id + ".settings.json")
             )
         members.update((prefix + name, stamp) for name, stamp in files.items())
+    members.update(
+        ("read-sources/" + name, stamp)
+        for name, stamp in read_source_files(root, plugin_id).items()
+    )
     return members
+
+
+def read_source_files(root: Path, plugin_id: str) -> dict[str, list[int]]:
+    owner = re.escape(plugin_id)
+    pattern = re.compile(
+        rf"{owner}\.[0-9a-f]{{64}}\.bearer|\.{owner}\.endpoint-intent"
+        rf"|\.{owner}\.[0-9a-f]{{64}}\.bearer\.[0-9a-f]{{32}}\.tmp"
+    )
+    return file_inventory(root / "read-sources", lambda name: pattern.fullmatch(name) is not None)
 
 
 def check_remaining_secrets(
@@ -634,7 +645,12 @@ def profile_root(root: Path, plugin_id: str, values: dict, manifest: Mapping) ->
 
 
 def scoped_secrets(scope: ConfigurationScope) -> PrivateSecrets:
-    return PrivateSecrets(scope.root, scope.plugin_id, scope.manifest.get("secrets", ()))
+    return PrivateSecrets(scope.root, scope.plugin_id, ordinary_secrets(scope.manifest))
+
+
+def ordinary_secrets(manifest: Mapping) -> Sequence[SecretDescriptor]:
+    name = manifest.get("read_source", {}).get("secret")
+    return tuple(item for item in manifest.get("secrets", ()) if item["name"] != name)
 
 
 def mutation_stamp(scope: ConfigurationScope, action: str, keys: tuple[str, ...]) -> str:

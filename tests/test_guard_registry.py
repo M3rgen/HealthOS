@@ -7,17 +7,28 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, Table, create_engine, create_mock_engine, event
 from sqlalchemy.exc import IntegrityError
 from support import sqlite_guards
+from support.migration_chain import (
+    DAILY_VALIDITY_MIGRATION,
+    NO_REPLACE_MIGRATION,
+    PACKAGE_IMPORT_MIGRATION,
+    PLUGIN_NO_REPLACE_MIGRATION,
+    SELECTED_MIGRATION,
+)
 
 import app.models
 from app.db import guards
 from app.db.base import Base
 from app.models import (
     apple,
+    apple_packages,
+    context_journal,
     coverage_invalidation,
     heart_invalidation,
+    package_imports,
     plugin_archive,
     plugin_metric_history,
     plugins,
+    sleep_choices,
     step_invalidation,
 )
 from app.models import guards as archive
@@ -67,10 +78,66 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
     assert len(cell_functions) == 3 * 13 + 1
     assert not sqlite_guards.definitions(coverage_invalidation.GUARDS)
     assert cell_pg.items() <= pg.items() and set(cell_triggers) <= set(triggers)
+    choice_pg, _, choice_triggers = guards.definitions(sleep_choices.GUARDS)
+    choice_sqlite = sqlite_guards.definitions(sleep_choices.GUARDS)
+    assert len(choice_pg) == len(choice_triggers) == len(choice_sqlite) == 2
+    assert choice_pg.items() <= pg.items() and set(choice_triggers) <= set(triggers)
+    assert choice_sqlite.items() <= sqlite.items()
+    package_pg, _, package_triggers = guards.definitions(apple_packages.GUARDS)
+    package_sqlite = sqlite_guards.definitions(apple_packages.GUARDS)
+    assert len(package_pg) == len(package_triggers) == len(package_sqlite) == 4
+    assert package_pg.items() <= pg.items() and set(package_triggers) <= set(triggers)
+    assert package_sqlite.items() <= sqlite.items()
+    journal_pg, journal_functions, journal_triggers = guards.definitions(context_journal.GUARDS)
+    journal_sqlite = sqlite_guards.definitions(context_journal.GUARDS)
+    assert len(journal_pg) == len(journal_triggers) == 5
+    assert len(journal_sqlite) == 7
+    assert set(journal_functions) == {"healthos_check_context_journal_references"}
+    assert journal_pg.items() <= pg.items() and set(journal_triggers) <= set(triggers)
+    assert journal_sqlite.items() <= sqlite.items()
+    receipt_pg, receipt_functions, receipt_triggers = guards.definitions(package_imports.GUARDS)
+    receipt_sqlite = sqlite_guards.definitions(package_imports.GUARDS)
+    assert receipt_pg == PACKAGE_IMPORT_MIGRATION.PG_TRIGGER_SQL
+    assert receipt_triggers == PACKAGE_IMPORT_MIGRATION.PROTECTIVE_TRIGGERS
+    assert not receipt_functions
+    assert receipt_sqlite == PACKAGE_IMPORT_MIGRATION._SQLITE_TRIGGERS
+    assert len(receipt_pg) == len(receipt_triggers) == 2 and len(receipt_sqlite) == 3
+    assert receipt_pg.items() <= pg.items() and set(receipt_triggers) <= set(triggers)
+    assert receipt_sqlite.items() <= sqlite.items()
+    selected_names = {
+        "derived_apple_raw_records_insert",
+        "derived_garmin_daily_projections_insert",
+        "derived_garmin_raw_records_insert",
+        "derived_garmin_record_observations_insert",
+        "derived_raw_health_data_seen_delete",
+        "derived_raw_health_data_seen_insert",
+        "derived_raw_health_data_seen_update",
+        "derived_sleep_main_choice_events_insert",
+    }
+    assert selected_names == {
+        name
+        for name, (table, _) in DAILY_VALIDITY_MIGRATION.PG_TRIGGERS.items()
+        if table in SELECTED_MIGRATION.EXTRA_OPERATIONS
+    }
+    selected_functions = {f"healthos_{name}" for name in selected_names}
+    assert selected_names <= pg.keys() and selected_names <= sqlite.keys()
     original = {
         name: value
         for name, value in pg.items()
-        if name not in new_pg | plugin_pg | apple_pg | metric_pg | step_pg | cell_pg
+        if name
+        not in (
+            new_pg
+            | plugin_pg
+            | apple_pg
+            | metric_pg
+            | step_pg
+            | cell_pg
+            | choice_pg
+            | package_pg
+            | journal_pg
+            | receipt_pg
+        )
+        and name not in selected_names
     }
     old_triggers = (
         set(triggers)
@@ -80,12 +147,36 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
         - set(metric_triggers)
         - set(step_triggers)
         - set(cell_triggers)
+        - set(choice_triggers)
+        - set(package_triggers)
+        - set(journal_triggers)
+        - set(receipt_triggers)
+        - {trigger for trigger in triggers if trigger[1] in selected_names}
     )
-    assert len(original) == len(old_triggers) == 107
+    assert len(original) == len(old_triggers) == 109
+    replacement_guards = NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+    assert len(replacement_guards) == 28
+    assert replacement_guards.items() <= sqlite.items()
+    assert replacement_guards.keys().isdisjoint(pg)
+    plugin_replacement_guards = PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+    assert len(plugin_replacement_guards) == 5
+    assert plugin_replacement_guards.items() <= sqlite.items()
+    assert plugin_replacement_guards.keys().isdisjoint(pg)
+    assert plugin_replacement_guards.keys().isdisjoint(replacement_guards)
     original_sqlite = (
-        sqlite.keys() - plugin_sqlite.keys() - apple_sqlite.keys() - metric_sqlite.keys()
+        sqlite.keys()
+        - plugin_sqlite.keys()
+        - apple_sqlite.keys()
+        - metric_sqlite.keys()
+        - choice_sqlite.keys()
+        - package_sqlite.keys()
+        - journal_sqlite.keys()
+        - receipt_sqlite.keys()
+        - selected_names
+        - replacement_guards.keys()
+        - plugin_replacement_guards.keys()
     )
-    assert len(original_sqlite) == 102
+    assert len(original_sqlite) == 104
     assert (
         len(
             functions.keys()
@@ -93,8 +184,10 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
             - plugin_functions.keys()
             - step_functions.keys()
             - cell_functions.keys()
+            - journal_functions.keys()
+            - selected_functions
         )
-        == 27
+        == 29
     )
     assert len({table for table, _ in original.values()}) == 45
     assert len({sqlite[name][0] for name in original_sqlite}) == 44

@@ -176,6 +176,15 @@ def test_command_exec_runs_only_behind_the_inner_token(real_bridge):
     asyncio.run(scenario())
 
 
+def thread_without_bounded_archive_fields():
+    # Copy before mutating the shared definition.
+    params = json.loads(json.dumps(chat_thread_params()))
+    health = next(tool for tool in params["dynamicTools"] if tool["name"] == "health_archive")
+    for field in ("archive_protocol", "provider", "date_basis"):
+        health["inputSchema"]["properties"].pop(field)
+    return params
+
+
 @pytest.mark.parametrize(
     ("method", "params"),
     [
@@ -187,6 +196,7 @@ def test_command_exec_runs_only_behind_the_inner_token(real_bridge):
             "thread/start",
             {**chat_thread_params(), "sandbox": "danger-full-access"},
         ),
+        ("thread/start", thread_without_bounded_archive_fields()),
     ],
 )
 def test_other_requests_end_at_the_front(real_bridge, method, params):
@@ -260,3 +270,129 @@ def test_the_chat_runs_a_turn_with_a_health_tool_call_through_the_front(real_bri
     assert events[-1]["status"] == "completed"
     assert calls == [{"action": "inventory"}]
     assert "front-ok" in json.dumps(provider.requests[-1])
+
+
+def test_selected_sleep_crosses_the_matched_bridge_with_a_value_free_receipt(real_bridge):
+    from datetime import timedelta
+
+    from derived_records import DAY, T0, sleep, store
+    from support.fresh_archive import fresh_archive
+
+    async def scenario():
+        async with fresh_archive() as sessions, real_bridge.dial() as bridge:
+            await store(sessions, "sleep", sleep("night", T0, T0 + timedelta(hours=6)))
+            rpc = CodexRPC(bridge)
+            await initialize(bridge)
+            await rpc.call("config/read", {})
+            started = await rpc.call("thread/start", chat_thread_params())
+            args = {
+                "action": "sleep",
+                "basis": "selected",
+                "start_date": str(DAY),
+                "end_date": str(DAY),
+                "timezone": "UTC",
+            }
+            source = f"text(await tools.health_archive({json.dumps(args)}));"
+            provider = real_bridge.provider
+            with provider.lock:
+                provider.queue[:] = [[exec_call("c_sleep", source)]]
+            browser = Browser()
+            relay = asyncio.create_task(
+                chat_relay.relay(browser, rpc, started["thread"]["id"], sessions=sessions)
+            )
+            events = []
+            try:
+                await browser.incoming.put({"text": "Sentetik uyku", "timezone": "UTC"})
+                async with asyncio.timeout(60):
+                    while not events or events[-1].get("type") != "done":
+                        events.append(await browser.outgoing.get())
+            finally:
+                await browser.incoming.put(ChatDisconnected())
+                await asyncio.gather(relay, return_exceptions=True)
+            assert events[-1]["status"] == "completed"
+            assert "main_session_id" in json.dumps(provider.requests[-1])
+            receipts = [row for row in events if row["type"] == "health_transfer"]
+            assert receipts and "summaries[].main_session_id" in json.dumps(receipts[-1])
+            assert "synthetic/sleep/night" not in json.dumps(receipts)
+
+    asyncio.run(scenario())
+
+
+def test_bounded_archive_crosses_the_matched_bridge_with_a_value_free_receipt(real_bridge):
+    import fit_factory
+    from support.fresh_archive import fresh_archive
+    from test_umay_archive_pages import UNDATED, add_rows, archive_row, dated, import_activity, read
+
+    private = "synthetic bounded record text"
+
+    async def scenario():
+        async with fresh_archive() as sessions, real_bridge.dial() as bridge:
+            await import_activity(sessions, fit_factory.activity())
+            await add_rows(
+                sessions,
+                archive_row(1, {"blob": "€" * 27_000 + private}),
+                archive_row(2, {"native": private}),
+            )
+            request = dated(limit=1)
+            page = await read(sessions, request)
+            chunks = []
+            cursor = page["records"][0]["payload"]["chunk_cursor"]
+            while cursor:
+                args = dict(request, cursor=cursor)
+                chunk = (await read(sessions, args))["records"][0]["payload"]
+                chunks.append(args)
+                cursor = chunk["chunk_cursor"]
+            assert len(chunks) >= 3
+            requests = (
+                request,
+                dict(request, cursor=page["next_cursor"]),
+                chunks[0],
+                chunks[1],
+                chunks[-1],
+                UNDATED,
+                dict(UNDATED, cursor="ap1.invalid"),
+            )
+            rpc = CodexRPC(bridge)
+            await initialize(bridge)
+            await rpc.call("config/read", {})
+            started = await rpc.call("thread/start", chat_thread_params())
+            assert codex_bridge_policy.thread_problem(started) is None
+            source = "\n".join(
+                f"text(await tools.health_archive({json.dumps(args)}));" for args in requests
+            )
+            provider = real_bridge.provider
+            with provider.lock:
+                provider.queue[:] = [[exec_call("c_archive", source)]]
+            browser = Browser()
+            relay = asyncio.create_task(
+                chat_relay.relay(browser, rpc, started["thread"]["id"], sessions=sessions)
+            )
+            events = []
+            try:
+                await browser.incoming.put({"text": "Sentetik arşiv", "timezone": "UTC"})
+                async with asyncio.timeout(60):
+                    while not events or events[-1].get("type") != "done":
+                        events.append(await browser.outgoing.get())
+            finally:
+                await browser.incoming.put(ChatDisconnected())
+                await asyncio.gather(relay, return_exceptions=True)
+            assert events[-1]["status"] == "completed"
+            calls = [row for row in events if row["type"] == "health_transfer"][-1]["calls"]
+            assert [call["by_representation"] for call in calls] == [
+                {"json_descriptor": 1},
+                {"raw": 1},
+                {"json_chunk": 1},
+                {"json_chunk": 1},
+                {"json_chunk": 1},
+                {"fit_file": 1},
+                {},
+            ]
+            assert calls[2]["chunk_bytes"] == calls[3]["chunk_bytes"] == 24576
+            assert 0 < calls[4]["chunk_bytes"] < 24576
+            assert calls[-1]["outcome"] == "refused"
+            assert all(
+                phrase in json.dumps(provider.requests[-1]) for phrase in ("json_chunk", "fit_file")
+            )
+            assert private not in json.dumps(calls) and "ap1." not in json.dumps(calls)
+
+    asyncio.run(scenario())

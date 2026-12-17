@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import secrets
 import time
 from collections.abc import Callable
@@ -111,9 +110,13 @@ async def handoff(
 
 
 def _begin(request: Request, settings: Settings, runtime: Runtime) -> RedirectResponse:
-    cookie = request.cookies.get(COOKIE_NAME, "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie):
-        cookie = secrets.token_urlsafe(32)
+    # Keep the browser's binding only when this process issued it for a still pending flow,
+    # so two flows started in one browser both finish. Any other value, however well formed,
+    # may have been planted (cookie tossing from a sibling host) and is replaced.
+    presented = request.cookies.get(COOKIE_NAME, "")
+    reuse = bool(presented) and request.app.state.oauth_states.holds(presented)
+    fresh = None if reuse else secrets.token_urlsafe(32)
+    cookie = presented if fresh is None else fresh
     code_verifier = secrets.token_urlsafe(32)
     try:
         state = request.app.state.oauth_states.issue(settings, cookie, code_verifier=code_verifier)
@@ -125,15 +128,17 @@ def _begin(request: Request, settings: Settings, runtime: Runtime) -> RedirectRe
         code_verifier=code_verifier,
     )
     response = RedirectResponse(url, headers={"Cache-Control": "no-store"})
-    # Lax permits Google's top-level GET redirect. The UI login cookie stays Strict.
-    response.set_cookie(
-        COOKIE_NAME,
-        cookie,
-        path=COOKIE_PATH,
-        httponly=True,
-        samesite="lax",
-        secure=secure_cookie(request, settings),
-    )
+    if fresh is not None:
+        # Lax permits Google's top-level GET redirect. The UI login cookie stays Strict.
+        # A reused binding is already in the browser and is never echoed back.
+        response.set_cookie(
+            COOKIE_NAME,
+            fresh,
+            path=COOKIE_PATH,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookie(request, settings),
+        )
     return response
 
 

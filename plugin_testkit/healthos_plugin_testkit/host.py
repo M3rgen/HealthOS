@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json as json_codec
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -18,13 +19,19 @@ from uuid import uuid4
 
 from app.cli.plugin_authoring import check_project
 from app.core import plugin_sdk as sdk
-from app.core.plugin_dispatch_port import InProcessDispatch
+from app.core.plugin_dispatch_port import InProcessDispatch, dispatch_for
 from app.core.plugin_health_contract import Invocation
 from app.core.plugin_http import validate_url
 from app.core.plugin_http_types import PluginHttpError
 from app.core.plugin_manifest import configuration_requirements, validate_settings
 from app.core.plugin_metric_contract import prepare_result
 from app.core.plugin_paths import pinned_project, read_project_file
+from app.core.plugin_read_http import READ_BYTES, ReadSourceTarget, read_content_type
+from app.core.plugin_result_evidence import (
+    IssuedEvidence,
+    evidence_refusal,
+    holds_issued_evidence,
+)
 from app.core.plugin_sdk_transfer import encode_value
 from app.core.plugin_sql_result import (
     SQL_BYTES,
@@ -35,6 +42,7 @@ from app.core.plugin_sql_result import (
     sql_from_wire,
     sql_to_wire,
 )
+from app.core.plugin_validation import bounded_value
 from app.core.plugin_versions import is_compatible
 from app.core.plugin_wire_values import WireError
 from app.services.dashboard_views.active_readers import ActiveReaderHost
@@ -44,11 +52,13 @@ from app.services.interpretation.plugin_metrics import (
     PluginMetricError,
     window_valid,
 )
+from app.services.operations.plugin_configuration_files import ordinary_secrets
 from app.services.operations.plugin_loader import PrivateModules, setup_plugin
 from app.services.operations.plugin_registry import PluginRegistry, RegistrationBuilder
 from app.services.operations.plugin_settings import PrivateSecrets
 from app.services.synchronization.plugin_runtime import PluginRuntime
 from app.services.umay.plugin_tools import plain
+from app.services.umay.plugin_transfer import wire
 
 from .archive import SyntheticArchive
 from .health import SyntheticHealth, verify_metric
@@ -88,6 +98,40 @@ class MockHTTP:
         return await self.request("POST", url, json=json)
 
 
+@dataclass
+class MockApprovedRead:
+    target: ReadSourceTarget
+    responder: MockHTTP
+    active: Callable[[], bool] | None = None
+    single_request: bool = field(default=False, kw_only=True)
+    _used: bool = field(default=False, init=False)
+
+    async def request(self, method, url, **options):
+        if self.active is not None and not self.active():
+            raise PluginHttpError("network_disabled")
+        if method != "GET":
+            raise PluginHttpError("invalid_http_method")
+        if options.keys() - {"headers", "body", "json", "idempotency_key"} or any(
+            value is not None for value in options.values()
+        ):
+            raise PluginHttpError("invalid_request_headers")
+        self.target.request_target(url)
+        if self.single_request:
+            if self._used:
+                raise PluginHttpError("network_disabled")
+            self._used = True
+        key = (method, url)
+        result = self.responder.responses.get(key)
+        if result is None or result.status_code != 200:
+            raise PluginHttpError("transport_failed")
+        if len(result.body) > READ_BYTES:
+            raise PluginHttpError("response_limit")
+        self.responder.requests.append((method, url, {}))
+        headers = {name.lower(): value for name, value in (result.headers or {}).items()}
+        content_type = read_content_type(headers.get("content-type", ""))
+        return Response(result.body, 200, {"content-type": content_type})
+
+
 class Resources:
     def __init__(self, stack):
         self.stack = stack
@@ -121,8 +165,16 @@ class SyntheticDatabase:
         self.responses[statement] = result
 
     @asynccontextmanager
-    async def transaction(self):
-        yield self
+    async def transaction(self, *, readonly=False):
+        yield SimpleNamespace(execute=self._read) if readonly else self
+
+    async def _read(self, statement, parameters):
+        first = statement.split(maxsplit=1)
+        if not first or ";" in statement:
+            raise SqlError("invalid_plugin_statement")
+        if first[0].upper() not in {"SELECT", "WITH"}:
+            raise SqlError("transaction_readonly")
+        return await self.execute(statement, parameters)
 
     async def execute(self, statement, parameters):
         if statement not in self.responses:
@@ -156,6 +208,7 @@ class PluginHost:
         self.registry = PluginRegistry()
         self.runtime = PluginRuntime(self.registry.snapshot)
         self.http = MockHTTP()
+        self._read_source = None
         self.db = SyntheticDatabase()
         self.jobs = Jobs(self)
         self.health = SyntheticHealth()
@@ -217,7 +270,7 @@ class PluginHost:
             ),
             settings or {},
         )
-        self.secrets = PrivateSecrets(self.root, self.plugin_id, manifest.get("secrets", []))
+        self.secrets = PrivateSecrets(self.root, self.plugin_id, ordinary_secrets(manifest))
         for key, value in (secrets or {}).items():
             self.secrets.write(key, value, rotate=self.secrets.presence().get(key, False))
         if not configuration_requirements(
@@ -251,6 +304,7 @@ class PluginHost:
         return self
 
     async def stop(self):
+        self._read_source = None
         if self.loaded is None:
             return
         plugin = self.loaded.plugin_id
@@ -291,14 +345,14 @@ class PluginHost:
         return Call(**(values | kwargs))
 
     @asynccontextmanager
-    async def _health_call(self, context, snapshot, *, window=None, **kwargs):
+    async def _health_call(self, context, snapshot, *, window=None, issued=None, **kwargs):
         bounds = None if window is None else (window.start, window.stop)
         invocation = Invocation(self.plugin_id, id(snapshot), str(uuid4()), context, bounds)
         budget = (
             None if window is None else MetricArchive(self.archive, window, self.runtime.budgets)
         )
         health = self.health.bind(
-            invocation, self.manifest["permissions"]["health_data"], budget=budget
+            invocation, self.manifest["permissions"]["health_data"], budget=budget, issued=issued
         )
         try:
             yield self.call(health=health, archive=budget or self.archive, **kwargs)
@@ -352,12 +406,76 @@ class PluginHost:
                 json=deepcopy(json),
                 headers=dict(headers or {}),
             ) as call:
+                if "read_source" in self.manifest and method.upper() in {"GET", "HEAD"}:
+                    del call.http
+                    if method == "GET" and self._read_source:
+                        call.read_source_url = self._read_source.endpoint
+                        call.http = MockApprovedRead(self._read_source, self.http)
                 result = await self.runtime.call(
                     self.plugin_id, item.registration.callback, call, expected=self.loaded
                 )
 
             return Response(json_codec.dumps(result, allow_nan=False).encode())
         return Response(b"{}", 404)
+
+    def approve_read_source(self, endpoint):
+        if self.loaded is None or "read_source" not in self.manifest:
+            raise ValueError("read_source_not_declared")
+        self._read_source = ReadSourceTarget.parse(endpoint)
+
+    async def read_tool(self, local_id, arguments):
+        """Invoke a registered read-effect tool with the synthetic read-only ports.
+
+        For the same issued evidence and an otherwise valid plain-JSON result within the 64 KiB
+        output budget, a result that echoes evidence this call's health reads issued (a member id
+        or its digest, a set digest, a sleep session id; any letter case, also inside a longer
+        string) is replaced by the host's fixed refusal ``plugin_result_evidence_refused``. The
+        method returns that refusal, it does not raise: the caller's test checks the reply."""
+        snapshot, item = self.runtime.descriptor(self.plugin_id, "umay", local_id)
+        if item.registration.effect != "read":
+            raise ValueError("read_tool_required")
+        bounded_value(arguments, postgres=True)
+        if (
+            not isinstance(arguments, dict)
+            or len(wire(arguments)) > self.runtime.budgets.json_input_bytes
+        ):
+            raise ValueError("invalid_arguments")
+        args = validate_settings(
+            plain(item.options["input_schema"]), json_codec.loads(wire(arguments))
+        )
+        issued = IssuedEvidence()
+        async with (
+            self.runtime.admit(self.plugin_id, expected=snapshot) as admission,
+            self._health_call("read_tool", snapshot, issued=issued) as base,
+        ):
+            call = SimpleNamespace(
+                plugin_id=base.plugin_id,
+                settings=base.settings,
+                archive=SimpleNamespace(query=base.archive.query, daily=base.archive.daily),
+                db=SimpleNamespace(transaction=partial(self.db.transaction, readonly=True)),
+                work=base.work,
+                health=base.health,
+            )
+            target = self._read_source
+            if target is not None:
+                active = self.runtime.work_guard(self.plugin_id)
+                call.read_source_url = target.endpoint
+                call.http = MockApprovedRead(
+                    target,
+                    self.http,
+                    lambda: active() and self._read_source is target,
+                    single_request=True,
+                )
+            result = await dispatch_for(snapshot).umay(
+                item.registration.callback, call, args, deadline=admission.deadline
+            )
+        bounded_value(result, postgres=True)
+        output = wire(result)
+        if len(output) > self.runtime.budgets.json_output_bytes:
+            raise ValueError("tool_output_limit")
+        if holds_issued_evidence(issued, output):
+            return evidence_refusal()
+        return json_codec.loads(output)
 
     async def run_job(self, local_id):
         snapshot, item = self.runtime.descriptor(self.plugin_id, "jobs", local_id)

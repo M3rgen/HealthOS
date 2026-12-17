@@ -529,17 +529,52 @@ def test_docker_backup_health_probe_checks_auth_and_exact_safe_evidence(monkeypa
             verifier.check_backup_health(expected, env={})
 
 
+def _backup_inventory_command(arguments, stopped, container_id, table_counts, revision):
+    import json
+    from subprocess import CompletedProcess
+
+    if arguments[1] == "image":
+        return CompletedProcess(arguments, 0, stdout="")
+    assert stopped
+    if arguments[:3] == ["age", "--decrypt", "--identity"]:
+        artifact = Path(arguments[-1]).read_bytes()
+        assert artifact.startswith(b"encrypted:")
+        return CompletedProcess(arguments, 0, stdout=artifact.removeprefix(b"encrypted:"))
+    assert arguments[1:8] == ["exec", container_id, "psql", "-XAtw", "-U", "health", "-d"]
+    database, query = arguments[8], arguments[-1]
+    assert database in ("health", "health_restore")
+    if "pg_control_system()" in query:
+        assert database == "health"
+        output = "123456789|health\n"
+    elif "FROM public.alembic_version" in query:
+        assert database == "health"
+        output = revision + "\n"
+    elif "FROM pg_class" in query:
+        output = json.dumps(
+            [{"schema": "public", "name": name, "kind": "r"} for name in table_counts]
+        )
+    else:
+        output = next(
+            str(count)
+            for name, count in table_counts.items()
+            if query == f'SELECT count(*) FROM ONLY "public"."{name}"'
+        )
+    return CompletedProcess(arguments, 0, stdout=output)
+
+
 @pytest.mark.parametrize("mismatch", [False, True])
 def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation(
     tmp_path,
     monkeypatch,
     mismatch,
 ):
+    import hashlib
     import json
     import stat
     from subprocess import CompletedProcess
 
     from scripts import verify_compose as verifier
+    from scripts.backup_files import inventory_path
     from scripts.write_backup_status import record
 
     monkeypatch.setattr(verifier, "ROOT", tmp_path)
@@ -580,6 +615,17 @@ def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation
     stopped = False
     recreated = False
     probes = []
+    container_id = "a" * 64
+    table_counts = {
+        "alembic_version": 1,
+        "manual_measurements": 1,
+        "raw_health_data": 0,
+        "third_table": 2,
+    }
+    tables = [
+        {"schema": "public", "name": name, "kind": "r", "rows": count}
+        for name, count in table_counts.items()
+    ]
 
     def compose(*arguments, env, **kwargs):
         nonlocal stopped, recreated
@@ -597,6 +643,9 @@ def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation
             output = verifier.EXPECTED_REVISION
         elif arguments[-2:] == ("id", "-u"):
             output = "10001"
+        elif arguments == ("ps", "--quiet", "postgres"):
+            assert stopped
+            output = container_id
         elif "psql" in arguments and "information_schema" in arguments[-1]:
             assert stopped
             output = "manual_measurements\nraw_health_data\nthird_table\n"
@@ -606,8 +655,10 @@ def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation
 
     def run(arguments, **kwargs):
         assert kwargs["env"]["COMPOSE_FILE"] == str(tmp_path / "docker-compose.yml")
-        if arguments[1] == "image":
-            return CompletedProcess(arguments, 0, stdout="")
+        if arguments[0] != verifier.BASH:
+            return _backup_inventory_command(
+                arguments, stopped, container_id, table_counts, verifier.EXPECTED_REVISION
+            )
         if arguments[1].endswith("backup.sh"):
             failed = kwargs["env"]["BACKUP_MIN_FREE_MB"] == "invalid"
             legacy = tmp_path / "backups" / "last-backup-status.json"
@@ -623,7 +674,20 @@ def test_existing_compose_drill_freezes_data_and_checks_failure_after_recreation
             legacy.parent.mkdir()
             legacy.write_text(json.dumps({"result": "success"}))
             output = legacy.parent / "health-synthetic.dump.age"
-            output.write_bytes(b"synthetic-encrypted-artifact")
+            plaintext = b"PGDMP synthetic archive"
+            output.write_bytes(b"encrypted:" + plaintext)
+            inventory = {
+                "schema_version": 1,
+                "backup_created_at": "2026-10-24T01:00:00Z",
+                "source_system_identifier": "123456789",
+                "source_database_name": "health",
+                "dump_sha256": hashlib.sha256(plaintext).hexdigest(),
+                "dump_bytes": len(plaintext),
+                "source_database_bytes": 100,
+                "alembic_heads": [verifier.EXPECTED_REVISION],
+                "tables": tables,
+            }
+            inventory_path(output).write_bytes(b"encrypted:" + json.dumps(inventory).encode())
             return CompletedProcess(arguments, 0, stdout=str(output))
         assert arguments[1].endswith("restore.sh") and stopped
         report = (

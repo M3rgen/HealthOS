@@ -62,6 +62,17 @@ def _reported_active_duration(value: object, delta: timedelta) -> tuple[float | 
     return finite(active), []
 
 
+def session_interval(
+    start: datetime | None, end: datetime | None
+) -> tuple[datetime, datetime] | None:
+    """A session's physical interval; ``None`` (never read, in any window) when a bound is absent
+    or the interval is not positive."""
+    start, end = as_utc(start), as_utc(end)
+    if start is None or end is None or end <= start:
+        return None
+    return start, end
+
+
 def _session_rows(inputs: Inputs, left: datetime, stop: datetime, timezone: str) -> Iterator[dict]:
     """Yield original intervals that intersect the requested window.
 
@@ -71,8 +82,11 @@ def _session_rows(inputs: Inputs, left: datetime, stop: datetime, timezone: str)
     for raw in inputs.rows:
         if raw.data_type != "exercise":
             continue
-        start, end = as_utc(raw.source_start_time), as_utc(raw.source_end_time)
-        if start is None or end is None or end <= start or start >= stop or end <= left:
+        interval = session_interval(raw.source_start_time, raw.source_end_time)
+        if interval is None:
+            continue
+        start, end = interval
+        if start >= stop or end <= left:
             continue
         payload = payload_for(RecordType("exercise"), raw.raw_json)
         metrics, metric_reasons = readers.nonnegative_metrics(payload.get("metricsSummary"))

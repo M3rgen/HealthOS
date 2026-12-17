@@ -22,9 +22,11 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
     from app.models import apple, garmin, oauth_credentials, raw_rejections, webhook_status
     from app.models import heart_invalidation, garmin_files, plugins, plugin_archive
     from app.models import plugin_metric_history, step_invalidation, coverage_invalidation
+    from app.models import apple_packages, context_journal, package_imports, sleep_choices
 
     assert not any(name.startswith('support.') for name in sys.modules)
     from support import sqlite_guards
+    from support.migration_chain import NO_REPLACE_MIGRATION, PLUGIN_NO_REPLACE_MIGRATION
     from support.sqlite_database import install
     install()
     installed = tuple(Base.metadata.dispatch.after_create)
@@ -65,7 +67,8 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
                       retrieval, webhook_status, derived_invalidation, garmin,
                       oauth_credentials, heart_invalidation, garmin_files, plugins, plugin_archive,
                       apple, plugin_metric_history, step_invalidation,
-                      coverage_invalidation)
+                      coverage_invalidation, sleep_choices, apple_packages, context_journal,
+                      package_imports)
             expected = tuple(sql for model in models for sql in (
                 sqlite_guards.ddl(model) if dialect == 'sqlite' else model.GUARDS.postgresql_ddl))
             assert set(expected) <= set(statements)
@@ -74,15 +77,28 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
             triggers = [i for i, sql in enumerate(statements)
                         if sql.startswith(('CREATE TRIGGER', 'CREATE CONSTRAINT TRIGGER'))]
             if dialect == 'postgresql':
-                assert len(triggers) == (107 + len(heart_invalidation.GUARDS.pg) + 18 + 4 + 2
+                assert len(triggers) == (109 + len(heart_invalidation.GUARDS.pg) + 18 + 4 + 2
                                          + len(step_invalidation.GUARDS.pg)
-                                         + len(coverage_invalidation.GUARDS.pg))
-                assert len(functions) == (27 + len(heart_invalidation.GUARDS.functions) + 1
+                                         + len(coverage_invalidation.GUARDS.pg)
+                                         + len(sleep_choices.GUARDS.pg)
+                                         + len(apple_packages.GUARDS.pg)
+                                         + len(context_journal.GUARDS.pg) + 7 + 1
+                                         + len(package_imports.GUARDS.pg))
+                assert len(functions) == (29 + len(heart_invalidation.GUARDS.functions) + 1
                                           + len(step_invalidation.GUARDS.functions)
-                                          + len(coverage_invalidation.GUARDS.functions))
+                                          + len(coverage_invalidation.GUARDS.functions)
+                                          + len(context_journal.GUARDS.functions) + 7 + 1)
                 assert max(functions) < min(triggers)
             else:
-                assert len(triggers) == 102 + 21 + 4 + 3
+                added = {
+                    **NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL,
+                    **PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL,
+                }
+                receipt_count = len(sqlite_guards.definitions(package_imports.GUARDS))
+                assert len(triggers) == (
+                    104 + 21 + 4 + 3 + 2 + 4 + 7 + 7 + 1 + len(added) + receipt_count
+                )
+                assert {sql for _, sql in added.values()} <= set(statements)
             views = [i for i, sql in enumerate(statements) if sql.startswith('CREATE VIEW')]
             assert max(triggers) < min(views)
             counts = Counter(statements)
@@ -116,6 +132,7 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
         "raw_versions",
         "raw_rejections",
         "manual_flags",
+        "sleep_choices",
         "retrieval",
         "webhook_status",
         "garmin",
@@ -131,6 +148,8 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
         "plugin_archive",
         "plugin_metric_history",
         "apple",
+        "apple_packages",
+        "context_journal",
     ],
 )
 def test_cold_imports_register_models_and_guards_once(first):

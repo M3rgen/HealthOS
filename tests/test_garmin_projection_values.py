@@ -1,15 +1,17 @@
 """Multiset equivalence against independent pre-fix queries on both SQL backends."""
 
+import json
 import random
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import AsyncMock
+from decimal import Decimal
 
 import pytest
 from garmin_projection_archive import payload
 from garmin_projection_reference import scalar_query, sleep_query, step_query
 from sqlalchemy import insert
 
+from app.db.dialect import database
 from app.models.garmin import GarminApiResponse, GarminDailyProjection, GarminRawRecord
 from app.models.garmin import GarminRecordObservation as Observation
 from app.models.health import SleepSession, Steps
@@ -65,7 +67,9 @@ async def seed_archive(session, metric, days, seed=None):
         body = payload(raw_kind, path, day, 42)
         built, _ = build_rows({raw_kind: {str(day): body}}, day, day, "Synthetic")
         row = built[model][0]
-        row[column.key] = rng.choice((0, 42, -0.0001)) if seed is not None else 42
+        row[column.key] = (
+            rng.choice((0, 42, Decimal.from_float(-0.0001))) if seed is not None else 42
+        )
         row["is_quarantined"] = case == 9
         if case in (12, 13):  # Legacy rows with a foreign prefix or no daily identity.
             row["source_record_id"] = prefix.upper() + ":" + str(day) if case == 12 else None
@@ -73,6 +77,19 @@ async def seed_archive(session, metric, days, seed=None):
         if case == 1:  # Normalized-only archive.
             continue
         ids = [2 * offset + 1, 2 * offset + 2]
+        alternate_id = None
+        if metric == "hrv_ms" and case in (4, 5, 6):
+            alternate_id = 2 * days + offset + 1
+            raw_rows.append(
+                dict(
+                    id=alternate_id,
+                    kind="hrv",
+                    key=str(day),
+                    body={"hrvSummary": {"lastNightAvg": 41}},
+                    body_sha256=f"{alternate_id:064x}",
+                    first_seen_at=SEEN,
+                )
+            )
         for version, identifier in enumerate(ids if seed is not None else ids[:1]):
             value = rng.choice((-1, "-1e-10000", "broken", "NaN", None)) if version else 42
             if case == 12 and version:
@@ -87,7 +104,9 @@ async def seed_archive(session, metric, days, seed=None):
                     id=identifier,
                     kind=raw_kind,
                     key=str(day),
-                    body=changed,
+                    body=(False, 0, "")[case - 4]
+                    if alternate_id is not None and not version
+                    else changed,
                     body_sha256=f"{identifier:064x}",
                     first_seen_at=SEEN,
                 )
@@ -104,10 +123,13 @@ async def seed_archive(session, metric, days, seed=None):
             continue
         selected = {4: ids[:1], 5: ids, 6: ids + ids[:1]}.get(case, ids[:1])
         for identifier in selected:
+            bindings = {} if case == 11 else {raw_kind: identifier}
+            if alternate_id is not None:
+                bindings["hrv"] = alternate_id
             projections.append(
                 dict(
                     source_record_id=row["source_record_id"],
-                    raw_record_ids={} if case == 11 else {raw_kind: identifier},
+                    raw_record_ids=bindings,
                     normalized_key=None if case == 7 else row["google_data_point_id"],
                 )
             )
@@ -125,7 +147,7 @@ async def seed_archive(session, metric, days, seed=None):
             await session.execute(insert(table), rows)
 
 
-async def query(metric, first, last, reference=False):
+async def query(metric, first, last, reference=False, *, adapter=None):
     if metric == "sleep":
         return (sleep_query if reference else sleep._query)(
             datetime.combine(first, datetime.min.time(), UTC),
@@ -133,14 +155,20 @@ async def query(metric, first, last, reference=False):
             "GARMIN",
         )
     if metric != "steps":
-        return (scalar_query if reference else scalars._query)(metric, first, last, "GARMIN")
+        if reference:
+            return scalar_query(metric, first, last, "GARMIN")
+        return scalars._query(metric, first, last, "GARMIN", adapter=adapter)
     if reference:
         return step_query(first, last)
-    session = AsyncMock()
-    session.stream.side_effect = LookupError
-    with pytest.raises(LookupError):
-        await anext(steps.step_values(session, first, last))
-    return session.stream.call_args.args[0].execution_options(yield_per=None, stream_results=False)
+    return steps._query(first, last, "GARMIN", traced=False, adapter=adapter or database(None))
+
+
+def shared_scalar_columns(metric, row):
+    if metric == "hrv_ms":
+        key, value, primary, root, alternate = row[:5]
+        present = root is not None and bool(json.loads(root))
+        return key, value, primary, present, alternate
+    return tuple(row[:3])
 
 
 @pytest.mark.parametrize("metric", METRICS)
@@ -154,7 +182,37 @@ async def test_rows_match_independent_old_query(sessions, metric, seed):
             (START + timedelta(days=40), START + timedelta(days=69)),
         ):
             expected = (await session.execute(await query(metric, first, last, True))).all()
-            actual = (await session.execute(await query(metric, first, last))).all()
+            actual_query = await query(metric, first, last, adapter=database(session))
+            actual = (await session.execute(actual_query)).all()
+            if metric == "steps":
+                actual = [(*row[:3], row[3] is not None) for row in actual]
+            elif metric in ("hrv_ms", "spo2"):
+                shared = 5 if metric == "hrv_ms" else 3
+                assert Counter((row[0], *row[shared:]) for row in actual) == Counter(
+                    (row[0], *row[shared:]) for row in expected
+                )
+                actual = [shared_scalar_columns(metric, row) for row in actual]
+                expected = [shared_scalar_columns(metric, row) for row in expected]
+            elif metric == "resting_bpm":
+                # Keep the entire old projection comparison. The new trailing
+                # publication and resolved input IDs are covered by the binding vectors.
+                assert all(len(row) == 7 for row in actual)
+                actual = [tuple(row[:4]) for row in actual]
+                expected = [tuple(row) for row in expected]
+            elif metric == "sleep":
+                # Preserve the old row and member comparison for resolved and legacy inputs.
+                # The independent fixture publishes an empty map for case 11.
+                empty_maps = {(START + timedelta(days=i)).isoformat() for i in range(11, 72, 14)}
+                expected = [
+                    tuple(row)
+                    for row in expected
+                    if (row[0].source_record_id or "").removeprefix("sleep:") not in empty_maps
+                ]
+                actual = [
+                    (row[0], *source[:2])
+                    for row in actual
+                    if (source := sleep._sleep_source(row[1:])) is not None
+                ]
             # ORM sleep rows stay in the identity map; every other selected field is scalar.
             # A multiset retains missing, extra and duplicated rows without imposing order.
             assert Counter(actual) == Counter(expected)

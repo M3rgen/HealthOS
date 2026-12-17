@@ -3,7 +3,7 @@
 import json
 import math
 from datetime import datetime
-from decimal import Decimal, DecimalException
+from decimal import Context, Decimal, DecimalException, InvalidOperation
 from typing import Any
 
 from sqlalchemy.orm import DeclarativeBase
@@ -86,10 +86,8 @@ def _check_text(model: type[DeclarativeBase], row: dict[str, Any]) -> None:
             raise RejectedRow("projection_text")
 
 
-def prepare_row(model: type[DeclarativeBase], values: dict[str, Any]) -> dict[str, Any]:
-    """Keep SQL Decimals and apply the released Apple projection acceptance rules."""
-    row = dict(values)
-    _check_text(model, row)
+def prepare_measurements(model: type[DeclarativeBase], row: dict[str, Any]) -> None:
+    """Apply the numeric projection rules to the supplied measurement columns."""
     if model is OxygenSaturation and not 0 <= row["spo2"] <= 100:
         raise RejectedRow("projection_range")
     if model is HeartRateVariability and not math.isfinite(row["metrics"]["sdnn_ms"]):
@@ -98,10 +96,18 @@ def prepare_row(model: type[DeclarativeBase], values: dict[str, Any]) -> dict[st
         prepare_numeric(model, row)
     except DecimalException:
         raise RejectedRow("projection_range") from None
+    context = Context(traps=[InvalidOperation])
     for value in row.values():
-        if isinstance(value, Decimal) and value != value.to_integral_value():
-            if Decimal(str(float(value))) != value:
+        if isinstance(value, Decimal) and value != value.to_integral_value(context=context):
+            if Decimal(str(float(value)), context=context) != value:
                 raise RejectedRow("projection_precision")
+
+
+def prepare_row(model: type[DeclarativeBase], values: dict[str, Any]) -> dict[str, Any]:
+    """Keep SQL Decimals and apply the released Apple projection acceptance rules."""
+    row = dict(values)
+    _check_text(model, row)
+    prepare_measurements(model, row)
     prepare_optional_text(model, row)
     device = row.get("device")
     if device is not None and not storable_text(device):

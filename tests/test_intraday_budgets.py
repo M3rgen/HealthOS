@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta
+from fractions import Fraction
 from itertools import pairwise
 from random import Random
 from unittest.mock import Mock
@@ -72,6 +73,8 @@ async def test_current_multifield_correction_and_alias_recovery(
     sessions, kind, selected, value, expected
 ):
     is_steps = kind == "steps"
+    if is_steps and value in (-7, "-7", "-1e-1000", "-1e-10000", "-1e1000"):
+        expected = 120
     if selected == 2 and expected == 120:  # No later alias can supply the fallback.
         expected = None
     fields = ("count", "countSum", "steps") if is_steps else ("beatsPerMinute", "bpm", "value")
@@ -220,7 +223,8 @@ def naive_cells(spans):
     edges = sorted({left, stop, *(edge for a, b, _ in clipped for edge in (a, b))})
     result = []
     for a, b in pairwise(edges):
-        active = [v for p, q, v in clipped if p < b and q > a]
+        # A1 allows missing evidence to mark boundaries without making a conflict.
+        active = [v for p, q, v in clipped if p < b and q > a and v is not None]
         state = (
             "conflict"
             if len(active) > 1
@@ -251,20 +255,25 @@ async def test_step_cells_match_reference_with_equal_endpoints_missing_and_zero(
         before = await snapshot(session)
     result = await call(sessions, "intraday", data_type="steps")
     row = result["summaries"][0]
-    expected = naive_cells([(a, b, v / (b - a) if v is not None else None) for a, b, v in spans])
-    assert row["cells"] == expected
-    durations = {state: 0.0 for state in ("supported", "gap", "conflict")}
-    weighted = 0.0
+    expected = naive_cells(
+        [(a, b, Fraction(v, b - a) if v is not None else None) for a, b, v in spans]
+    )
+    assert row["cells"] == [
+        cell | {"value": float(cell["value"]) if cell["value"] is not None else None}
+        for cell in expected
+    ]
+    durations = {state: 0 for state in ("supported", "gap", "conflict")}
+    weighted = Fraction()
     for cell in expected:
-        seconds = (
-            datetime.fromisoformat(cell["end"]) - datetime.fromisoformat(cell["start"])
-        ).total_seconds()
+        elapsed = datetime.fromisoformat(cell["end"]) - datetime.fromisoformat(cell["start"])
+        seconds = elapsed // timedelta(seconds=1)
+        assert elapsed == timedelta(seconds=seconds)
         durations[cell["state"]] += seconds
         if cell["value"] is not None:
             weighted += cell["value"] * seconds
     for state, seconds in durations.items():
         assert row[state + "_seconds"] == seconds
-    assert row["time_weighted_mean"] == weighted / durations["supported"]
+    assert row["time_weighted_mean"] == float(weighted / durations["supported"])
     assert row["statistics"]["count"] == sum(v is not None for _, _, v in spans)
     assert Counter((e["start"], e["end"], e["value"]) for e in row["evidence"]) == Counter(
         ((T0 + timedelta(seconds=a)).isoformat(), (T0 + timedelta(seconds=b)).isoformat(), v)
@@ -287,7 +296,7 @@ async def test_negative_step_evidence_leaves_other_movement_supported(sessions, 
     assert row["supported_seconds"] == 60 and row["time_weighted_mean"] == 2
     assert row["gap_seconds"] == 86400 - 60 and row["conflict_seconds"] == 0
     assert row["statistics"]["count"] == 1
-    # Evidence follows raw UUID order, which need not match ingestion order.
+    # Site 23 orders step evidence by its archived interval.
     assert {e["record"]: (e["value"], e["reason_codes"]) for e in row["evidence"]} == {
         "synthetic/steps/negative": (None, ["unsupported_or_missing_value"]),
         "synthetic/steps/valid": (120, []),

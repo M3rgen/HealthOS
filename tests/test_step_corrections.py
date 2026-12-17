@@ -180,11 +180,14 @@ async def test_exclusions_follow_the_current_interval_of_a_moved_correction(api,
 @pytest.mark.parametrize("initial", [False, True])
 @pytest.mark.parametrize("field", ["count", "countSum", "steps", "count+alias", "countSum+alias"])
 @pytest.mark.parametrize("value", [-1, "-1", "-1e-1000"])
-async def test_negative_arrival_correction_and_recovery(api, sessions, initial, field, value):
+async def test_negative_arrival_uses_valid_alias_or_retains_old_row(
+    api, sessions, initial, field, value
+):
     negative = steps(count=value)
     selected = field.split("+")[0]
     negative["steps"][selected] = negative["steps"].pop("count")
-    if "+alias" in field:
+    fallback = "+alias" in field
+    if fallback:
         negative["steps"]["steps"] = 900
     original = steps(count=120) if initial else negative
     sound = steps("phone", count=30, start=T0 + timedelta(days=2), source=PHONE)
@@ -195,8 +198,9 @@ async def test_negative_arrival_correction_and_recovery(api, sessions, initial, 
     if initial:
         await outputs(api, sessions, [120, None, 30])
         stats = await store(sessions, "steps", negative)
-        assert stats.normalization_skipped == stats.updated == stats.versions_kept == 1
-    await outputs(api, sessions, [None, None, 30])
+        assert stats.updated == stats.versions_kept == 1
+        assert stats.normalization_skipped == int(not fallback)
+    await outputs(api, sessions, [900 if fallback else None, None, 30])
     async with sessions() as session:
         raw = await session.scalar(
             select(RawHealthData).where(RawHealthData.google_data_point_id == original["name"])
@@ -205,7 +209,9 @@ async def test_negative_arrival_correction_and_recovery(api, sessions, initial, 
             select(Steps).where(Steps.google_data_point_id == original["name"])
         )
         assert raw.raw_json == negative
-        assert (retained.count if retained else None) == (120 if initial else None)
+        assert (retained.count if retained else None) == (
+            900 if fallback else 120 if initial else None
+        )
     for zero in (0, -0.0, "-0", "-0e-1000"):
         recovery = steps(count=zero)
         recovery["steps"][selected] = recovery["steps"].pop("count")
@@ -247,7 +253,9 @@ async def test_negative_arrival_correction_and_recovery(api, sessions, initial, 
     ],
 )
 @pytest.mark.parametrize("sound", [False, True])
-async def test_invalid_old_measurement_cannot_expand_history(api, sessions, loss, counts, sound):
+async def test_corrected_old_measurement_extends_history_only_with_valid_value(
+    api, sessions, loss, counts, sound
+):
     old = T0 - timedelta(days=65)
     original = steps(start=old)
     await store(sessions, "steps", original, *([steps("sound", start=T0)] if sound else []))
@@ -288,10 +296,14 @@ async def test_invalid_old_measurement_cannot_expand_history(api, sessions, loss
             else (old - timedelta(hours=loss == "reverse")).isoformat()
         )
     await store(sessions, "steps", corrected)
-    await history(str(DAY) if sound else None, str(DAY) if sound else None, 1)
+    fallback = counts in ({"count": -1, "countSum": 900}, {"countSum": "-1e-999999", "steps": 900})
+    end = str(DAY) if sound else str(old.date()) if fallback else None
+    await history(str(old.date()) if fallback else end, end, 3 if fallback else 1)
     async with sessions() as session:
         retained = await session.scalar(select(Steps).where(Steps.start_time < T0))
-        assert retained.start_time.date() == old.date() and retained.count == 120
+        assert retained.start_time.date() == old.date() and retained.count == (
+            900 if fallback else 120
+        )
         assert list(await session.scalars(select(RawHealthDataVersion.raw_json))) == [original]
     recovery = T0 - timedelta(days=35)
     await store(sessions, "steps", steps(start=recovery, count=0))

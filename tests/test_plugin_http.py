@@ -17,6 +17,7 @@ from app.core.plugin_http import (
     TlsResponse,
     validate_addresses,
 )
+from tests.support.host_clock import host_now
 
 PUBLIC = str(ipaddress.IPv4Address(134744072))
 OTHER = str(ipaddress.IPv4Address(16843009))
@@ -550,7 +551,7 @@ def test_actual_tls_handshake_validates_certificate_chain_and_name(
     tmp_path, name, trusted, accepted
 ):
     """Real OpenSSL handshakes over memory BIOs; no listening port or network."""
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -559,7 +560,7 @@ def test_actual_tls_handshake_validates_certificate_chain_and_name(
 
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic fixture")])
-    now = datetime.now(UTC)
+    now = host_now()
     certificate = (
         x509.CertificateBuilder()
         .subject_name(subject)

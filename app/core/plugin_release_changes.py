@@ -1,10 +1,17 @@
 """Compare verified release declarations without reading configuration or stored secrets."""
 
 from collections.abc import Iterable
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from app.core.plugin_manifest import canonical_package
-from app.core.plugin_types import Compatibility, Localized, Manifest, PublicReceiver, Publisher
+from app.core.plugin_types import (
+    Compatibility,
+    Localized,
+    Manifest,
+    PublicReceiver,
+    Publisher,
+    ReadSource,
+)
 from app.core.plugin_versions import PluginVersion
 
 
@@ -34,6 +41,7 @@ class ReleaseChanges(TypedDict):
     extensions: ItemChanges[str]
     requires_packages: ItemChanges[str]
     receivers: ItemChanges[PublicReceiver]
+    read_source: NotRequired[ValueChange[ReadSource | None]]
     settings: SettingsChanges
     migration_head: ValueChange[str | None]
     adds_migrations: bool
@@ -96,7 +104,7 @@ def release_changes(
     purposes = value_change(old["purposes"], new["purposes"])
     compatibility = value_change(before["compatibility"], after["compatibility"])
     publisher = value_change(old_publisher, new_publisher)
-    return {
+    changes: ReleaseChanges = {
         "from_version": from_version,
         "to_version": to_version,
         "direction": "downgrade" if downgrade else "upgrade",
@@ -121,3 +129,6 @@ def release_changes(
         "publisher_changed": publisher["changed"],
         "publisher": publisher if publisher["changed"] else None,
     }
+    if "read_source" in before or "read_source" in after:
+        changes["read_source"] = value_change(before.get("read_source"), after.get("read_source"))
+    return changes

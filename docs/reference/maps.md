@@ -113,8 +113,10 @@ this origin or MapLibre's `font-faces` with a self-hosted font; that is a later 
 
 ## Privacy
 
-The track and the basemap stay on your server and in your browser: the route is drawn from
+The map itself stays on your server and in your browser: the route is drawn from
 `GET /api/dashboard/workouts/{workout_id}/track`, the tiles from your own file, and no tile, font
-or script is fetched from elsewhere. The repository holds no map file and no real coordinates;
+or script is fetched from elsewhere. Umay is a separate path: while it is on, the model can read
+an imported FIT file's track through the bounded archive, latitude and longitude included, and
+what it reads goes to OpenAI ([privacy](../PRIVACY.md)). The repository holds no map file and no real coordinates;
 previews and tests use an invented track and an invented basemap around 0° N 0° E
 (`frontend/preview/track-fixture.cjs`, `frontend/preview/synthetic-tiles.cjs`).

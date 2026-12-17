@@ -34,8 +34,8 @@ CASES += [
 ]
 CASES += [
     ({"averagePercentage": "broken", "percentage": None, "average": 98}, "average", 98),
-    ({"averagePercentage": 0, "percentage": 97, "average": 98}, "averagePercentage", 0),
-    ({"percentage": "-0", "average": 98}, "percentage", 0),
+    ({"averagePercentage": 0, "percentage": 97, "average": 98}, "percentage", 97),
+    ({"percentage": "-0", "average": 98}, "average", 98),
     ({"spo2": 99, "average": 98}, "average", 98),
 ]
 CASES += [
@@ -45,11 +45,24 @@ CASES += [
             field: value,
             **{alias: 97 + j for j, alias in enumerate(FIELDS[i + 1 :])},
         },
-        field,
-        None,
+        FIELDS[i + 1] if sign_rejected and i + 1 < len(FIELDS) else FIELDS[0],
+        97 if sign_rejected and i + 1 < len(FIELDS) else None,
     )
     for i, field in enumerate(FIELDS)
-    for value in (-1, "-1e-999999", "-1e999999", "NaN", "sNaN", "Infinity", "-Infinity", "1e1000")
+    for value, sign_rejected in (
+        (-1, True),
+        ("-1e-999999", True),
+        ("-1e999999", True),
+        ("NaN", False),
+        ("sNaN", False),
+        ("Infinity", False),
+        ("-Infinity", False),
+        ("1e1000", False),
+    )
+]
+CASES += [
+    ({"averagePercentage": 0}, "averagePercentage", None),
+    ({"percentage": "-0"}, "percentage", None),
 ]
 
 
@@ -74,17 +87,20 @@ async def test_daily_spo2_precedence_in_every_reader(
         monkeypatch.setattr(module, "daily_spo2", traced(module))
     record = summary(KIND, **dict(reversed(list(fields.items()))) if reverse else fields)
     stats = await store(sessions, KIND, record)
-    assert stats.normalized == int(expected is not None)
+    stored = 0 if len(fields) == 1 and next(iter(fields.values())) in (0, "-0") else expected
+    assert stats.normalized == int(stored is not None)
     async with sessions() as session:
         before = await snapshot(session)
         row = await session.scalar(select(OxygenSaturation))
-        assert (float(row.spo2) if row else None) == expected
+        assert (float(row.spo2) if row else None) == stored
         assert (await session.scalar(select(RawHealthData))).raw_json == record
     day, _ = await project(sessions, monkeypatch)
     [stream] = streams(await read(sessions), "spo2")
     umay = await call(sessions, "baseline", metric="spo2", end_date=str(DAY + timedelta(days=1)))
     [answer] = umay["summaries"]
-    assert day["spo2"] == stream["value"] == answer["value"] == expected
+    assert day["spo2"] == expected
+    # A1 rejects a published zero even when its historical projection remains.
+    assert stream["value"] == answer["value"] == expected
     assert stream["definition"] == "daily_average"
     assert stream["state"] == ("measured" if expected is not None else "no_value")
     assert [o["field"] for o in stream["observations"]] == [selected]
@@ -142,22 +158,28 @@ async def test_existing_normalized_row_needs_a_changed_payload(sessions, monkeyp
         assert (await session.scalar(select(RawHealthData))).raw_json == corrected
 
 
-@pytest.mark.parametrize("invalid", [-1, "-1e-999999", "NaN", "Infinity"])
-async def test_invalid_correction_keeps_old_row_but_never_uses_it(sessions, monkeypatch, invalid):
+@pytest.mark.parametrize(
+    "invalid,expected", [(-1, 97), ("-1e-999999", 97), ("NaN", None), ("Infinity", None)]
+)
+async def test_corrected_alias_admission_and_retained_row(sessions, monkeypatch, invalid, expected):
     record = summary(KIND, averagePercentage=95, percentage=97, average=98)
     await store(sessions, KIND, record)
     stats = await store(
         sessions, KIND, summary(KIND, averagePercentage=invalid, percentage=97, average=98)
     )
-    assert stats.normalized == 0 and stats.normalization_skipped == 1
+    assert stats.normalized == int(expected is not None)
+    assert stats.normalization_skipped == int(expected is None)
     day, _ = await project(sessions, monkeypatch)
     [stream] = streams(await read(sessions), "spo2")
     [answer] = (
         await call(sessions, "baseline", metric="spo2", end_date=str(DAY + timedelta(days=1)))
     )["summaries"]
     metric = coverage_of(await call(sessions, "coverage", data_type=KIND), "spo2")
-    assert day["spo2"] is stream["value"] is answer["value"] is None
-    assert metric["value_days"] == 0 and metric["exclusions"]["invalid_shape"] == 1
+    assert day["spo2"] == stream["value"] == answer["value"] == expected
+    assert metric["value_days"] == int(expected is not None)
+    assert metric["exclusions"]["invalid_shape"] == int(expected is None)
     async with sessions() as session:
-        assert await session.scalar(select(OxygenSaturation.spo2)) == 95
+        assert await session.scalar(select(OxygenSaturation.spo2)) == (
+            95 if expected is None else expected
+        )
         assert (await session.scalar(select(RawHealthDataVersion))).raw_json == record

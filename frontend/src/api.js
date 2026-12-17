@@ -58,7 +58,7 @@ export function failureMessage(error) {
  * fetch, with its failures as ApiError and the 401 redirect done.
  * @param {string} url @param {RequestInit} options @param {number} timeout
  */
-async function send(url, options, timeout) {
+export async function send(url, options, timeout) {
   const expiry = AbortSignal.timeout(timeout);
   const signal = options.signal ? AbortSignal.any([options.signal, expiry]) : expiry;
   let response;
@@ -158,11 +158,15 @@ export const REQUEST_TIMEOUT_MS = 20000;
  * @param {string} url
  * @param {RequestInit} [options]
  * @param {number} [timeout] milliseconds before the request is given up as a timeout
+ * @param {(headers: Headers, payload: T) => void} [onHeaders] metadata for this successful JSON response
  * @returns {Promise<T>}
  */
-export async function request(url, options = {}, timeout = REQUEST_TIMEOUT_MS) {
+export async function request(url, options = {}, timeout = REQUEST_TIMEOUT_MS, onHeaders) {
   const response = await send(url, options, timeout);
   const payload = await readJson(response);
-  if (response.ok) return payload;
+  if (response.ok) {
+    onHeaders?.(response.headers, payload);
+    return payload;
+  }
   throw new ApiError(refusedText(response.status, payload?.detail), { kind: statusKind(response.status), status: response.status });
 }

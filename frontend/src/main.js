@@ -11,6 +11,7 @@ import { paintHealth, paintHealthFailed } from './connection-panel.js';
 import { createDashboardData } from './dashboard-data.js';
 import { civilDate, civilParts, clockTime, fullDate, shiftDay, todayKey } from './dates.js';
 import { setupDisplaySettings } from './display-settings.js';
+import { closeExplanation, paintWithExplanations } from './explanation-board.js';
 import { $ } from './dom.js';
 import { duration, escape, num } from './format.js';
 import { setupHistoryPanel } from './history-panel.js';
@@ -29,6 +30,7 @@ import { setupOverviewTabs } from './overview-tabs.js';
 import { setupPages } from './pages.js';
 import { setPageStatus } from './page-status.js';
 import { createPolling } from './polling.js';
+import { setupPosePicker } from './pose-picker.js';
 import { setupPluginShell } from './plugin-shell.js';
 import { setupProfileSex, showFigure } from './profile-sex.js';
 import { setupProfileValues } from './profile-values.js';
@@ -70,6 +72,7 @@ const getToday = () => todayKey(state.zone);
 
 const settings = setupDisplaySettings({
   onZoneChanged: async () => {
+    closeExplanation();
     await refreshPage();
   },
   onMotionChanged: () => body.updateMotion(),
@@ -78,6 +81,7 @@ const body = setupBodyLoader($('body-model'), { getMotion: () => state.motion })
 const profileValues = setupProfileValues({ iconMarkup, getZone });
 // This browser's copy of the profile's sex picks the figure at once; the server's answer follows.
 const profileSex = setupProfileSex({ onChange: sex => showFigure(body, sex), notice, clearNotice });
+setupPosePicker(body);
 setupChat(getZone);
 setupMetricHistory(getZone);
 setupHistoryRows();
@@ -85,11 +89,18 @@ const calendar = setupCalendar({
   getToday,
   getSelected: () => state.selectedDate,
   onSelect: date => {
+    closeExplanation();
     state.selectedDate = date === getToday() ? null : date;
     dashboard.refresh();
   },
 });
-const historyPanel = setupHistoryPanel({ request, getZone, getToday, paint: paintHistory });
+const historyPanel = setupHistoryPanel({
+  request, getZone, getToday,
+  paint(data, options) {
+    paintWithExplanations(options ? 'week' : 'month', data, options ? dashboard.refresh : historyPanel.update,
+      () => paintHistory(data, options));
+  },
+});
 const measurements = setupMeasurementList({ request, notice, clearNotice });
 
 // Until the first answer (data or failure) the overview's figures pulse, so a slow load does not
@@ -97,6 +108,14 @@ const measurements = setupMeasurementList({ request, notice, clearNotice });
 $('overview').setAttribute('aria-busy', 'true');
 const firstAnswer = () => $('overview').setAttribute('aria-busy', 'false');
 const plugins = setupPluginShell();
+/** @type {Promise<typeof import('./baseline.js')> | undefined} */
+let baseline;
+/** @param {import('./state.js').DashboardData} data */
+function showBaseline(data) {
+  baseline ??= import('./baseline.js');
+  baseline.then(module => module.showBaseline(data))
+    .catch(() => { baseline = undefined; });
+}
 const dashboard = createDashboardData({
   request,
   fetchHealth,
@@ -107,7 +126,8 @@ const dashboard = createDashboardData({
   },
   paint: {
     data(data) {
-      paintCards(data, { profileValues, body });
+      paintWithExplanations('cards', data, dashboard.refresh, () => paintCards(data, { profileValues, body }));
+      showBaseline(data);
       // Only today's dashboard can describe the archive; a selected week/month cannot.
       // Publish here even while the monthly table is open and paints a different response.
       if (data.end_date === getToday()) {
@@ -178,6 +198,12 @@ setupMeasurements({
     await dashboard.refresh();
     if (state.activePage === 'measurements') await measurements.load();
   },
+});
+/** @type {Promise<ReturnType<typeof import('./context-journal.js').setupContextJournal>> | undefined} */
+let journal;
+$('context-open').addEventListener('click', () => {
+  journal ??= import('./context-journal.js').then(m => m.setupContextJournal({ request, getZone }));
+  journal.then(j => j.open()).catch(() => { journal = undefined; pageOutdated(); });
 });
 setupSyncAction({ request, notice, clearNotice, refresh: dashboard.refresh });
 $('refresh-system').addEventListener('click', refreshPage);

@@ -15,6 +15,7 @@ from test_garmin_daily_projections import CASES, corrected
 from test_garmin_timezone import offset_heart
 
 from app.db.contracts import OwnershipLost
+from app.db.dialect import database
 from app.models.garmin import (
     GarminDailyProjection,
     GarminDayTime,
@@ -149,7 +150,7 @@ async def test_pending_daily_corrections_reversions_and_invalid_results_are_comp
             assert original.raw_record_ids == restored.raw_record_ids
         previous = saved
         async with sessions() as session:
-            assert list(await session.scalars(pending_daily_days())) == []
+            assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
     assert len(saved[GarminRawRecord]) == 2
 
 
@@ -248,7 +249,7 @@ async def test_sparse_pending_days_do_not_reload_completed_or_raw_only_days(sess
         compiled = context.compiled
         if compiled is not None and compiled.statement.is_select:
             columns = [column.name for column in compiled.statement.selected_columns]
-            # Count normalization inputs; adjacent offset streams select only key/body.
+            # Count normalization inputs; adjacent offset streams select timestamp leaves.
             if "body" in columns and "kind" in columns:
                 loaded.append(statement)
 
@@ -268,7 +269,9 @@ async def test_sparse_pending_days_do_not_reload_completed_or_raw_only_days(sess
             assert converted[1:] == ([(day, day) for day in [old, *days[::2]]] if run == 0 else [])
             assert len(loaded) == (6 if run == 0 else 1)  # Normal empty window plus pending days.
             async with sessions() as session:
-                assert list(await session.scalars(pending_daily_days())) == []
+                assert (
+                    list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
+                )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 
@@ -316,7 +319,7 @@ async def test_changed_alternate_input_is_recovered_even_when_primary_is_present
             assert len(states) == index + 1
             assert states[-1].normalized_key is not None
             assert set(states[-1].raw_record_ids) == {primary, alternate}
-            assert list(await session.scalars(pending_daily_days())) == []
+            assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
             if index == 2:
                 assert states[0].raw_record_ids == states[-1].raw_record_ids
 
@@ -346,7 +349,7 @@ async def test_empty_heart_sets_are_completed_and_legacy_without_raw_stays_reada
             assert len(sets) == index + 1
             if index == 2:
                 assert sets[0].raw_record_id == sets[-1].raw_record_id
-            assert list(await session.scalars(pending_daily_days())) == []
+            assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
             assert (await session.scalars(select(Steps).where(current_row(Steps)))).one()
         assert await snapshot(sessions, (Steps,)) == legacy
 
@@ -379,13 +382,15 @@ async def test_projection_and_heart_membership_are_independent_completion_requir
             await garmin_normalize.write_daily_projections(session, record_ids, {})
         else:
             await write_heart_sets(session, record_ids, [])
-        assert list(await session.scalars(pending_daily_days())) == [str(DAY)]
+        assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == [
+            str(DAY)
+        ]
     later = DAY + timedelta(days=30)
     await garmin_bounded.normalize_bounded(
         sessions, later, later, device="Garmin", seen_since=NOW + timedelta(days=30)
     )
     async with sessions() as session:
-        assert list(await session.scalars(pending_daily_days())) == []
+        assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
 
 
 async def test_undated_and_malformed_keys_cannot_block_pending_calendar_days(sessions, monkeypatch):
@@ -486,7 +491,7 @@ async def test_time_dependency_recovery_is_atomic_bounded_and_preserves_unrelate
             row for row in before[model] if row.source_record_id.endswith(str(unrelated))
         ]
     async with sessions() as session:
-        assert list(await session.scalars(pending_daily_days())) == []
+        assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []
         choices = (await session.scalars(select(GarminDayTime).order_by(GarminDayTime.id))).all()
         for day in days:
             states = [row for row in choices if row.day == str(day)]
@@ -548,4 +553,4 @@ async def test_time_evidence_index_is_bounded_owned_and_resumable(
         await runner.aclose()
     async with sessions() as session:
         assert len((await session.scalars(select(GarminTimeEvidence))).all()) == 7
-        assert list(await session.scalars(pending_daily_days())) == []
+        assert list(await session.scalars(pending_daily_days(adapter=database(session)))) == []

@@ -136,6 +136,20 @@ def synthetic_session(rows):
 
         return Mock(partitions=partitions, close=AsyncMock())
 
+    async def stream(statement, *, execution_options):
+        assert execution_options["yield_per"] == 256
+        rows = await scalars(statement)
+
+        async def partitions(size):
+            for offset in range(0, len(rows), size):
+                yield [
+                    (row, json.dumps(row.raw_json, ensure_ascii=False), None)
+                    for row in rows[offset : offset + size]
+                ]
+
+        return Mock(partitions=partitions, close=AsyncMock())
+
+    session.stream = stream
     session.stream_scalars = stream_scalars
     session.scalars, session.execute = scalars, execute
     return session, eligible
@@ -162,6 +176,7 @@ async def synthetic_sample():
         setattr(inputs, name, checked)  # This process ends with the sample.
     encodings: list[int] = []
     record_largest_encoding(encodings)
+    inputs.set_committed_value = setattr  # The synthetic rows have no ORM state.
     async with counted_loop_turns() as meter:
         ThreadBoundRow.meter = meter
         loaded = await inputs.load_inputs(session, {"steps"}, dates=CivilDateRange(DAY, DAY, "UTC"))

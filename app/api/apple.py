@@ -2,9 +2,13 @@
 
 import re
 from collections.abc import AsyncIterator
+from typing import Annotated
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.requests import ClientDisconnect
@@ -14,10 +18,33 @@ from app.api.deps import settings as settings_dep
 from app.api.read_limits import request_session
 from app.core.config import Settings
 from app.db.contracts import OwnershipLost
-from app.schemas.apple import AppleImportRow, AppleStatus
-from app.services.providers import apple_import, apple_import_status
+from app.schemas.apple import AppleImportRow, ApplePackagePage, AppleStatus
+from app.services.providers import apple_import, apple_import_status, apple_packages
 
-router = APIRouter(prefix="/api/apple", tags=["apple"])
+
+class AppleRoute(APIRoute):
+    def get_route_handler(self):
+        endpoint = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await endpoint(request)
+            except RequestValidationError as exc:
+                # FastAPI echoes the rejected input by default.
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "detail": [
+                            {key: error[key] for key in ("loc", "msg", "type")}
+                            for error in exc.errors()
+                        ]
+                    },
+                )
+
+        return handle
+
+
+router = APIRouter(prefix="/api/apple", tags=["apple"], route_class=AppleRoute)
 IMPORT_TYPES = frozenset(
     {"application/zip", "application/xml", "text/xml", "application/octet-stream"}
 )
@@ -100,3 +127,24 @@ async def apple_status(
             return await apple_import_status.import_status(session)
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Apple Sağlık içe aktarma durumu okunamadı.") from exc
+
+
+@router.get("/imports/{import_id}/package", response_model=ApplePackagePage)
+async def apple_package(
+    request: Request,
+    response: Response,
+    import_id: Annotated[int, Path(ge=1, le=2**63 - 1)],
+    offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    sessions: async_sessionmaker = Depends(sessions_dep),
+) -> ApplePackagePage:
+    """Return a page of ZIP directory metadata for a completed upload stream."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with request_session(sessions, request) as session:
+            package = await apple_packages.package_page(session, import_id, offset, limit)
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "Apple Sağlık dosya özeti okunamadı.") from exc
+    if package is None:
+        raise HTTPException(404, "Bu içe aktarma için dosya özeti yok.")
+    return package

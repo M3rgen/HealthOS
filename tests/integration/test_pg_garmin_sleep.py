@@ -39,11 +39,37 @@ async def test_garmin_sleep_sign_survives_real_numeric_rounding(pg_sessions, fie
                     )
                     == 0
                 )
-                if Decimal(str(value)) < 0:
+                source = Decimal(str(value))
+                # The body keeps 1200 s awake: a duration below it is a negative balance, not
+                # a zero night (as in test_garmin_sleep_validity.py on the unit engines).
+                negative = source < (1200 if field == "sleepTimeSeconds" else 0)
+                if negative:
                     assert values == {}
                 else:
-                    assert values[DAY]["sleep_seconds"] == (
-                        0 if field == "sleepTimeSeconds" else 28800
-                    )
+                    assert values[DAY]["sleep_seconds"] == 28800
             else:
                 assert values[DAY]["sleep_seconds"] == 27600
+
+
+@pytest.mark.parametrize(
+    "duration,awake,stored,expected",
+    [
+        ("0.0001", 0, (0, 0), 0),
+        ("-0e-1000", 0, (0, 0), 0),
+        ("1200.0004", 1200, (1200, 1200), 0),
+        (1200, "1200.0004", (1200, 1200), None),
+    ],
+)
+async def test_garmin_sleep_remainder_sign_survives_real_numeric_rounding(
+    pg_sessions, duration, awake, stored, expected
+):
+    """A stored zero remainder is a measured zero only when the raw remainder is not negative."""
+    body = {**garmin_sleep(DAY), "sleepTimeSeconds": duration, "awakeSleepSeconds": awake}
+    await store_page(pg_sessions, "sleep", [body], NOW)
+    async with pg_sessions.begin() as session:
+        await normalize_window(session, DAY, DAY)
+    async with pg_sessions() as session:
+        row = (await session.execute(select(SleepSession))).scalar_one()
+        assert (row.duration_seconds, row.awake_seconds) == stored
+        values = await daily_values(session, DAY, DAY, ZoneInfo("UTC"), metrics=("sleep_seconds",))
+    assert values == ({} if expected is None else {DAY: {"sleep_seconds": expected}})

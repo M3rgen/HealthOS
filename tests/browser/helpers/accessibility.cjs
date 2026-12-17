@@ -1,6 +1,7 @@
 // Synthetic data only. Keyboard helpers never call focus(), click() or scrollIntoView().
 const assert = require('node:assert/strict');
 const fx = require('../../../frontend/preview/fixtures.cjs');
+const {pluginRoutes} = require('../../../frontend/preview/plugin-routes.cjs');
 const { STEP_TIMEOUT } = require('../lib.cjs');
 
 // The page is contained when neither the document, <main> nor the visible .page section scrolls.
@@ -61,24 +62,40 @@ async function scrollKey(page, selector, key) {
   try { await Promise.race([page.evaluate(() => window.scrollKeyDone), timeout]); } finally { clearTimeout(timer); }
 }
 
-async function mock(page) {
+async function mock(page, {readSource = false} = {}) {
   const state = { dashboards: 0, posts: 0, flags: new Set(), failSave: false, failHistory: false,
     failCoverage: false, failWorkouts: false, workouts: [], appearance: {}, syncPosts: 0 };
+  state.sleepChoices = {};
+  const contextJournal = fx.contextJournalMock();
+  const plugins = readSource ? pluginRoutes({...fx,...fx.scenario('active-plugin')},{readSource}) : null;
   const records = Array.from({length: 45}, (_, i) => ({ ...fx.measurements[i % fx.measurements.length], id: `synthetic-${i}` }));
+  const explanation = fx.explanationMock();
   await page.route('**/*', route => {
     const url = new URL(route.request().url()), p = url.pathname;
     if (url.origin !== new URL(page.url() === 'about:blank' ? require('../lib.cjs').BASE : page.url()).origin)
       return route.abort();
     const json = value => route.fulfill({ json: value });
     const error = () => route.fulfill({status: 503, json: {detail: 'Sentetik bağlantı hatası'}});
+    if (plugins && (p === '/api/plugins' || p.startsWith('/api/plugins/'))) {
+      return plugins.handle(route, p, route.request().method());
+    }
     if (p === '/health') return json(fx.health);
-    if (p === '/api/dashboard') {
+    if (p === '/api/dashboard' && route.request().method() === 'GET') {
       state.dashboards++;
       const result = fx.dashboard(url.searchParams);
       result.profile.weight.value += state.dashboards / 10;
-      return json(result);
+      return route.fulfill(explanation.board(route.request(), result));
+    }
+    if (p === '/api/dashboard/explanation' && route.request().method() === 'GET') {
+      return route.fulfill(explanation.detail(route.request(), url.searchParams));
     }
     if (p === '/api/dashboard/history') return state.failHistory ? error() : json(fx.history(url.searchParams));
+    if (p === '/api/dashboard/sleep') return json(fx.sleepSessions(url.searchParams, state.sleepChoices));
+    if (p === '/api/dashboard/sleep/main') {
+      const { status, body } = fx.sleepChoice(route.request().postDataJSON(), state.sleepChoices);
+      return route.fulfill({ status, json: body });
+    }
+    if (p === '/api/dashboard/baseline') return route.fulfill(fx.baselineReply(url.searchParams));
     if (p === '/api/dashboard/export.csv') return route.fulfill({contentType: 'text/csv',
       headers: {'content-disposition': 'attachment; filename="synthetic.csv"'}, body: 'Tarih,Adım\n2026-10-01,10\n'});
     if (p === '/sync/all') {
@@ -122,6 +139,11 @@ async function mock(page) {
     if (p === '/api/webhooks/status') return json({last_notification_at: null,
       silence: {state: 'silent', warning: true, never_received: true, since: '2026-10-01T00:00:00Z', threshold_seconds: 604800},
       counters: {since: '2026-10-01T00:00:00Z', valid: 5, invalid: 2, expired: 1, reasons: {}}, last_error: null});
+    if (p === '/api/identity/rules') return json(fx.identityRules);
+    if (p.startsWith('/api/context-journal/')) {
+      const answer = contextJournal(route.request(), url);
+      if (answer) return route.fulfill(answer);
+    }
     if (p === '/api/devices') return json(fx.devices);
     if (/^\/(api|sync|auth|google-health)\//.test(p)) return error();
     return route.continue();

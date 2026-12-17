@@ -14,10 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
 from app.db.contracts import SessionFactory
+from app.services.interpretation import ARCHIVE_PROTOCOL
 
+from .archive_pages import archive_refusal
 from .chat_context import ConversationWindow
 from .chat_socket import ChatDisconnected, ChatSocket
 from .chat_tools import HealthQueries, ToolCall, ToolResult
+from .codex_bridge_filter import MAX_CLIENT_FRAME_BYTES
 from .codex_chat import EFFORT, MODEL, CodexRPC, JsonObject
 from .codex_health import read_health
 from .health_transfer import HealthTransfer, describe_result, neutral_receipt
@@ -88,6 +91,20 @@ async def run_health_tool(
     except Exception:
         logger.warning("Umay health archive query failed", exc_info=False)
         return {"error": "Sağlık arşivi okunamadı. Veritabanı bağlantısını kontrol et."}, False
+
+
+def _tool_frame(request_id: str | int, serialized: str, success: bool) -> JsonObject:
+    return {
+        "id": request_id,
+        "result": {
+            "success": success,
+            "contentItems": [{"type": "inputText", "text": serialized}],
+        },
+    }
+
+
+def _frame_size(frame: JsonObject) -> int:
+    return len(json.dumps(frame, ensure_ascii=False, allow_nan=False).encode())
 
 
 class ChatRelay:
@@ -263,6 +280,7 @@ class ChatRelay:
             await self.rpc.reject(message)
             return
         name = params.get("tool")
+        call = ToolCall(message["id"], params, self.transfer)
         if name == "health_archive" or self.plugins is None:
             await self.send("working", "Sağlık arşivi sorgulanıyor…")
             query = run_health_tool(params, self.sessions)
@@ -284,12 +302,13 @@ class ChatRelay:
                     ),
                     grants=plugin.grants,
                     notify=self.websocket.send_json,
+                    watch_source=call.watch_source,
                 ),
             )
         else:
             await self.rpc.reject(message)
             return
-        self.tools.start(ToolCall(message["id"], params, self.transfer), query)
+        self.tools.start(call, query)
 
     async def on_tool_result(self, task: asyncio.Task[ToolResult]) -> bool:
         """Reap exactly once; invalidated queries never send or amend a receipt.
@@ -312,9 +331,30 @@ class ChatRelay:
         if params.get("turnId") and self.turn_id and params["turnId"] != self.turn_id:
             return False
         is_plugin = self.plugins is not None and params.get("tool") in self.plugins.catalog.entries
+        if success and call.source_current is not None:
+            if not await call.source_current():
+                data, success = {"error": "plugin_tool_refused"}, False
+            if (
+                not call.valid
+                or not self.active
+                or self.context.cancelled
+                or call.transfer is not self.transfer
+                or (self.plugins is not None and not self.plugins.current())
+            ):
+                return False
         serialized = (
             wire(data).decode("ascii") if is_plugin else json.dumps(data, ensure_ascii=False)
         )
+        bounded = (
+            not is_plugin
+            and isinstance(data, dict)
+            and data.get("archive_protocol") == ARCHIVE_PROTOCOL
+        )
+        frame = _tool_frame(call.request_id, serialized, success)
+        if bounded and _frame_size(frame) >= MAX_CLIENT_FRAME_BYTES:
+            success = False
+            serialized = json.dumps(archive_refusal("response_budget_exceeded"), ensure_ascii=False)
+            frame = _tool_frame(call.request_id, serialized, success)
         try:
             if is_plugin:
                 receipt = neutral_receipt(success)
@@ -325,22 +365,21 @@ class ChatRelay:
                     response_bytes=len(serialized.encode()),
                 )
             else:
-                receipt = describe_result(params.get("arguments"), json.loads(serialized), success)
+                receipt = describe_result(
+                    params.get("arguments"),
+                    json.loads(serialized),
+                    success,
+                    **({"response_bytes": len(serialized.encode())} if bounded else {}),
+                )
         except Exception as exc:
             # The receipt must never cost the model its tool answer. Type name only: an
             # exception message may quote health values.
             logger.warning("Umay health transfer receipt failed: %s", type(exc).__name__)
             receipt = neutral_receipt(success)
         try:
-            await self.rpc.send(
-                {
-                    "id": call.request_id,
-                    "result": {
-                        "success": success,
-                        "contentItems": [{"type": "inputText", "text": serialized}],
-                    },
-                }
-            )
+            if bounded and _frame_size(frame) >= MAX_CLIENT_FRAME_BYTES:
+                raise RuntimeError("Archive reply frame exceeds the bridge limit")
+            await self.rpc.send(frame)
         except Exception as exc:
             call.transfer.failed_sends += 1
             await self.finish_transfer(

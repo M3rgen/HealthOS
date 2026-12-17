@@ -68,7 +68,13 @@ The 28-day limit of steps and stress was verified against the live API (400 at 2
 conservatively (32 and 91 days answered 200). Garmin publishes no rate limit: requests are at
 least a second apart and 429/5xx are retried with exponential back-off (at most five attempts,
 `Retry-After` honoured up to five minutes); a 400 is not retried. Original FIT downloads
-are archived as described below; FIT message parsing and route display remain separate work.
+are archived as described below and supply the workout track series. `parse_fit` validates
+activity FIT files and reads workout sessions and timestamped heart-rate samples for manual
+imports. `derive_track` reads samples (including GPS, elevation and available sensor channels),
+laps and timer pause/resume events from downloaded or manually imported FIT files. The
+[workout track endpoint](garmin-tracks.md#track-api) serves a track for a listed FIT-backed
+workout once its package has been derived. The [workout detail view](maps.md) shows the route
+when GPS is available, plus the summary, charts and lap table when their data is present.
 `/activity-service/activity/{id}/details` is not used: original files are the series source.
 
 ### Original activity files
@@ -136,8 +142,8 @@ ownership lock and commit one activity at a time; repeated invocation resumes pe
 `/health` and `/api/status` expose `garmin.activity_files`; Garmin status and the Garmin entry
 in Cihazlarım's existing status response expose `activity_files`. Its mutually exclusive
 `downloaded`, `pending`, `unavailable`, `invalid` counts describe current list versions (a
-corrected list is pending until checked, even if an older file exists). There is no file/route API or frontend
-in this phase. Whole-database encrypted backups include both tables, file bytes and absence
+corrected list is pending until checked, even if an older file exists). Whole-database encrypted
+backups include both tables, file bytes and absence
 evidence; restore checks every table's count/revision and immutable guards. Keep these backups
 private: original files can contain location traces. Nothing here changes backup retention.
 
@@ -226,7 +232,7 @@ newest records are normalized into the *shared* normalized tables, tagged
 |---|---|---|
 | `steps` (`totalSteps`, `totalDistance`) | `steps`, `distance` | one row per civil day, over the day's UTC bounds from the day's `heart-rate` record (`startTimestampGMT`/`endTimestampGMT`), UTC midnight to midnight without one |
 | `heart-rate` (`heartRateValues`) | `heart_rate` | one row per sample |
-| `daily-summaries` `heartRate.restingValue` (else `heart-rate.restingHeartRate`) | `resting_heart_rate` | at the day's UTC midnight, like Google's daily summaries |
+| `daily-summaries` `heartRate.restingValue` (else `heart-rate.restingHeartRate`) | `resting_heart_rate` | at the day's UTC midnight, like Google's daily summaries; if the daily resting rate is zero or negative, HealthOS uses a valid resting rate from the corresponding heart-rate record. The dashboard follows the last completed set of inputs |
 | `sleep` (`sleepStart/EndTimestampGMT`, `sleepTimeSeconds`, stage seconds; `sleep-summaries` stands in) | `sleep_sessions` | |
 | `hrv-summaries` / `hrv` (`lastNightAvg`, `status`, `lastNight5MinHigh`) | `heart_rate_variability` | `rmssd` is last night's average, the rest in `metrics` |
 | `spo2` (`averageSpO2`) | `oxygen_saturation` | |

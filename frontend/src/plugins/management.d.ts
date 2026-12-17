@@ -15,6 +15,11 @@ export interface Receiver {
   method: string; path: string; handler: string; secret: string;
   max_body_bytes: number; requests_per_minute: number;
 }
+export interface ReadSource {name: string; purpose: Localized; secret: string}
+export interface ReadSourceState {
+  endpoint: string | null; approved: boolean; generation: number; release_sha256: string;
+  descriptor: ReadSource | null; secret_present: boolean; confirmation: string | null;
+}
 export interface Manifest {
   id: string; version: string; name: Localized; description: Localized; repository: string;
   permissions: { health_data: string; secrets: boolean; outbound_hosts: string[]; purposes: Localized };
@@ -22,6 +27,7 @@ export interface Manifest {
   secrets?: { name: string; title: Localized; min_length: number; required_for_activation?: boolean }[];
   settings_schema?: { properties: Record<string, Field>; required?: string[] };
   public_receivers?: Receiver[];
+  read_source?: ReadSource;
 }
 export interface Notice { version: string; sha256: string; state: string; reason: Localized; replacement_version?: string }
 export interface Release { version: string; sha256: string; tag: string }
@@ -45,6 +51,7 @@ export interface ReleaseChanges {
   outbound_hosts: ItemChanges<string>; purposes: ValueChange<Localized> | null;
   extensions: ItemChanges<string>; requires_packages: ItemChanges<string>;
   receivers: ItemChanges<Receiver>;
+  read_source?: ValueChange<ReadSource | null>;
   settings: ItemChanges<string> & {required_changed: Record<string, ValueChange<boolean>>};
   migration_head: ValueChange<string | null>; adds_migrations: boolean;
   compatibility: ValueChange<Compatibility> | null;
@@ -77,10 +84,10 @@ export interface Inventory {
   safe_mode: boolean; plugins: Installed[]; development?: Development;
 }
 export interface Operation {id: string; plugin_id: string; stage: string; status: string; error_code: string | null}
-export type View = {kind: 'market' | 'installed'} | {kind: 'settings'; id: string; version: string}
+export type View = {kind: 'market' | 'installed'} | {kind: 'settings'; id: string; version: string; safe: boolean}
   | {kind: 'candidate'; id: string; version: string; action: 'install' | 'enable' | 'update'; back: 'market' | 'installed'; active?: boolean}
   | {kind: 'operation'; op: Operation} | {kind: 'purge'; id: string};
-export interface RequestOptions {query?: URLSearchParams; method?: string; body?: unknown; candidate?: string; signal?: AbortSignal}
+export interface RequestOptions {query?: URLSearchParams; method?: string; body?: unknown; candidate?: string; sourceReview?: string; signal?: AbortSignal}
 export interface API {request(parts: string[], options?: RequestOptions): Promise<any>}
 export interface ShareDetails { repository: string; tag: string; version: string }
 export interface Options {

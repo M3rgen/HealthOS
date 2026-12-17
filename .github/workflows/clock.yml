@@ -1,7 +1,8 @@
 name: clock
 
-# The unit suite at eleven clock settings (tests/support/clock_matrix.sh). Too slow for every push,
-# so it runs weekly on the default branch; a failing setting fails the run.
+# The unit suite at eleven clock settings (tests/support/clock_matrix.sh) and in a random order.
+# Too slow for every push, so it runs weekly on the default branch. One job per setting: a
+# failure names its setting, and no job carries the whole run's time. A failing job fails the run.
 "on":
   schedule:
     - cron: "41 5 * * 1"
@@ -16,32 +17,82 @@ defaults:
 
 jobs:
   clock:
+    name: clock (${{ matrix.setting }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    # About 40 minutes per setting on a hosted runner at 0.3.0 (one run of the suite, no coverage).
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exactly the settings of tests/support/clock_matrix.sh (tests/test_ci_gates.py).
+        setting:
+          - utc-midnight
+          - utc-year-end
+          - leap-day-end
+          - month-end-march
+          - newyork-dst-spring
+          - newyork-dst-fall
+          - istanbul-year-end
+          - apia-plus13-date-line
+          - kathmandu-plus545
+          - honolulu-now
+          - far-future
     env:
       UV_PYTHON: "3.12.16"
+      # The pinned build (ci.yml, docs/DEVELOPMENT.md: Known limit of the test engine).
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
-      - name: Unit suite at each clock setting
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        run: |
+          uv python install --reinstall 3.12.16
+          uv sync --frozen --extra dev
+      - name: Test engine SQLite
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
+      - name: Unit suite at this clock setting
         env:
           CLOCK_OUT: ${{ runner.temp }}/clock
-        run: |
-          uv python install 3.12.16
-          uv sync --frozen --extra dev
-          make test-clock
-      - name: Unit suite in a random order
-        # A new seed each week; the seed is printed, and `make test-order SEED=...` repeats a failure.
-        run: make test-order
-      - name: Keep the per-setting logs of a failed run
+          CLOCK_SETTING: ${{ matrix.setting }}
+        run: make test-clock
+      - name: Keep the log of a failed setting
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: clock-logs
+          name: clock-logs-${{ matrix.setting }}
           path: ${{ runner.temp }}/clock
           retention-days: 7
+
+  order:
+    name: random order
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: "3.12.16"
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: true
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        run: |
+          uv python install --reinstall 3.12.16
+          uv sync --frozen --extra dev
+      - name: Test engine SQLite
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
+      - name: Unit suite in a random order
+        # A new seed each week; the seed is printed, and `make test-order SEED=...` repeats a failure.
+        run: make test-order

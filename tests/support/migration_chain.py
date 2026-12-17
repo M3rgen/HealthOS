@@ -1,5 +1,6 @@
 """Pinned migration checkpoints and the tables added since the historical core."""
 
+import re
 from importlib import import_module
 
 from alembic import command
@@ -17,10 +18,32 @@ STEP_PROJECTION = "20261128_0050_step_projection"
 RAW_SEEN = "20261128_0051_raw_seen"
 COVERAGE_CELLS = "20261128_0052_coverage_cells"
 PENDING_MISSES = "20261128_0053_pending_misses"
-HEAD = PENDING_MISSES
+SLEEP_CHOICES = "20261203_0054_sleep_main_choices"
+APPLE_PACKAGES = "20261203_0055_apple_packages"
+CONTEXT_JOURNAL = "20261203_0056_context_journal"
+READ_SOURCE = "20261203_0057_plugin_read_src"
+SELECTED_DIRTY = "20261204_0058_selected_dirty"
+SELECTED_INPUTS = "20261204_0059_selected_inputs"
+NO_REPLACE = "20261208_0060_no_replace"
+PACKAGE_IMPORTS = "20261208_0061_package_imports"
+PLUGIN_NO_REPLACE = "20261211_0062_plugin_no_replace"
+HEAD = "20261213_0063_daily_validity"
+DAILY_VALIDITY_MIGRATION = import_module(f"migrations.versions.{HEAD}")
+NO_REPLACE_MIGRATION = import_module(f"migrations.versions.{NO_REPLACE}")
+PACKAGE_IMPORT_MIGRATION = import_module(f"migrations.versions.{PACKAGE_IMPORTS}")
+PLUGIN_NO_REPLACE_MIGRATION = import_module(f"migrations.versions.{PLUGIN_NO_REPLACE}")
+PREVIOUS_SELECTED_MIGRATION = import_module(f"migrations.versions.{SELECTED_DIRTY}")
+SELECTED_MIGRATION = import_module(f"migrations.versions.{SELECTED_INPUTS}")
 METRIC_HISTORY_TABLES = frozenset({"plugin_metric_results"})
 RAW_SEEN_TABLES = frozenset({"raw_health_data_seen"})
 PENDING_MISS_TABLES = frozenset({"raw_health_data_pending_misses"})
+SLEEP_CHOICE_TABLES = frozenset({"sleep_main_choice_events"})
+APPLE_PACKAGE_TABLES = frozenset({"apple_import_packages", "apple_import_package_members"})
+CONTEXT_JOURNAL_TABLES = frozenset({"context_journal_entries", "context_journal_labels"})
+READ_SOURCE_TABLES = frozenset({"plugin_read_source_grants"})
+PACKAGE_IMPORT_TABLES = frozenset({"package_imports"})
+# 0063: the sparse civil-day index of Google summaries.
+DAILY_VALIDITY_TABLES = frozenset({"google_summary_discordant_days"})
 # 0051 also replaces the history view (a current row's last_seen_at reads the sightings):
 # schema snapshots from before it differ in that view.
 RAW_SEEN_VIEWS = frozenset({"raw_health_data_history"})
@@ -45,10 +68,86 @@ def raw_seen_foreign_key_triggers(connection) -> frozenset[str]:
     return found
 
 
-def without_raw_seen_views(rows) -> set:
-    """Schema rows (sqlite_master tuples naming the object) other than the views 0051 replaced:
-    an older revision's schema is a subset of head's apart from them."""
-    return {row for row in rows if not RAW_SEEN_VIEWS & set(row)}
+def daily_validity_core_triggers(connection) -> frozenset[str]:
+    """What 0063 adds to ``raw_health_data``: the two sync triggers of the civil-day index
+    (the product's own declaration) and the two internal triggers of the index table's
+    foreign key to it."""
+    from app.models.google_civil_days import SYNC_TRIGGERS, GoogleSummaryDiscordantDay
+
+    (key,) = (
+        constraint.name
+        for constraint in GoogleSummaryDiscordantDay.__table__.foreign_key_constraints
+    )
+    own = frozenset(connection.execute(RAW_SEEN_FK_TRIGGERS, {"name": key}).scalars())
+    assert len(own) == 2, (key, own)
+    return frozenset(SYNC_TRIGGERS) | own
+
+
+def _without_relation(definition: str) -> str:
+    # pg_get_triggerdef names the (schema-qualified) table right after the events.
+    return " ".join(re.sub(r" ON \S+ ", " ON <table> ", definition, count=1).split())
+
+
+def selected_replaced_core_triggers(connection, rows):
+    """``rows`` (``oid, tgname, tgenabled, tgfoid, pg_get_triggerdef``) of core tables at
+    head, with each trigger 0059 replaces in place checked and set apart.
+
+    0059 redefines ``derived_raw_health_data_update`` with CREATE OR REPLACE: the trigger
+    keeps its object and its function, and its definition and function body must be
+    the head definitions (as this server deparses them, on an empty copy of the table). Returns
+    the remaining rows, which later migrations must leave as they were, and the replaced
+    rows' (oid, name, enabled, function oid), which must equal the earlier ones.
+    """
+    replaced = {
+        name: sql
+        for name, (table, sql) in SELECTED_MIGRATION.PG_TRIGGERS.items()
+        if name in PREVIOUS_SELECTED_MIGRATION._DEFERRED.TRIGGER_SQL
+        and table in ("raw_health_data", "raw_health_data_versions")
+        and sql != PREVIOUS_SELECTED_MIGRATION._DEFERRED.TRIGGER_SQL[name][1]
+    }
+    assert replaced, "0059 no longer replaces a core trigger: drop this helper"
+    kept, objects = [], []
+    with connection.begin_nested() as savepoint:
+        for name, sql in replaced.items():
+            table = SELECTED_MIGRATION.PG_TRIGGERS[name][0]
+            copy = f"healthos_expected_{table}"
+            connection.exec_driver_sql(f"CREATE TEMP TABLE {copy} (LIKE {table})")
+            connection.exec_driver_sql(sql.replace(f" ON {table} ", f" ON pg_temp.{copy} ", 1))
+        expected = {
+            name: _without_relation(definition)
+            for name, definition in connection.exec_driver_sql(
+                "SELECT t.tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c "
+                "ON c.oid = t.tgrelid WHERE starts_with(c.relname, 'healthos_expected_')"
+            )
+        }
+        savepoint.rollback()
+    for row in rows:
+        if row.tgname not in replaced:
+            kept.append(row)
+            continue
+        assert _without_relation(row.pg_get_triggerdef) == expected[row.tgname], row.tgname
+        body = connection.scalar(
+            text("SELECT prosrc FROM pg_proc WHERE oid = :oid"), {"oid": row.tgfoid}
+        )
+        assert body == DAILY_VALIDITY_MIGRATION.PG_FUNCTIONS[f"healthos_{row.tgname}"], row.tgname
+        objects.append((row.oid, row.tgname, row.tgenabled, row.tgfoid))
+    assert {name for _, name, _, _ in objects} == set(replaced)
+    return kept, objects
+
+
+def assert_schema_preserved(before, after, *, at_head: bool = False) -> None:
+    """Compare earlier schema rows exactly, checking each replaced definition at head."""
+    if not at_head:
+        assert set(before) <= set(after)
+        return
+    newer = DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS
+    replaced = RAW_SEEN_VIEWS | newer.keys()
+    current = {row.name: row.sql for row in after if row.name in replaced}
+    for name, (_, sql) in newer.items():
+        assert current.get(name) == sql, name
+    for name in RAW_SEEN_VIEWS:
+        assert "raw_health_data_seen" in current[name], name
+    assert {row for row in before if row.name not in replaced} <= set(after)
 
 
 STEP_PACKET_TABLES = frozenset(
@@ -120,6 +219,12 @@ def upgrade_through_plugin_tables(config, engine, before, historical_additions):
         | RAW_SEEN_TABLES
         | COVERAGE_TABLES
         | PENDING_MISS_TABLES
+        | SLEEP_CHOICE_TABLES
+        | APPLE_PACKAGE_TABLES
+        | CONTEXT_JOURNAL_TABLES
+        | READ_SOURCE_TABLES
+        | PACKAGE_IMPORT_TABLES
+        | DAILY_VALIDITY_TABLES
     )
     command.check(config)
 

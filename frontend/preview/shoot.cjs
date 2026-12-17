@@ -274,13 +274,16 @@ async function showAppleActivity(page) {
 
 async function mock(page, base, problems, scenario) {
   const origin = new URL(base).origin;
-  const data = { ...fx, ...fx.scenario(scenario) };
-  const plugins = pluginRoutes(data);
+  const readSource = scenario === 'read-source-plugin';
+  const data = { ...fx, ...fx.scenario(readSource ? 'active-plugin' : scenario) };
+  const plugins = pluginRoutes(data, {readSource});
+  const contextJournal = fx.contextJournalMock();
   const call = (value, q) => typeof value === 'function' ? value(q) : value;
   const json = (route, body, status = 200) => route.fulfill({ status, json: body });
   let planState = structuredClone(data.plan.state);
   let appearance = data.appearanceSettings; // per page: a PUT is read back by the next GET
   let profile = data.userProfile; // likewise
+  const explanation = fx.explanationMock();
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
@@ -290,8 +293,10 @@ async function mock(page, base, problems, scenario) {
     if (p === '/api/plan') return json(route, { ...data.plan, state: planState });
     if (p === '/api/plan/state') { planState = route.request().postDataJSON(); return json(route, planState); }
     if (p === '/health') return json(route, data.health);
-    if (p === '/api/dashboard') return json(route, call(data.dashboard, q));
+    if (p === '/api/dashboard' && method === 'GET') return route.fulfill(explanation.board(route.request(), call(data.dashboard, q)));
+    if (p === '/api/dashboard/explanation' && method === 'GET') return route.fulfill(explanation.detail(route.request(), q));
     if (p === '/api/dashboard/history') return json(route, call(data.history, q));
+    if (p === '/api/dashboard/baseline') return route.fulfill(data.baselineReply(q, call(data.dashboard, q)));
     if (p === '/api/dashboard/measurements') return method === 'POST'
       ? json(route, { id: 'new', ...route.request().postDataJSON(), source: 'Manuel' }, 201) : json(route, data.measurements);
     if (p === '/api/dashboard/workouts') return method === 'POST'
@@ -315,9 +320,15 @@ async function mock(page, base, problems, scenario) {
     }
     if (p === '/api/sync/coverage') return json(route, call(data.coverage, q));
     if (p === '/api/webhooks/status') return json(route, data.webhookStatus);
+    if (p === '/api/identity/rules') return json(route, data.identityRules);
+    if (p.startsWith('/api/context-journal/')) {
+      const answer = contextJournal(route.request(), url);
+      if (answer) return route.fulfill(answer);
+    }
     if (p === '/api/devices') return json(route, data.devices);
     if (p === '/api/garmin/status' && data.health.active_sources.includes('garmin')) return json(route, data.garminStatus);
     if (p === '/api/apple/status' && data.health.active_sources.includes('apple')) return json(route, data.appleStatus);
+    if (/^\/api\/apple\/imports\/[1-9]\d*\/package$/.test(p) && method === 'GET' && data.health.active_sources.includes('apple')) return json(route, { detail: 'No fixture package' }, 404);
     if (p === '/api/apple/import' && method === 'POST' && scenario === 'apple-conflict') return json(route, { detail: 'Fixture conflict' }, 409);
     if (p === '/sync/status') return json(route, data.syncStatus);
     if (p === '/sync/all') return json(route, { status: 'accepted', data_types: ['steps'] }, 202);

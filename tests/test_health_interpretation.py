@@ -32,16 +32,26 @@ from app.services.interpretation.interpretation_types import Interpretation
 from app.services.umay.codex_health import ArchiveQuery
 
 
-async def test_past_only_reference_zero_mad_and_measured_zero(sessions):
+@pytest.mark.parametrize("measured", [0, 49])
+async def test_past_only_reference_and_zero_mad(sessions, measured):
     await resting(sessions, [50] * 28, start=DAY - timedelta(days=28))
-    await resting(sessions, [0, 999999])
+    await resting(sessions, [measured, 999999])
     result = await call(sessions, "baseline", metric="resting_bpm")
     baseline = result["summaries"][0]
+    if measured == 0:
+        # A1 preserves the date and evidence when a zero resting BPM is rejected.
+        assert baseline["date"] == str(DAY)
+        assert baseline["value"] is baseline["percentile"] is baseline["robust_z"] is None
+        assert not baseline["eligible"]
+        assert await call(sessions, "baseline", metric="resting_bpm", limit=1) == result
+        analyzed = await call(sessions, "analyze", metric="resting_bpm")
+        assert analyzed["candidates"] == []
+        return
     assert baseline["eligible"]
     assert baseline["statistics"] == dict(
         count=28, median=50, mad=0, minimum=50, maximum=50, p10=50, p90=50
     )
-    assert baseline["value"] == 0 and baseline["percentile"] == 0
+    assert baseline["value"] == 49 and baseline["percentile"] == 0
     assert baseline["robust_z"] is None and "zero_mad" in baseline["reason_codes"]
     assert max(baseline["comparison_dates"]) < str(DAY)
     assert all(e["date"] <= str(DAY) for e in baseline["evidence"])

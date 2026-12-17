@@ -17,7 +17,6 @@ from test_google_platform_daily import DST_DAYS
 from test_sleep_corrections import api as api
 
 from app.core.config import get_settings
-from app.parsers.sleep import SLEEP_NUMERIC_ERROR
 from app.services.interpretation import google_daily_readers as reader
 from app.services.readers import DashboardSources, daily_window
 from app.services.readers.reading import ArchiveBounds
@@ -100,7 +99,7 @@ async def test_stream_closes_and_caller_keeps_transaction(sessions, monkeypatch,
         stream, parse, add = (
             session.stream_scalars,
             reader.sleep_window,
-            reader.SleepAccumulator.add,
+            reader.SleepAccumulator.add_measure,
         )
 
         async def tracked(*args, **kwargs):
@@ -141,7 +140,7 @@ async def test_stream_closes_and_caller_keeps_transaction(sessions, monkeypatch,
 
         monkeypatch.setattr(session, "stream_scalars", tracked)
         monkeypatch.setattr(reader, "sleep_window", interrupted_parse)
-        monkeypatch.setattr(reader.SleepAccumulator, "add", interrupted_add)
+        monkeypatch.setattr(reader.SleepAccumulator, "add_measure", interrupted_add)
         if failure == "consumer":
 
             class BrokenMeasurement:
@@ -291,7 +290,7 @@ async def test_corrections_and_recovery_agree_in_public_daily_outputs(
         sleep("inner", summary={"minutesAsleep": 30}),
         sleep("phone", source=PHONE, summary={"minutesAsleep": 0}),
     )
-    # Invalid raw duration must invalidate the day, even with sound normalized evidence.
+    # A bad current interval drops out while the independent outer session survives.
     corrected = sleep(
         "inner", start=T0 - timedelta(hours=1), end=T0 + timedelta(hours=3), duration=bad_duration
     )
@@ -303,7 +302,7 @@ async def test_corrections_and_recovery_agree_in_public_daily_outputs(
     )
     for record, band_value, codes in (
         (None, 5400, ["overlap_estimated"]),
-        (corrected, None, [SLEEP_NUMERIC_ERROR]),
+        (corrected, 7200, []),
         (recovered, 5400, ["overlap_estimated"]),
     ):
         if record:

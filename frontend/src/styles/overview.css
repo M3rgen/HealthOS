@@ -19,10 +19,6 @@
 }
 body:has(#overview:not([hidden])) main {
   height: auto;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
   gap: 10px;
 }
 #overview {
@@ -84,19 +80,13 @@ body:has(#overview:not([hidden])) main {
       minmax(120px, calc(min(30dvh, 320px) + var(--launcher-share, var(--launcher-strip, 0px))));
   }
   #overview .overview-grid[data-tabbed] {
-    display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    grid-auto-rows: auto;
     gap: 10px;
     min-height: 0;
-    overflow: visible;
   }
   .overview-grid[data-tabbed] .right-column {
     display: contents;
-  }
-  .overview-grid[data-tabbed] > :is(.profile-panel, .right-column) {
-    min-height: 0;
   }
   .overview-grid[data-tabbed] :is(.profile-panel, .connection, .metric-card) {
     grid-row: 2;
@@ -157,12 +147,9 @@ body:has(#overview:not([hidden])) main {
   main:has(#overview:not([hidden])) {
     height: calc(100dvh - 64px);
     padding: 12px;
-    display: flex;
-    flex-direction: column;
     gap: 10px;
   }
   main:has(#overview:not([hidden])) > .notice {
-    flex-shrink: 0;
     margin: 0;
     padding: 8px 12px;
   }

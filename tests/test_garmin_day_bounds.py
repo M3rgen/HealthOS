@@ -1,6 +1,7 @@
 """Unrepresentable daily ends preserve measurements and transactional evidence."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from garmin_records import daily_steps, heart_rate, store_page
@@ -68,7 +69,7 @@ async def test_overflow_day_preserves_values_and_evidence(sessions, monkeypatch,
     async with sessions() as session:
         for model, field, expected in (
             (Steps, "count", daily_steps(DAY)["totalSteps"]),
-            (Distance, "meters", daily_steps(DAY)["totalDistance"]),
+            (Distance, "meters", Decimal.from_float(daily_steps(DAY)["totalDistance"])),
             (HeartRate, "bpm", bodies[0]["heartRateValues"][0][1]),
             (RestingHeartRate, "bpm", heart_rate(DAY)["restingHeartRate"]),
         ):

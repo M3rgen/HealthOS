@@ -74,7 +74,9 @@ def step_bounds_statements(statements, batch_sizes, reads):
     assert statements[0].startswith("SELECT (SELECT min(raw_health_data.source_start_time)")
     assert "google_step_projection_state" in statements[0]
     for index in range(1, 1 + reads):
-        assert statements[index].startswith("SELECT raw_health_data.raw_json")
+        assert statements[index].startswith(
+            "SELECT CAST(raw_health_data.raw_json AS TEXT) AS raw_json"
+        )
         assert "source_end_time > raw_health_data.source_start_time" in statements[index]
         assert batch_sizes[index] == 1000
     assert "raw_health_data.source_start_time >=" not in statements[1]
@@ -169,15 +171,12 @@ async def test_a_page_reads_its_metric_alone(archive, metric, archive_days):
         assert batch_sizes[0] == 100
     elif metric == "heart":
         assert statements[0].startswith(
-            "SELECT raw_health_data.data_type, raw_health_data.raw_json"
+            "SELECT raw_health_data.data_type, CAST(raw_health_data.raw_json AS TEXT) AS raw_json"
         )
         # Rival candidates of a day in the order they were last returned: only they look up
         # their sightings (raw_health_data_seen).
-        assert "ORDER BY raw_health_data.source_start_time, CASE WHEN" in statements[0]
-        assert (
-            "PARTITION BY raw_health_data.data_type, raw_health_data.source_start_time"
-            in (statements[0])
-        )
+        assert "ORDER BY summary_days.civil_day, CASE WHEN" in statements[0]
+        assert "PARTITION BY raw_health_data.data_type, summary_days.civil_day" in (statements[0])
         assert "raw_health_data_seen" in statements[0]
         assert batch_sizes[0] == 1000
     if metric == "steps":

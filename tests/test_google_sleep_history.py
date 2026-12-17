@@ -14,7 +14,7 @@ from app.models.identity_tables import RawHealthDataSupersession
 from app.models.state import RawHealthData
 from app.services.dashboard_views.dashboard_history import HistoryPageNotFound, history_data
 from app.services.interpretation import google_daily_readers as reader
-from app.services.readers import DashboardSources, daily_window
+from app.services.readers import ArchiveTrace, DashboardSources, daily_window
 from app.services.readers.reading import ArchiveBounds
 
 OLD, MIDDLE = DAY - timedelta(days=65), DAY - timedelta(days=3)
@@ -60,21 +60,23 @@ async def test_correction_removes_both_archive_edges_and_recovery_restores_them(
             await reader.read_sleep(
                 session, daily_window(DAY, 66, ZONE), ZONE, DashboardSources(), reads
             )
-            for day in (OLD, DAY):
-                assert reads["FITBIT"].days[day]["sleep_seconds"].value == (
-                    None if corrected else 28800
-                )
+            expected_days = {MIDDLE: 28800} if middle else {}
+            if not corrected:
+                expected_days.update({OLD: 28800, DAY: 28800})
+            actual_days = reads["FITBIT"].days if "FITBIT" in reads else {}
+            assert {
+                day: metrics["sleep_seconds"].value for day, metrics in actual_days.items()
+            } == expected_days
             assert await snapshot(session) == before
 
 
 @pytest.mark.parametrize("alternative", [None, 0, "unknown"])
 @pytest.mark.parametrize("batch", [1, 3])
-async def test_invalid_session_poisoning_is_per_day_and_platform(
+async def test_invalid_session_leaves_the_valid_platform_session(
     sessions, monkeypatch, alternative, batch
 ):
     monkeypatch.setattr(reader, "_SLEEP_BATCH", batch)
-    # Even a preferred platform with a sound overlapping session loses its day
-    # when another session is invalid. Other platforms still support the bounds.
+    # The valid preferred-platform session remains eligible after an overlapping correction.
     monkeypatch.setattr(get_settings(), "source_precedence_health", "FITBIT,HEALTH_KIT")
     await store(sessions, "sleep", night("valid", OLD), night("bad", OLD))
     await store(sessions, "sleep", night("bad", OLD, duration="-1s"))
@@ -91,10 +93,34 @@ async def test_invalid_session_poisoning_is_per_day_and_platform(
         )
     async with sessions() as session:
         bounds = await reader.archive_bounds(session, "sleep", DAY, ZONE)
-        assert bounds == (ArchiveBounds() if alternative is None else ArchiveBounds(OLD, OLD))
-        page = await history_data(session, "sleep", 3 if alternative is not None else 1, "UTC", DAY)
+        assert bounds == ArchiveBounds(OLD, OLD)
+        page = await history_data(session, "sleep", 3, "UTC", DAY)
         measured = [row["value"] for row in page["days"] if row["value"] is not None]
-        assert measured == ([] if alternative is None else [0 if alternative == 0 else 28800])
+        assert measured == [28800]
+
+        reads, trace = {}, ArchiveTrace()
+        await reader.read_sleep(
+            session, daily_window(DAY, 66, ZONE), ZONE, DashboardSources(), reads, trace
+        )
+        other = reads.get("HEALTH_KIT")
+        assert (other is not None) is (alternative is not None)
+        alternate_seconds = 28800 if alternative == "unknown" else alternative
+        if other is not None:
+            assert other.days[OLD]["sleep_seconds"].value == alternate_seconds
+        assert [item.value for item in trace.sleeps.get((OLD, "HEALTH_KIT"), [])] == (
+            [] if alternate_seconds is None else [alternate_seconds]
+        )
+
+    await store(sessions, "sleep", night("valid", OLD, duration="-1s"))
+    async with sessions() as session:
+        expected_bounds = (
+            ArchiveBounds(None, None) if alternative is None else ArchiveBounds(OLD, OLD)
+        )
+        assert await reader.archive_bounds(session, "sleep", DAY, ZONE) == expected_bounds
+        page = await history_data(session, "sleep", 1 if alternative is None else 3, "UTC", DAY)
+        assert [row["value"] for row in page["days"] if row["value"] is not None] == (
+            [] if alternate_seconds is None else [alternate_seconds]
+        )
 
 
 @pytest.mark.parametrize("state", ["deleted", "raw_quarantine", "normalized_quarantine", "held"])

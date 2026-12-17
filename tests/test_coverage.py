@@ -14,6 +14,7 @@ from support.chat import RPC, Browser, take
 from support.coverage_fixtures import BAND, SEEN, at, coverage_of, daily, query, raw
 from support.coverage_fixtures import api as api
 from support.coverage_fixtures import archive as archive
+from support.umay_sources import as_plain
 from weight_records import INVALID_FIELDS, NEGATIVE_GRAMS
 
 from app.models.health import HeartRateVariability, SleepSession, Steps, Weight
@@ -40,7 +41,8 @@ async def test_source_labels_preserve_stored_measurements(sessions, archive, sou
     assert (metric["value_days"], metric["days_without_value"]) == (1, 1)
     assert metric["sampling"]["sample_count"] == 3
     assert metric["retrieval"]["state"] == "unknown"
-    assert_sources(metric["source_regimes"], source_archive)
+    # Umay names each source by its keyed label (P12a round 13); put back, the dashboard's.
+    assert_sources(await as_plain(sessions, metric["source_regimes"]), source_archive)
 
 
 def steps(gid, start, minutes=10, count=12, source=BAND, raw_row=True, **flags):
@@ -395,6 +397,10 @@ COVERAGE_PARAGRAPH = (
     'karşılaştırılabilirlik bilgisini denetle. "Kayıt var"ı "gün eksiksiz" sayma; eksik,\n'
     "geç gelen, dışlanmış veya ölçüm yöntemi değişmiş veriyi ayır.\n"
 )
+JOURNAL_MEDICATION_RULE = (
+    "Bağlam günlüğündeki ilaç satırı yalnız kullanıcının kendi kaydıdır. İlaç hakkında yorum\n"
+    "yapma, etkileşim uyarısı verme veya doz önerme.\n"
+)
 # SHA256 of the complete health rules before issue 239, from "Sağlık sorularında" onwards.
 # Pin coverage, the interpretation protocol and tool authority independently of voice/followups.
 HEALTH_INSTRUCTIONS_SHA256 = "2e23d054c31bc1ebc19af2a7bd005971520c9b8fdf6e7ba91ebf55c79cec872c"
@@ -405,7 +411,9 @@ def test_instruction_sections_preserve_all_health_rules():
     heading, rules = health.split("\n", 1)
     assert heading == "Sağlık kanıtı, yorum ve araç yetkileri:"
     assert COVERAGE_PARAGRAPH in rules
-    assert hashlib.sha256(rules.encode()).hexdigest() == HEALTH_INSTRUCTIONS_SHA256
+    assert rules.count(JOURNAL_MEDICATION_RULE) == 1
+    original_rules = rules.replace(JOURNAL_MEDICATION_RULE, "", 1)
+    assert hashlib.sha256(original_rules.encode()).hexdigest() == HEALTH_INSTRUCTIONS_SHA256
     # The pinned rules must still reach the model exactly once, after the voice/context sections.
     instructions = codex_chat.INSTRUCTIONS
     assert instructions.count(health) == 1
@@ -589,7 +597,7 @@ async def test_negative_body_measurement_has_no_coverage_in_http_or_umay(
         metric = coverage_of(umay, metric_key)
         assert metric["value_days"] == metric["sampling"]["sample_count"] == int(value != negative)
         assert metric["days_without_value"] == int(value == negative)
-        assert metric["source_regimes"] == report["source_regimes"]
+        assert await as_plain(sessions, metric["source_regimes"]) == report["source_regimes"]
         assert len(metric["source_regimes"]) == int(value != negative)
         assert metric["exclusions"]["invalid_shape"] == int(value == negative)
         json.dumps(response.json(), allow_nan=False)

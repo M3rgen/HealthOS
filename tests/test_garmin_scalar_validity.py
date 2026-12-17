@@ -37,7 +37,7 @@ TABLES = (
 
 @pytest.mark.parametrize("projected", [False, True])
 @pytest.mark.parametrize("normalized", [0, 50])
-@pytest.mark.parametrize("token", ["-1e-1000", '"-1e-1000"', "1e-1000", "0", "-0e-1000"])
+@pytest.mark.parametrize("token", ["-1e-1000", '"-1e-1000"', "1e-1000", "0.00005", "0", "-0e-1000"])
 @pytest.mark.parametrize(
     "kind,model,body,path,metric",
     SCALARS
@@ -62,7 +62,8 @@ async def test_json_tokens_keep_scalar_sign_and_field_selection(
     sessions, projected, normalized, token, kind, model, body, path, metric
 ):
     positive = payload(body, path, normalized)
-    # A valid alternate must not rescue a negative primary member or HRV record.
+    # An unbound pending backup cannot rescue the published resting value.
+    # A nonempty primary HRV record blocks the alternate in both modes.
     alternate = {
         "daily-summaries": ("heart-rate", {"restingHeartRate": 60}),
         "hrv-summaries": ("hrv", {"hrvSummary": {"lastNightAvg": 60}}),
@@ -84,7 +85,10 @@ async def test_json_tokens_keep_scalar_sign_and_field_selection(
                     normalized_key=values["google_data_point_id"],
                 )
             )
-    expected = None if "-1e" in token else normalized
+    if metric == "resting_bpm":
+        expected = 60 if kind == "daily-summaries" and not projected else None
+    else:
+        expected = normalized if token == "0.00005" and normalized > 0 else None
     await assert_read(sessions, metric, expected)
     if projected:
         await store_page(sessions, kind, [payload(body, path, 80)], NOW + timedelta(minutes=1))
@@ -134,12 +138,12 @@ async def assert_read(sessions, metric, expected):
         (-0.0001, None),
         (-1e-300, None),
         ("-1e-10000", None),
-        (0, 0),
-        (-0.0, 0),
-        ("-0e-10000", 0),
+        (0, None),
+        (-0.0, None),
+        ("-0e-10000", None),
         (12.25, 12.25),
         ("12.25", 12.25),
-        ("1e-10000", 0),
+        ("1e-10000", None),
     ],
 )
 async def test_committed_scalars_ignore_pending_inputs_and_preserve_every_version(
@@ -275,20 +279,18 @@ async def test_negative_scalar_never_enters_source_resolution(
 @pytest.mark.parametrize(
     "primary,expected",
     [
-        (-1, None),
-        (-0.0001, None),
-        ("-1e-10000", None),
-        (0, 0),
-        ("-0e-10000", 0),
+        (-1, 60),
+        (-0.0001, 60),
+        ("-1e-10000", 60),
+        (0, 60),
+        ("-0e-10000", 60),
         (12.25, 12.25),
         (None, 60),
         (True, 60),
         ("broken", 60),
     ],
 )
-async def test_resting_field_selection_keeps_negative_primary_over_positive_alternate(
-    sessions, projected, primary, expected
-):
+async def test_resting_field_selection_uses_eligible_backup(sessions, projected, primary, expected):
     records = {
         "daily-summaries": {"calendarDate": str(DAY), "heartRate": {"restingValue": primary}},
         "heart-rate": {"calendarDate": str(DAY), "restingHeartRate": 60},
@@ -314,7 +316,7 @@ async def test_resting_field_selection_keeps_negative_primary_over_positive_alte
         ({"lastNightAvg": "-1e-10000"}, None),
         ({"lastNightAvg": True}, None),
         ({"lastNightAvg": None}, None),
-        ({"lastNightAvg": 0}, 0),
+        ({"lastNightAvg": 0}, None),
         ({"status": "synthetic"}, None),
         ({}, 40),
         (None, 40),
@@ -421,7 +423,7 @@ async def test_resting_bounds_only_use_valid_current_days(sessions):
     async with sessions() as session:
         before = await snapshot(session)
         bounds = await archive_bounds(session, "heart", DAY, ZONE)
-        assert bounds.earliest == DAY - timedelta(days=4)
+        assert bounds.earliest == DAY - timedelta(days=3)
         assert bounds.latest == DAY - timedelta(days=3)
         assert await snapshot(session) == before
 
@@ -457,10 +459,12 @@ async def test_new_primary_cannot_replace_committed_alternate_before_normalizati
             [{"calendarDate": str(DAY), **body}],
             NOW + timedelta(minutes=index + 1),
         )
-        await assert_read(sessions, metric, 60 if index == 0 else None)
+        await assert_read(sessions, metric, 60 if index == 0 or metric == "resting_bpm" else None)
         async with sessions.begin() as session:
             await normalize_window(session, DAY, DAY)
-        await assert_read(sessions, metric, None if index == 0 else 50)
+        await assert_read(
+            sessions, metric, (60 if metric == "resting_bpm" else None) if index == 0 else 50
+        )
 
 
 @pytest.mark.parametrize("kind,model,body,path,metric", SCALARS)
@@ -501,9 +505,9 @@ async def test_completed_legacy_projection_owns_its_input_in_both_normalized_ver
         (-0.0001, None),
         (-1e-300, None),
         ("-1e-10000", None),
-        (0, 0),
-        (-0.0, 0),
-        ("-0e-10000", 0),
+        (0, None),
+        (-0.0, None),
+        ("-0e-10000", None),
         (12.25, 12.25),
     ],
 )

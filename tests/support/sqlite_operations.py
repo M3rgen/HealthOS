@@ -10,8 +10,9 @@ import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from sqlalchemy import event, select, text
+from sqlalchemy import LargeBinary, cast, event, select, text
 
+from app.core.jsonb import readable, stored_body
 from app.db.metric_history import LOCK_TIMEOUT_MS
 from app.models.raw_versions import RawApiResponse, RawHealthDataVersion
 from app.models.state import RawHealthData
@@ -74,6 +75,14 @@ async def recovery_lock(*args, **kwargs):
     yield True
 
 
+def utc_day_text(session, moment):
+    """The test engine stores instants as UTC text: its first ten characters are the date
+    (the 0063 index triggers compare the same prefix)."""
+    from sqlalchemy import func
+
+    return func.substr(moment, 1, 10)
+
+
 async def verify_trigger_definitions(session):
     errors = []
     stored = {
@@ -111,15 +120,20 @@ async def response_body_mismatches(session):
 
 async def foreign_history(session):
     found: dict[str, list[uuid.UUID]] = defaultdict(list)
+    # The stored text, read once the strict way: a body no writer produced is already the
+    # payload check's mismatch, and is not read again here (PostgreSQL's jsonb cannot hold one).
     result = await session.stream(
         select(
             RawHealthData.data_type,
             RawHealthData.id,
-            RawHealthData.raw_json,
-            RawHealthDataVersion.raw_json,
+            cast(RawHealthData.raw_json, LargeBinary).label("current"),
+            cast(RawHealthDataVersion.raw_json, LargeBinary).label("earlier"),
         ).join(RawHealthDataVersion, RawHealthDataVersion.raw_id == RawHealthData.id)
     )
-    async for data_type, raw_id, current, earlier in result:
+    async for data_type, raw_id, current_text, earlier_text in result:
+        current, earlier = stored_body(current_text), stored_body(earlier_text)
+        if not (readable(current) and readable(earlier)):
+            continue
         if google_name(current) or google_name(earlier):
             continue
         spec = spec_for(data_type)
@@ -205,6 +219,9 @@ OPERATIONS = {
     "app.services.identities.identity_schema.identity_tables_missing": no_errors,
     "app.services.identities.identity_schema.verify_identity_schema": no_errors,
     "app.db.role_check.database_role_risk": no_role_risk,
+    "app.services.archive.civil_index_verification.utc_day_text": utc_day_text,
+    # The test engine's extractor is a registered Python function, not a catalog object.
+    "app.services.archive.raw_history_verification.civil_extractor_errors": no_errors,
     "app.services.archive.raw_history_verification.verify_trigger_definitions": (
         verify_trigger_definitions
     ),
@@ -215,5 +232,6 @@ OPERATIONS = {
     "app.services.interpretation.derived.build_fence": granted,
     "app.sync.watchdog.recovery_lock": recovery_lock,
     "app.services.archive.manual_flags._hold_flag_writer": no_lock,
+    "app.services.archive.sleep_choices.hold_choice_writer": no_lock,
     "app.services.archive.manual_flags._date_after": no_lock,
 }

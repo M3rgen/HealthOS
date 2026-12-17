@@ -2,11 +2,14 @@
 
 import asyncio
 from collections.abc import Coroutine
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from .codex_chat import JsonObject
 from .health_transfer import HealthTransfer
+
+if TYPE_CHECKING:
+    from .plugin_tools import SourceCheck
 
 MAX_TOOL_TASKS = 4
 # Keep exact RPC deduplication bounded too. Exhaustion closes the ephemeral connection
@@ -23,6 +26,10 @@ class ToolCall:
     params: JsonObject
     transfer: HealthTransfer
     valid: bool = True
+    source_current: "SourceCheck | None" = field(default=None, kw_only=True)
+
+    def watch_source(self, check: "SourceCheck") -> None:
+        self.source_current = check
 
 
 class HealthQueries:

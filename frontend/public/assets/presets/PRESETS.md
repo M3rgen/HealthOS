@@ -1,6 +1,7 @@
-# Appearance presets (lane C)
+# Appearance presets
 
-These are drop-in entries for `presets/manifest.json` (lane D owns that file; lane C did not edit it). The schema matches what is already there: `{ id, label, builtin, files }`. File keys reuse lane D's names (`mark`, `markMono`, `favicon`, `src512`, `src256`, `src64`, `src64x2`, `glyph`, `tile`, `vignette`). The new keys are:
+The examples below use the `presets/manifest.json` fields `id`, `label`, `builtin` and `files`.
+The entries below add these keys: the logo keys sit under `files`, while `tileSize` and `css` sit on the entry itself.
 - logos: `lockup`, `lockupMono` (mark plus the "HealthOS" wordmark, 48 units tall), `favicon16`, `favicon32` (PNG test renders);
 - backgrounds: `tileSize` and `css` (hints).
 
@@ -36,14 +37,12 @@ Provenance: concept boards were made with gpt-image-2 through Codex. Each chosen
 - **`favicon-16.png`:** now rendered from this variant.
 - **`favicon.ico`:** rebuilt from the new 16px image plus the existing `favicon-32.png` (both frames verified pixel-identical to their sources).
 - **`favicon.svg`:** unchanged, the detailed 32px+ version.
-- **`apple-touch-icon.png`:** lane D's, untouched.
+- **`apple-touch-icon.png`** is the icon for bookmarks added to the iOS home screen.
 
 Suggested tags: `<link rel="icon" href="/assets/presets/logo/yurt/favicon.ico" sizes="16x16 32x32">` plus `<link rel="icon" type="image/svg+xml" href="/assets/presets/logo/yurt/favicon.svg">`. Browsers that support SVG favicons generally use the SVG when it is linked, so leave the SVG link out if you want the crisp 16px frame in tabs.
 | current | — | The existing H stems with an ECG crossbar | Baseline for comparison |
 | pulse-h | (a) evolution | Bolder H-pulse with a mint "live" dot | At 16px it can read as a "W" |
 | balance | (c) body/vitality | Head over a cradle arc, with a violet (#827aff) sleep arc | Can read as a smiley. Ranked last |
-
-Rejected during exploration: a tunduk lattice ring (read as a basketball), a first yurt (read as a food cloche), a hearth flame (weak at 16px) and a sun over pulse (generic). The exploration boards are in lane C's scratchpad.
 
 ## Umay avatar styles (same character: diadem bird, bird earrings, wings)
 

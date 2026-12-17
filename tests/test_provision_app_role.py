@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import secrets
+from unittest.mock import MagicMock
 
 import pytest
+from psycopg import sql
 
 from scripts import provision_app_role as provisioner
 
@@ -88,3 +90,92 @@ def test_managed_check_only_accepts_valid_settings_without_connecting(monkeypatc
     monkeypatch.setenv("POSTGRES_APP_PASSWORD", secrets.token_hex(32))
     assert provisioner.main(check_only=True) == 0
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.fixture
+def presence_only_connection():
+    def connect(tables):
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        probes = []
+
+        def execute(query, params=None):
+            if query == "SELECT to_regclass(%s)":
+                (qualified_name,) = params
+                assert qualified_name.startswith("public.")
+                table = qualified_name.removeprefix("public.")
+                probes.append(("table", table))
+                row = (table if table in tables else None,)
+            elif query == "SELECT to_regclass('public.webhook_status_events')":
+                probes.append(("table", "webhook_status_events"))
+                row = (None,)
+            else:
+                table = probes[-1][1]
+                assert table in tables and params is None
+                assert query == sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
+                    sql.Identifier(table)
+                )
+                probes.append(("row", table))
+                row = (tables[table],)
+            cursor.fetchone.return_value = row
+
+        cursor.execute.side_effect = execute
+        return conn, probes
+
+    return connect
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "apple_payloads",
+        "apple_raw_records",
+        "apple_imports",
+        "apple_sources",
+        "apple_import_packages",
+        "apple_import_package_members",
+        "plugin_payloads",
+        "plugin_payload_chunks",
+        "plugin_import_operations",
+        "plugin_records",
+        "plugin_observations",
+        "plugin_legacy_archives",
+        "plugin_metric_results",
+    ],
+)
+def test_holds_archive_one_apple_or_plugin_table(presence_only_connection, table):
+    conn, probes = presence_only_connection({table: True})
+
+    assert provisioner.holds_archive(conn) is True
+    before_match = provisioner.ARCHIVE_TABLES[: provisioner.ARCHIVE_TABLES.index(table)]
+    assert probes == [("table", name) for name in before_match] + [
+        ("table", table),
+        ("row", table),
+    ]
+
+
+def test_missing_tables_and_empty_seed_are_new(presence_only_connection):
+    tables = {"raw_health_data": False, "plugin_payloads": False}
+    conn, probes = presence_only_connection(tables)
+
+    assert provisioner.holds_archive(conn) is False
+    assert ("row", "raw_health_data") in probes
+    assert ("row", "plugin_payloads") in probes
+    assert ("table", "apple_payloads") in probes
+    assert ("row", "apple_payloads") not in probes
+
+
+@pytest.mark.parametrize("table", ["installed_plugins", "plugin_settings"])
+def test_only_plugin_configuration_does_not_bypass_new_install_check(
+    presence_only_connection, monkeypatch, capsys, table
+):
+    conn, probes = presence_only_connection({table: True})
+    conn.__enter__.return_value = conn
+    monkeypatch.setattr(provisioner.psycopg, "connect", lambda *_args, **_kwargs: conn)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fixture_owner@db/fixture_database")
+    for name in ("POSTGRES_APP_USER", "POSTGRES_APP_PASSWORD", "POSTGRES_ALLOW_OWNER_RUNTIME"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert provisioner.main() == 2
+    assert "new install" in capsys.readouterr().err
+    assert ("table", table) not in probes

@@ -16,17 +16,19 @@ from test_installer_unix import pytestmark as pytestmark
 
 @pytest.fixture
 def system_backup_units(box):
+    log_dir = box.repo.parent
+    # The producer removes fixture variables from child environments.
     box.stub(
         "stat",
         f"""#!{sys.executable}
-import os
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[-1])
-with Path(os.environ["STAT_LOG"]).open("a") as log:
+with Path({str(log_dir / "stat.log")!r}).open("a") as log:
     print(path, file=log)
-uid = 60001 if str(path) == os.environ.get("SIMULATED_NONROOT_FILE") else 0
+nonroot = Path({str(log_dir / "nonroot-path")!r})
+uid = 60001 if nonroot.is_file() and str(path) == nonroot.read_text() else 0
 mode = path.stat().st_mode & 0o777 if path.is_relative_to(Path.cwd()) else 0o755
 print(uid, format(mode, "o"))
 """,
@@ -35,7 +37,8 @@ print(uid, format(mode, "o"))
     system_bin.mkdir()
     python = system_bin / "python3.12"
     python.write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "$PYTHON_LOG"\nexec "{sys.executable}" "$@"\n'
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log_dir / "python.log"))}\n'
+        f'exec "{sys.executable}" "$@"\n'
     )
     python.chmod(0o755)
     helper = box.repo / "scripts" / "backup_env.sh"
@@ -45,8 +48,6 @@ print(uid, format(mode, "o"))
         .replace("/usr/bin/stat", str(box.bin / "stat"))
         .replace("/usr/bin/python3", f'"{system_bin}"/python3')
     )
-    box.env["PYTHON_LOG"] = str(box.repo.parent / "python.log")
-    box.env["STAT_LOG"] = str(box.repo.parent / "stat.log")
     return box.repo.parent / "system-units"
 
 
@@ -68,20 +69,20 @@ def unsafe_backup_path(box, problem):
     elif problem == "writable file":
         script.chmod(0o646)
     elif problem == "owner":
-        return {"SIMULATED_NONROOT_FILE": str(script.resolve())}
+        (box.repo.parent / "nonroot-path").write_text(str(script.resolve()))
     elif problem == "symlink":
         target = script.with_name("writable.sh")
         script.rename(target)
         target.chmod(0o646)
         script.symlink_to(target)
-    return {}
 
 
 @pytest.mark.parametrize("problem", [None, "parent", "writable file", "owner", "symlink"])
 def test_system_backup_installer_checks_paths_before_writing_units(
     box, system_backup_units, problem
 ):
-    result = install_system_backups(box, system_backup_units, **unsafe_backup_path(box, problem))
+    unsafe_backup_path(box, problem)
+    result = install_system_backups(box, system_backup_units)
     if problem is None:
         assert result.returncode == 0, result.stderr
         assert {p.name for p in system_backup_units.iterdir()} == {
@@ -103,10 +104,11 @@ def test_installed_system_backup_guard_rechecks_path(box, system_backup_units, p
     setup = install_system_backups(box, system_backup_units)
     assert setup.returncode == 0, setup.stderr
     guard, _ = backup_unit_commands(box, system_backup_units)
+    unsafe_backup_path(box, problem)
     result = subprocess.run(
         guard,
         cwd=box.repo,
-        env={**box.env, **unsafe_backup_path(box, problem)},
+        env=box.env,
         capture_output=True,
         text=True,
         timeout=30,
@@ -127,7 +129,7 @@ def backup_unit_commands(box, units):
 def checked_files(box):
     return {
         path.relative_to(box.repo)
-        for line in Path(box.env["STAT_LOG"]).read_text().splitlines()
+        for line in (box.repo.parent / "stat.log").read_text().splitlines()
         if (path := Path(line)).is_relative_to(box.repo) and path.is_file()
     }
 
@@ -136,8 +138,9 @@ def test_system_backup_executes_exactly_the_checked_checkout_code(box, system_ba
     setup = install_system_backups(box, system_backup_units)
     assert setup.returncode == 0, setup.stderr
     installer_checks = checked_files(box)
-    Path(box.env["STAT_LOG"]).write_text("")
-    Path(box.env["PYTHON_LOG"]).write_text("")
+    (box.repo.parent / "stat.log").write_text("")
+    python_log = box.repo.parent / "python.log"
+    python_log.write_text("")
     guard, start = backup_unit_commands(box, system_backup_units)
     box.stub("age", "#!/bin/sh\ncat\n")
     box.stub("docker", "#!/bin/sh\necho synthetic-dump\n")
@@ -164,7 +167,7 @@ def test_system_backup_executes_exactly_the_checked_checkout_code(box, system_ba
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    calls = [shlex.split(line) for line in Path(box.env["PYTHON_LOG"]).read_text().splitlines()]
+    calls = [shlex.split(line) for line in python_log.read_text().splitlines()]
     assert all(call[:3] == ["-I", "-B", "-S"] for call in calls)
     commands = [call[3:] for call in calls if call[3] != "-c"]
     assert [call[1] for call in commands if Path(call[0]).name == "backup_files.py"] == [
@@ -204,7 +207,7 @@ def test_system_backup_does_not_fall_back_to_checkout_python(box, system_backup_
     elif problem == "writable":
         python.chmod(0o775)
     elif problem == "wrong owner":
-        env["SIMULATED_NONROOT_FILE"] = str(python)
+        (box.repo.parent / "nonroot-path").write_text(str(python))
     else:
         python.unlink()
         python.symlink_to(venv)
@@ -212,7 +215,8 @@ def test_system_backup_does_not_fall_back_to_checkout_python(box, system_backup_
     installer = install_system_backups(box, missing, **env)
     assert installer.returncode == 1 and not missing.exists()
     assert "trusted system Python 3.11+" in installer.stderr
-    Path(box.env["PYTHON_LOG"]).write_text("")
+    python_log = box.repo.parent / "python.log"
+    python_log.write_text("")
     for command, exit_code in ((guard, 255), (start, 1)):
         result = subprocess.run(
             command,
@@ -224,7 +228,7 @@ def test_system_backup_does_not_fall_back_to_checkout_python(box, system_backup_
         )
         assert result.returncode == exit_code, result.stderr
         assert "requires a root-owned system Python 3.11+" in result.stderr
-    assert Path(box.env["PYTHON_LOG"]).read_text() == ""
+    assert python_log.read_text() == ""
 
 
 def test_user_backup_unit_omits_system_path_guard(box):

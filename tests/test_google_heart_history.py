@@ -63,14 +63,14 @@ async def test_invalid_old_and_new_days_do_not_expand_history(sessions, invalid,
 
 
 @pytest.mark.parametrize("zero", [0, "0", "-0", "-0e999999"])
-async def test_measured_zero_establishes_bounds(sessions, zero):
+async def test_measured_zero_does_not_establish_bounds(sessions, zero):
     await store(
         sessions,
         KIND,
         summary(KIND, "old", OLD, beatsPerMinute=zero),
         summary(KIND, "new", DAY, beatsPerMinute=zero),
     )
-    await history(sessions, OLD, DAY, None)
+    await history(sessions, None, None, None)
 
 
 @pytest.mark.parametrize("batch", [1, 2])
@@ -90,16 +90,18 @@ async def test_ordered_candidates_corrections_and_other_platform(
     if alternative:
         await store(sessions, KIND, summary(KIND, "phone", OLD, source=PHONE, beatsPerMinute=80))
     for value, visible in (
-        (None, False),
+        (None, True),  # A separate, later invalid key leaves the 60 available.
         (65, True),
         ("-1e-999999", False),
         ("NaN", False),
-        (0, True),
+        (0, False),
     ):
         if value is not None:
             clock.advance(seconds=1)
             await store(sessions, KIND, summary(KIND, "a", OLD, beatsPerMinute=value))
         await history(sessions, OLD if visible or alternative else MIDDLE, MIDDLE, 60)
+    clock.advance(seconds=1)
+    await store(sessions, KIND, summary(KIND, "a", OLD, beatsPerMinute=65))
     # An unparseable *other* candidate leaves the prior decisive value intact.
     clock.advance(seconds=1)
     await store(sessions, KIND, summary(KIND, "text", OLD, beatsPerMinute="text"))

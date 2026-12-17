@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any, Literal, NotRequired, TypedDict
 from uuid import UUID
 
+from scripts.recovery_drill_status import RecoveryDrillStatus
+
 from .reader_coverage import UnavailableReader
 
 
@@ -71,6 +73,7 @@ class Health(PipelineHealth):
     apple: NotRequired[AppleHealth]
     plugin_frontends: NotRequired[bool]
     last_backup_success: str | None
+    recovery_drill: RecoveryDrillStatus
     service: str
     active_sources: list[str]
     ui_login_disabled: bool
@@ -243,6 +246,20 @@ class DeviceReport(TypedDict):
     checked_at: str
     thresholds: dict[str, int]
     precedence: dict[str, Any]
+
+
+class IdentityRuleCount(TypedDict):
+    group: str
+    rule: str
+    scope: Literal["all_time", "last_run", "now"]
+    count: int | None
+
+
+class IdentityRuleReport(TypedDict):
+    checked_at: str
+    runs: int
+    last_run_at: str | None
+    rules: list[IdentityRuleCount]
 
 
 class WebhookStatus(TypedDict):

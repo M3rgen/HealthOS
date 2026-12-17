@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -165,6 +166,7 @@ async def test_normalized_only_rows_check_each_stored_sign_without_old_version_r
 )
 async def test_normalized_only_duration_uses_stored_bounds(sessions, version, value, expected):
     record = {**activity(1, DAY), "endTimeGMT": f"{DAY}T17:40:00Z"}
+    value = Decimal(str(value)) if isinstance(value, float) else value
     async with sessions.begin() as session:
         if version in ("v1", "both"):
             session.add(
@@ -197,7 +199,7 @@ async def test_fit_stored_duration_preserves_raw_eligibility(sessions, value, ex
     async with sessions.begin() as session:
         await import_fit(session, parse_fit(fit_activity()))
         row = await session.scalar(select(ExerciseSession))
-        row.duration_seconds = value
+        row.duration_seconds = Decimal(str(value)) if isinstance(value, float) else value
     before = await snapshot(sessions, (*TABLES, RawHealthData))
     async with sessions() as session:
         (row,) = await workouts(session, FIT_START, FIT_START + timedelta(hours=1))
@@ -232,7 +234,7 @@ async def test_fit_duration_tolerance_follows_the_manufacturer(
         await import_fit(session, parse_fit(fit))
         if milliseconds < 0:  # FIT durations are unsigned: only a stored row can be negative
             row = await session.scalar(select(ExerciseSession))
-            row.duration_seconds = milliseconds / 1000
+            row.duration_seconds = Decimal(f"{milliseconds}e-3")
     provider = "GARMIN" if manufacturer == 1 else "FIT"
     async with sessions() as session:
         (row,) = await workouts(session, FIT_START, FIT_START + timedelta(hours=1), provider)

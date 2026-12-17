@@ -27,6 +27,7 @@ from sqlalchemy import union_all as sql_union_all
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import Subquery
 
 from app.db.contracts import SessionFactory
 from app.db.dialect import database, database_operation, dialect_insert
@@ -111,6 +112,43 @@ def _rows(lo: datetime, hi: datetime):
     return sql_union_all(*(query.where(*part) for part in parts)).subquery("step_rows")
 
 
+def _hours(rows: Subquery):
+    return touched_hours(rows.c.s, rows.c.e).table_valued("bucket").render_derived("h").lateral()
+
+
+def _entry(rows: Subquery):
+    return func.jsonb_build_array(
+        cast(rows.c.id, Text),
+        rows.c.key,
+        func.to_char(func.timezone(literal_column("'UTC'"), rows.c.s), _UTC_TEXT),
+        func.to_char(func.timezone(literal_column("'UTC'"), rows.c.e), _UTC_TEXT),
+        rows.c.doc,
+    )
+
+
+def replay_entries(lo: datetime, hi: datetime):
+    """The packet proof reads the same ordered entries without building the SQL packet."""
+    rows = _rows(lo, hi)
+    hours = _hours(rows)
+    return (
+        select(cast(_entry(rows), Text))
+        .select_from(rows)
+        .join(hours, true())
+        .where(hours.c.bucket >= lo, hours.c.bucket < hi)
+        .order_by(rows.c.s, rows.c.key, rows.c.id)
+    )
+
+
+async def packet_missing(session: AsyncSession) -> bool:
+    """Whether an hour some packable eligible step row touches has no packet (a filled
+    projection holds one for each)."""
+    rows = _rows(_FIRST, _LAST)
+    hours = _hours(rows)
+    expected = select(hours.c.bucket).select_from(rows).join(hours, true()).distinct().subquery()
+    held = select(1).where(StepHour.bucket == expected.c.bucket).exists()
+    return bool(await session.scalar(select(1).select_from(expected).where(~held).limit(1)))
+
+
 def contents(lo: datetime, hi: datetime):
     """(hour, packet as jsonb text, its SHA-256) for every hour of ``[lo, hi)`` holding a row.
 
@@ -120,14 +158,8 @@ def contents(lo: datetime, hi: datetime):
     packet read decodes exactly what a raw read decodes.
     """
     rows = _rows(lo, hi)
-    hours = touched_hours(rows.c.s, rows.c.e).table_valued("bucket").render_derived("h").lateral()
-    entry = func.jsonb_build_array(
-        cast(rows.c.id, Text),
-        rows.c.key,
-        func.to_char(func.timezone(literal_column("'UTC'"), rows.c.s), _UTC_TEXT),
-        func.to_char(func.timezone(literal_column("'UTC'"), rows.c.e), _UTC_TEXT),
-        rows.c.doc,
-    )
+    hours = _hours(rows)
+    entry = _entry(rows)
     grouped = (
         select(
             hours.c.bucket.label("bucket"),

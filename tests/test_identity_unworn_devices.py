@@ -1,4 +1,4 @@
-"""Review 7 of the record identities (lane AC). No value here is real health data.
+"""Review 7 of the record identities. No value here is real health data.
 
 S1: a device unworn for hours (a watch on its charger) counted as retired, so a rename of it
 was chained to the other device. The verify agreement sums read every key into memory. A dry

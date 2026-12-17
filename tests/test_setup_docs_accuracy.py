@@ -42,3 +42,18 @@ def test_setup_python_versions_match_project_requirement():
     versions = re.search(r"\bPython (3\.\d+(?: or 3\.\d+)*)(?= and PostgreSQL)", setup)
     assert versions is not None, "Document explicit supported Python versions"
     assert versions[1].split(" or ") == expected
+
+
+def test_new_machine_keeps_backup_timer_and_writers_off_until_handoff_checks():
+    runbook = (ROOT / "docs/RUNBOOK.md").read_text()
+    section = runbook.split("### Recover onto a new machine", 1)[1].split(
+        "### Scratch restore for comparison", 1
+    )[0]
+    assert "./install.sh --mode full --no-start --backups no" in section
+    assert "full migration path" in section and "Python 3.11+" in section
+    assert "COMPOSE_PROJECT_NAME=example-recovery" in section
+    assert "COMPOSE_FILE=/srv/example/docker-compose.yml:" in section
+    assert section.index("handoff --action start-postgres") < section.index("handoff --running")
+    assert section.index("--action restore-plugins") < section.index("--action backup")
+    assert "mode-0600 copy" in section and "/etc/healthos/backup.env" in section
+    assert "sudo systemctl start healthos-backup.service" in section

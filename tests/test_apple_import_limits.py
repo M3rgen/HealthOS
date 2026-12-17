@@ -1,12 +1,10 @@
 """Byte, record, cancellation and memory boundaries at the Apple import entry point."""
 
 import asyncio
-from io import BytesIO
-from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from sqlalchemy import select
-from support.apple_import import HEAD, TAIL, chunks, count, record, run, xml, zipped
+from support.apple_import import HEAD, TAIL, chunks, count, ratio_bomb, record, run, xml, zipped
 
 from app.apple.export_xml import ExportParser
 from app.models.apple import AppleImport, AppleRawRecord, AppleSource
@@ -62,16 +60,8 @@ async def test_uploaded_xml_and_zip_obey_the_same_output_budget(sessions, archiv
 
 
 async def test_ratio_limit_refuses_a_zip_before_any_record(sessions):
-    stream = BytesIO()
-    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        with archive.open("fixture-folder/export.xml", "w") as member:
-            member.write(HEAD)
-            block = b" " * 2**20
-            for _ in range(66):
-                member.write(block)
-            member.write(record() + TAIL)
     with pytest.raises(apple_import.ImportTooLarge, match="zip bombası"):
-        await run(sessions, chunks(stream.getvalue()))
+        await run(sessions, chunks(ratio_bomb()))
     assert await count(sessions, AppleRawRecord) == 0
     async with sessions() as session:
         assert await session.scalar(select(AppleImport.error)) == "ratio"

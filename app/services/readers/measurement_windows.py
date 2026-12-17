@@ -2,11 +2,14 @@
 
 Candidate eligibility and source resolution belong to callers. Canonical evidence can
 retain a missing step count on its current raw bounds; the dashboard requires a value.
-Keep whole-interval and hourly arithmetic separate to preserve their float rounding.
+Represent whole-interval and hourly shares with integer microseconds.
 """
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -23,11 +26,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.daily_validity import publish_ratio
 from app.db.dialect import database_operation
 from app.models.health import SleepSession
 
 from .current_sleep import read_current_sleep, sleep_wake_window
-from .current_steps import read_current_steps
+from .current_steps import read_exact_current_steps, read_exact_current_steps_with_field
+
+_MICROSECOND = timedelta(microseconds=1)
 
 
 def interval_window(kind: str, left: Any, right: Any, start: datetime, stop: datetime):
@@ -138,21 +144,94 @@ def step_window_parts(
     return ((*short, valid), (*long, valid), (*whole, text(f"NOT {LONG_STEPS_VALID}")))
 
 
+type StepTerm = tuple[Decimal | Fraction | int | None, int, int]
+
+
+def admitted_step_share(term: StepTerm) -> Fraction | None:
+    count, included, duration = term
+    if count is None or count < 0 or duration <= 0 or included <= 0:
+        return None
+    share = Fraction(count) * included / duration
+    return share if publish_ratio(share) is not None else None
+
+
+@dataclass
+class _DayPortions:
+    local: datetime
+    included: int = 0
+    hours: dict[int, int] = field(default_factory=dict)
+    end: datetime | None = None
+
+    @property
+    def span(self) -> tuple[datetime, datetime]:
+        """The UTC hull of this date's pieces. A rollback across midnight leaves a hole
+        (the repeated hour of the previous date) that no piece of this date occupies."""
+        return self.local.astimezone(UTC), self.end or self.local.astimezone(UTC)
+
+
 @dataclass(frozen=True)
 class StepWindow:
     left: datetime
     right: datetime
-    count: float | None
+    count: Decimal | Fraction | int | None
     start: datetime
     stop: datetime
+    field: str | None = None
 
     @property
-    def term(self) -> tuple[float | None, float, float]:
+    def term(self) -> StepTerm:
         return (
             self.count,
-            (self.stop - self.start).total_seconds(),
-            (self.right - self.left).total_seconds(),
+            (self.stop - self.start) // _MICROSECOND,
+            (self.right - self.left) // _MICROSECOND,
         )
+
+    def day_terms(
+        self, zone: ZoneInfo, *, bucket_day: date | None = None
+    ) -> Iterator[tuple[datetime, StepTerm, dict[int, int]]]:
+        """Gate the whole civil share before using any of its hourly portions."""
+        for parts, term in self.day_shares(zone, bucket_day=bucket_day):
+            yield parts.local, term, parts.hours
+
+    def day_shares(
+        self, zone: ZoneInfo, *, bucket_day: date | None = None
+    ) -> Iterator[tuple["_DayPortions", StepTerm]]:
+        """``day_terms`` with each date's pieces, for callers that also need their span."""
+        for parts in self.day_portions(zone, bucket_day=bucket_day):
+            term = self.day_term(parts)
+            if admitted_step_share(term) is not None:
+                yield parts, term
+
+    def day_term(self, parts: _DayPortions) -> StepTerm:
+        return self.count, parts.included, self.term[2]
+
+    def day_portions(
+        self, zone: ZoneInfo, *, bucket_day: date | None = None
+    ) -> Iterator[_DayPortions]:
+        """Every piece of the window assigned by its own local date, ungated.
+
+        Within one civil window a rollback across midnight returns to the previous date:
+        those pieces belong to that date, not to the window's date."""
+        days: dict[date, _DayPortions] = {}
+        for local, (_, included, _) in self.hourly_terms(zone):
+            utc_day = local.astimezone(UTC).date().toordinal()
+            # An offset rollback can return to a previous date. A date more than
+            # one day behind the UTC cursor cannot recur.
+            while days and (earliest := next(iter(days))).toordinal() < utc_day - 1:
+                yield days.pop(earliest)
+            day = local.date()
+            parts = days.get(day)
+            if parts is None:
+                parts = days[day] = _DayPortions(local)
+            parts.included += included
+            parts.end = local.astimezone(UTC) + timedelta(microseconds=included)
+            if day == bucket_day:
+                parts.hours[local.hour] = parts.hours.get(local.hour, 0) + included
+        yield from days.values()
+
+    def civil_portion(self, zone: ZoneInfo, day: date) -> _DayPortions | None:
+        """The ungated pieces of this window whose local date is ``day``, if any."""
+        return next((parts for parts in self.day_portions(zone) if parts.local.date() == day), None)
 
     def hourly_terms(self, zone: ZoneInfo):
         """Stream UTC durations within one civil date/hour and constant UTC offset.
@@ -161,10 +240,11 @@ class StepWindow:
         the existing 24 buckets. No contribution is rounded or retained here.
         """
         cursor = self.start
+        duration = (self.right - self.left) // _MICROSECOND
         while cursor < self.stop:
             local = cursor.astimezone(zone)
             edge = _hour_edge(cursor, self.stop, local, zone)
-            yield local, (self.count, (edge - cursor).total_seconds(), self.term[2])
+            yield local, (self.count, (edge - cursor) // _MICROSECOND, duration)
             cursor = edge
 
 
@@ -200,6 +280,24 @@ def _hour_edge(cursor: datetime, stop: datetime, local: datetime, zone: ZoneInfo
     return edge
 
 
+def step_measurement(
+    record: dict[str, Any],
+    *,
+    missing_bounds: tuple[datetime | None, datetime | None] | None = None,
+) -> tuple[datetime, datetime, Decimal | None] | None:
+    """A step record's interval and count before any window: the payload's, else the stored
+    bounds with no count; ``None`` when neither exists (no window ever reads it)."""
+    measurement = read_exact_current_steps(record)
+    if measurement is not None:
+        return measurement
+    if missing_bounds is None:
+        return None
+    left, right = missing_bounds
+    if left is None or right is None:
+        return None
+    return left, right, None
+
+
 def step_window(
     record: dict[str, Any],
     start: datetime,
@@ -207,19 +305,17 @@ def step_window(
     *,
     missing_bounds: tuple[datetime | None, datetime | None] | None = None,
 ) -> StepWindow | None:
-    measurement = read_current_steps(record)
-    if measurement is None:
+    left, right, count, field_name = read_exact_current_steps_with_field(record)
+    if count is None or left is None or right is None or right <= left:
         if missing_bounds is None:
             return None
         left, right = missing_bounds
+        count = None
         if left is None or right is None:
             return None
-        count = None
-    else:
-        left, right, count = measurement
     if not all(interval_window("steps", left, right, start, stop)):
         return None
-    return StepWindow(left, right, count, max(left, start), min(right, stop))
+    return StepWindow(left, right, count, max(left, start), min(right, stop), field_name)
 
 
 def sleep_window(

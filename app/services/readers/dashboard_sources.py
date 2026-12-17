@@ -24,10 +24,15 @@ class DashboardSources:
     # row's). ``metrics`` narrows a read to those daily values (a history page reads one); the
     # others stay ``None`` and their records are never fetched.
     def __init__(
-        self, include_source_deleted: bool = False, metrics: Collection[str] = DAILY_METRICS
+        self,
+        include_source_deleted: bool = False,
+        metrics: Collection[str] = DAILY_METRICS,
+        *,
+        project_google_summaries: bool = False,
     ):
         self.include_source_deleted = include_source_deleted
         self.metrics = metrics
+        self.project_google_summaries = project_google_summaries
         self.any_superseded = or_(
             held_elsewhere(RawHealthData.id),
             and_(

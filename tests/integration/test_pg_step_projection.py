@@ -14,20 +14,27 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from derived_records import BAND, PHONE, T0, raw_mutation, snapshot, steps, store
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 from test_heart_corrections import heart
 
+from app.core.config import Settings
+from app.core.providers import GOOGLE
 from app.models.health import Steps
 from app.models.identity_tables import RawHealthDataSupersession
 from app.models.state import RawHealthData
 from app.models.step_projection import StepHour, StepPending, StepProjectionState
+from app.services.dashboard_views.active_readers import CORE, ArchiveSelection
 from app.services.dashboard_views.dashboard import dashboard_data
+from app.services.dashboard_views.selected_read import SelectedReadRequest, selected_days
+from app.services.identities import Policy
 from app.services.interpretation import google_daily_readers as reader
 from app.services.interpretation import google_step_packets
+from app.services.providers import active_archives
 from app.services.readers import (
     CalendarRead,
     DashboardSources,
     daily_window,
+    digest,
     step_maintenance,
     step_packets,
 )
@@ -358,8 +365,9 @@ async def test_packets_equal_raw_reads_through_corrections_and_eligibility(pg_se
 
 
 @pytest.mark.parametrize("zone", ["Europe/Brussels", "America/New_York"])
+@pytest.mark.parametrize("include_selected_sources", [False, True])
 async def test_dashboard_and_bounds_are_byte_identical_and_read_packets(
-    pg_sessions, monkeypatch, zone
+    pg_sessions, monkeypatch, zone, include_selected_sources
 ):
     rng = random.Random(zone)
     await archive(pg_sessions, rng)
@@ -367,7 +375,11 @@ async def test_dashboard_and_bounds_are_byte_identical_and_read_packets(
     query = DashboardQuery(today, 7, zone)
     async with pg_sessions() as session:
         expected = json.dumps(
-            await dashboard_data(session, query=query), sort_keys=True, default=str
+            await dashboard_data(
+                session, query=query, include_selected_sources=include_selected_sources
+            ),
+            sort_keys=True,
+            default=str,
         )
         bounds = await reader._full_step_bounds(session, today, ZoneInfo(zone))
     await fill(pg_sessions)
@@ -380,10 +392,58 @@ async def test_dashboard_and_bounds_are_byte_identical_and_read_packets(
 
     monkeypatch.setattr(google_step_packets, "packed_documents", counted)
     async with pg_sessions() as session:
-        found = json.dumps(await dashboard_data(session, query=query), sort_keys=True, default=str)
+        found = json.dumps(
+            await dashboard_data(
+                session, query=query, include_selected_sources=include_selected_sources
+            ),
+            sort_keys=True,
+            default=str,
+        )
         assert await reader.archive_bounds(session, "steps", today, ZoneInfo(zone)) == bounds
     assert found == expected
     assert len(calls) >= 2  # the dashboard's step read and the newest bounds window
+
+
+async def test_selected_days_reads_intact_postgres_packets_in_one_statement(pg_sessions):
+    platform = " Synthetic Mix "
+    await store(
+        pg_sessions,
+        "steps",
+        steps("selected-packet", 4096, T0, T0 + QUARTER, source={"platform": platform}),
+    )
+    await fill(pg_sessions)
+    settings = Settings(_env_file=None, app_env="test", healthos_sources="none")
+    selection = ArchiveSelection(active_archives(settings)[:1], CORE)
+    zone = ZoneInfo("UTC")
+    end = T0.date()
+    calendar = CalendarRead(end, zone, DashboardSources(metrics=("steps",)))
+    engine = pg_sessions.kw["bind"].sync_engine
+    expected_alias = "OTHER." + digest("source", platform)[:16]
+    statements = []
+
+    def capture(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    for length in (1, 31):
+        statements.clear()
+        read = SelectedReadRequest(daily_window(end, length, zone), calendar, Policy(), selection)
+        async with pg_sessions() as session:
+            event.listen(engine, "before_cursor_execute", capture)
+            try:
+                result = await selected_days(session, read)
+            finally:
+                event.remove(engine, "before_cursor_execute", capture)
+
+        [statement] = statements
+        assert "google_step_hours" in statement and "google_step_projection_state" in statement
+        assert len(result.days) == length
+        assert all(day.value is None for day in result.days[:-1])
+        winner = result.days[-1]
+        assert (winner.value, winner.selected.provider, winner.selected.source) == (
+            4096,
+            GOOGLE,
+            expected_alias,
+        )
 
 
 async def test_source_deleted_and_traced_reads_stay_raw(pg_sessions, monkeypatch):
@@ -504,3 +564,49 @@ async def test_concurrent_fills_and_writes_converge(pg_sessions):
             break
     for window in windows(rng):
         await equal(pg_sessions, *window, served=False)
+
+
+async def test_daily_cutover_fills_newly_eligible_previously_empty_step_hour(pg_sessions):
+    from app.parsers.common import payload_hash
+
+    hour = T0 + HOUR
+    record = steps("newly-eligible", 0, hour, hour + QUARTER)
+    await store(pg_sessions, "steps", steps("already-packed", 4096, T0, T0 + QUARTER))
+    async with pg_sessions.begin() as writer:
+        writer.add(
+            RawHealthData(
+                data_type="steps",
+                google_data_point_id=record["name"],
+                raw_json=record,
+                payload_hash=payload_hash(record),
+                source_start_time=hour,
+                source_end_time=hour + QUARTER,
+                first_seen_at=T0,
+                last_seen_at=T0,
+            )
+        )
+    await fill(pg_sessions)
+    assert await equal(pg_sessions, T0.date(), 1, "UTC")
+    before, pending = await revisions(pg_sessions)
+    assert pending == 0
+    async with pg_sessions.begin() as writer:
+        empty = await writer.get(StepHour, hour)
+        assert empty is None or empty.samples == []
+        writer.add(
+            Steps(
+                provider=GOOGLE,
+                count=0,
+                google_data_point_id=record["name"],
+                start_time=hour,
+                end_time=hour + QUARTER,
+            )
+        )
+    dirty, pending = await revisions(pg_sessions)
+    assert pending == 0 and dirty == before | {hour: before.get(hour, 0) + 1}
+    assert not await equal(pg_sessions, T0.date(), 1, "UTC", served=False)
+    assert await step_maintenance.refresh_step_hours(pg_sessions) == 1
+    assert await equal(pg_sessions, T0.date(), 1, "UTC")
+    async with pg_sessions() as session:
+        packet = await session.get(StepHour, hour)
+        assert packet.method == "google-steps-raw/1"
+        assert [entry[1] for entry in packet.samples] == [record["name"]]

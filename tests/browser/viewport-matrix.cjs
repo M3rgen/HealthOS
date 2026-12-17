@@ -40,6 +40,7 @@ async function open(browser, viewport, routes = {}, font = null) {
     if (p === '/api/devices') return json(fx.devices);
     if (p === '/sync/status') return json(fx.syncStatus);
     if (p === '/api/settings/appearance') return json(fx.appearanceSettings);
+    if (p === '/api/dashboard/baseline') return route.fulfill(fx.baselineReply(q));
     if (/^\/(api|sync|auth|google-health)\//.test(p)) return route.fulfill({ status: 404, json: {} });
     return route.continue();
   });

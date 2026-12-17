@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
+from app.core.fit import RESERVED_TYPE_MESSAGE, reserved_extras
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 
@@ -204,6 +205,8 @@ def supported_data_types(
     extra: list[str] | None = None, enabled: list[str] | None = None
 ) -> dict[str, DataTypeSpec]:
     specs = dict(REGISTRY)
+    for name in reserved_extras(list(extra or [])):
+        raise ValueError(RESERVED_TYPE_MESSAGE.format(name=name))
     for name in extra or []:
         specs.setdefault(name, DataTypeSpec(name, RecordKind.interval, METRICS_SCOPE))
     if enabled:

@@ -56,3 +56,18 @@ def test_root_owned_status_directory_reruns_under_sudo(sandbox, tmp_path):  # no
     assert result.returncode == 0, result.stderr
     assert f"{status_dir} is writable only by root" in result.stderr
     assert calls.read_text(encoding="utf-8").strip().endswith("scripts/backup.sh")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can always write")
+def test_pinned_backup_never_reruns_under_sudo(sandbox, tmp_path):  # noqa: F811
+    status_dir = Path(sandbox["BACKUP_STATUS_HOST_DIR"])
+    status_dir.mkdir(mode=0o500)
+    calls = fake_sudo(sandbox, tmp_path)
+    try:
+        result = run("backup.sh", sandbox, "--pinned-handoff")
+    finally:
+        status_dir.chmod(0o700)
+    assert result.returncode == 1
+    assert "pinned recovery backup stopped" in result.stderr
+    assert not calls.exists()
+    assert not Path(sandbox["FAKE_DOCKER_LOG"]).exists()

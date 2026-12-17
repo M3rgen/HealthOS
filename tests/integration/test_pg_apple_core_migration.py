@@ -9,7 +9,7 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
-from sqlalchemy import MetaData, Table, create_engine, inspect
+from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 from support.apple_migration import (
     BRIDGE,
@@ -23,7 +23,13 @@ from support.apple_migration import (
     set_stamp,
     upgrade_snapshot,
 )
-from support.migration_chain import APPLE_CORE, APPLE_TABLES, HEAD, PLUGIN_SENDING
+from support.migration_chain import (
+    APPLE_CORE,
+    APPLE_PACKAGE_TABLES,
+    APPLE_TABLES,
+    HEAD,
+    PLUGIN_SENDING,
+)
 from support.pg_client import _Client
 from support.pg_client import client_tools as client_tools
 
@@ -39,14 +45,38 @@ def engine(database_url):
         engine.dispose()
 
 
+def relation_objects(connection, tables):
+    return connection.execute(
+        text("""
+            SELECT c.oid, c.relname, t.oid, t.tgname, t.tgenabled, pg_get_triggerdef(t.oid)
+            FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            LEFT JOIN pg_trigger AS t ON t.tgrelid = c.oid AND NOT t.tgisinternal
+            WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname::text = ANY(:tables)
+            ORDER BY c.relname, t.tgname
+        """),
+        {"tables": sorted(tables)},
+    ).all()
+
+
 def archive_objects(connection):
-    return connection.exec_driver_sql("""
-        SELECT c.oid, c.relname, t.oid, t.tgname, t.tgenabled, pg_get_triggerdef(t.oid)
-        FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
-        LEFT JOIN pg_trigger AS t ON t.tgrelid = c.oid AND NOT t.tgisinternal
-        WHERE n.nspname = 'public' AND starts_with(c.relname, 'apple_')
-        ORDER BY c.relname, t.tgname
-    """).all()
+    return relation_objects(connection, APPLE_TABLES)
+
+
+def assert_adopted_archive(connection, before):
+    found = archive_objects(connection)
+    assert [row for row in found if row.tgname != "derived_apple_raw_records_insert"] == before
+    assert [(row.relname, row.tgname, row.tgenabled) for row in found if row not in before] == [
+        ("apple_raw_records", "derived_apple_raw_records_insert", "A")
+    ]
+
+
+def assert_package_guards(connection):
+    objects = relation_objects(connection, APPLE_PACKAGE_TABLES)
+    assert [(row.relname, row.tgname, row.tgenabled) for row in objects] == [
+        (table, f"{table}_{guard}", "A")
+        for table in sorted(APPLE_PACKAGE_TABLES)
+        for guard in ("append_only", "no_truncate")
+    ]
 
 
 def revision(connection):
@@ -73,7 +103,7 @@ def restore_archive(client: _Client, path: Path) -> None:
             "--format=custom",
             "--file",
             archive,
-            "--table=public.apple_*",
+            *(f"--table=public.{table}" for table in sorted(APPLE_TABLES)),
             timeout=30,
         )
         client.run(
@@ -115,7 +145,8 @@ def test_pg_logically_restored_archive_is_adopted_in_place(
     with engine.connect() as connection:
         assert revision(connection) == HEAD
         assert rows_snapshot(connection) == before
-        assert archive_objects(connection) == restored_objects
+        assert_adopted_archive(connection, restored_objects)
+        assert_package_guards(connection)
 
 
 @pytest.mark.parametrize(
@@ -204,7 +235,8 @@ def test_pg_intact_archive_adopts_from_earlier_core_stamps(engine, alembic_confi
     with engine.connect() as connection:
         assert revision(connection) == HEAD
         assert rows_snapshot(connection) == before
-        assert archive_objects(connection) == objects
+        assert_adopted_archive(connection, objects)
+        assert_package_guards(connection)
 
 
 def test_pg_upgrade_to_older_target_does_not_preflight_archive(engine, alembic_config):
@@ -303,7 +335,8 @@ def test_pg_historical_apple_stamp_upgrades_in_place(engine, alembic_config, leg
     with engine.connect() as connection:
         assert revision(connection) == HEAD
         assert rows_snapshot(connection) == before
-        assert archive_objects(connection) == objects
+        assert_adopted_archive(connection, objects)
+        assert_package_guards(connection)
 
 
 @pytest.mark.parametrize(

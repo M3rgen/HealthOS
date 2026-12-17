@@ -1,14 +1,46 @@
 """Read a step measurement from its current payload, never a retained normalized row."""
 
 from datetime import datetime
+from decimal import Decimal
+from typing import Literal, overload
 
-from app.core.normalization import first_number
 from app.core.records import RecordType
-from app.parsers.common import number, payload_for, temporal
-from app.services.shared import finite_number
+from app.parsers.common import payload_for, temporal
+from app.parsers.google_daily import daily_steps
 
 
-def read_current_steps(record: dict) -> tuple[datetime, datetime, float] | None:
+@overload
+def read_current_steps(
+    record: dict, exact: Literal[False] = False
+) -> tuple[datetime, datetime, float] | None: ...
+
+
+@overload
+def read_current_steps(
+    record: dict, exact: Literal[True]
+) -> tuple[datetime, datetime, Decimal] | None: ...
+
+
+def read_current_steps(
+    record: dict, exact: bool = False
+) -> tuple[datetime, datetime, Decimal | float] | None:
+    measured = read_exact_current_steps(record)
+    if exact or measured is None:
+        return measured
+    left, right, count = measured
+    return left, right, float(count) if count else 0.0
+
+
+def read_exact_current_steps(record: dict) -> tuple[datetime, datetime, Decimal] | None:
+    left, right, count, _ = read_exact_current_steps_with_field(record)
+    if count is None or left is None or right is None or right <= left:
+        return None
+    return left, right, count
+
+
+def read_exact_current_steps_with_field(
+    record: dict,
+) -> tuple[datetime | None, datetime | None, Decimal | None, str | None]:
     """Use normalization's field aliases and time parser, preserving measured zero.
 
     A correction that cannot normalize deliberately leaves the old Steps row in place.
@@ -17,15 +49,6 @@ def read_current_steps(record: dict) -> tuple[datetime, datetime, float] | None:
     caller's query; this function only establishes whether a measurement exists.
     """
     spec = RecordType("steps")
-    parsed = first_number(payload_for(spec, record), ("count", "countSum", "steps"), parse=number)
-    # Check the source Decimal before float conversion and independently of the
-    # retained SQL count. Signed zero is valid; negative aliases never fall through.
-    if parsed is None or not parsed.is_finite():
-        return None
-    if parsed < 0:
-        return None
-    count = finite_number(parsed)
+    field, count = daily_steps(payload_for(spec, record))
     left, right, _ = temporal(spec, record)
-    if count is None or left is None or right is None or right <= left:
-        return None
-    return left, right, count
+    return left, right, count, field

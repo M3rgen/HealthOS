@@ -48,6 +48,7 @@ class PluginCommands:
     active_operator: Callable[[str], AbstractAsyncContextManager[PluginOperator]] | None = None
     history: Callable[[], AbstractAsyncContextManager[MetricHistoryStore]] | None = None
     status_reader: Callable[[str], Awaitable[Mapping[str, object]]] | None = None
+    umay_catalog: Callable[[], Awaitable[tuple[bytes, str]]] | None = None
 
     def for_plugin(
         self, owner: str
@@ -358,6 +359,22 @@ def metric_history(
         target = (plugin_id(plugin), safe_name(metric, LOCAL_ID, "invalid_metric_id"))
         request = HistoryRequest.from_context(ctx, target, owner, limit, output_format=format)
         operate(service(), lambda store: emit_history(store, request, typer.echo))
+
+
+@plugin_app.command("umay-catalog")
+def umay_catalog(ctx: typer.Context) -> None:
+    """Print the active plugins' Umay tool catalog; its SHA-256 goes to stderr.
+
+    Etkin eklentilerin Umay araç kataloğunu yazar; SHA-256 özeti standart hataya gider.
+    """
+    with diagnostic():
+        reader = dependencies(ctx).umay_catalog
+        if reader is None:
+            raise PluginCommandError("plugin_runtime_unavailable", 1)
+        encoded, digest = operate(reader, lambda read: read())
+        # The exact bytes the bridge pins: redirect stdout to the catalog file unchanged.
+        typer.echo(encoded, nl=False)
+        typer.echo(f"sha256={digest}", err=True)
 
 
 def repair(ctx: typer.Context, plugin: str, action: Literal["disable", "remove"]) -> None:

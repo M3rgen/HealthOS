@@ -1,4 +1,4 @@
-"""PostgreSQL side of review 7 (lane AC): the concurrent index build is never cancelled by a
+"""PostgreSQL side of review 7: the concurrent index build is never cancelled by a
 statement timeout, and a deferral whose row a writer held stays open. Synthetic data only."""
 
 from __future__ import annotations

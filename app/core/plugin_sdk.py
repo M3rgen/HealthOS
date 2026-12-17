@@ -97,6 +97,7 @@ from app.core.plugin_types import (
 from app.core.plugin_types import DailyReaderMetric as _DailyReaderMetric
 
 __all__ = [
+    "ApprovedReadTool",
     "Archive",
     "ArchiveBatch",
     "ArchiveBounds",
@@ -178,6 +179,8 @@ __all__ = [
     "ProjectionValues",
     "PublicReceiver",
     "RawRecord",
+    "ReadToolArchive",
+    "ReadToolContext",
     "ReadWindow",
     "Readers",
     "RecordReceipt",
@@ -289,7 +292,18 @@ class ArchiveBatch(Protocol):
     ) -> None: ...
 
 
-class Archive(Protocol):
+class ReadToolArchive(Protocol):
+    async def daily(self, kind: str, *, window: ReadWindow) -> Sequence[DailyRead]: ...
+    async def query(
+        self,
+        kind: str,
+        *,
+        window: ReadWindow,
+        limit: int = 50_000,
+    ) -> Sequence[JsonObject]: ...
+
+
+class Archive(ReadToolArchive, Protocol):
     async def append_payload(
         self,
         body: bytes,
@@ -310,14 +324,6 @@ class Archive(Protocol):
     def batch(
         self, *, transaction: Transaction | None = None
     ) -> AbstractAsyncContextManager[ArchiveBatch]: ...
-    async def daily(self, kind: str, *, window: ReadWindow) -> Sequence[DailyRead]: ...
-    async def query(
-        self,
-        kind: str,
-        *,
-        window: ReadWindow,
-        limit: int = 50_000,
-    ) -> Sequence[JsonObject]: ...
     def replay(
         self, kind: str, *, since: str, transaction: Transaction, page_size: int = 5000
     ) -> AsyncIterator[Sequence[ArchivedRecord]]: ...
@@ -409,7 +415,7 @@ class Health(Protocol):
     ) -> Page[Day]: ...
 
     async def sleep_sessions(
-        self, *, window: CivilWindow, contract_version: int = 1
+        self, *, window: CivilWindow, contract_version: int = 1, include_roles: bool = False
     ) -> Page[Sleep]: ...
 
     async def coverage(
@@ -452,6 +458,35 @@ class HealthCallContext(_CallFields, Protocol):
 
     health: Health
     metrics: HealthMetrics
+
+
+class ReadSourceHttp(Protocol):
+    async def request(self, method: Literal["GET"], url: str) -> HttpResponse: ...
+
+
+class ApprovedReadRoute(Protocol):
+    """Additional fields on a GET route admitted with an approved source."""
+
+    read_source_url: str | None
+    http: ReadSourceHttp
+
+
+class ReadToolContext(Protocol):
+    """Context for a read-effect Umay tool. DB transactions are read-only."""
+
+    plugin_id: PluginId
+    settings: Mapping[str, JsonValue]
+    archive: ReadToolArchive
+    db: Database
+    work: ManagedWork
+    health: Health
+
+
+class ApprovedReadTool(ReadToolContext, Protocol):
+    """Read tool context when the installed release has an active source grant."""
+
+    read_source_url: str
+    http: ReadSourceHttp
 
 
 @dataclass(frozen=True)
@@ -714,6 +749,20 @@ def validate_registrations(
         fail("missing_declared_registration")
     if any(("webhooks", handler) not in seen for handler in public_handlers):
         fail("missing_public_receiver_registration")
+    validate_read_source_registration(manifest, registrations)
+
+
+def validate_read_source_registration(
+    manifest: Manifest, registrations: Sequence[Registration]
+) -> None:
+    from app.core.plugin_validation import fail
+
+    if (
+        "read_source" in manifest
+        and "routes" not in manifest["extensions"]
+        and not any(reg.kind == "umay_tools" and reg.effect == "read" for reg in registrations)
+    ):
+        fail("read_source_permissions")
 
 
 def resolve_source_binding(

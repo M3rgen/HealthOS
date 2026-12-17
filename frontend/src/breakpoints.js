@@ -1,6 +1,7 @@
 // Shared width thresholds, in em so browser font preferences move CSS and JS together.
 // css-breakpoints.js expands bp(name) in media queries before Vite compiles the CSS.
 export const widths = /** @type {const} */ ({
+  w160: '10em',
   w319: '19.9375em',
   w320: '20em',
   w360: '22.5em',

@@ -22,6 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
+from app.db.engine import ASYNCPG_SERVER_SETTINGS
 
 BACKEND = os.environ.get("HEALTHOS_TEST_BACKEND", "sqlite")
 # A server time zone other than UTC proves the application never relies on it.
@@ -36,6 +37,7 @@ SQLITE_SHAPED = {
     "freezes SQLite's bytes; PostgreSQL gives the same values with Z and jsonb key order": (
         "test_frozen_http_json",
         "test_frozen_dashboard_and_canonical_json",
+        "test_archive_frozen_parent_wire",
     ),
     "exercises a SQLite trigger; PostgreSQL's are covered in tests/integration": (
         "test_identity_tables_are_append_only_on_sqlite",
@@ -43,6 +45,17 @@ SQLITE_SHAPED = {
         "test_verify_reports_a_missing_identity_guard",
         "test_flag_events_and_measurements_refuse_update_and_delete",
         "test_verify_checks_the_flag_guards",
+        "test_sleep_choice_events_refuse_update_and_delete",
+        "test_apple_package_tables_refuse_update_and_delete",
+        "test_context_journal_tables_refuse_update_and_delete",
+        "test_verify_checks_the_context_journal_guards",
+        "test_independent_connection_cannot_replace_journal_rows",
+        "test_independent_connection_cannot_replace_append_only_rows",
+        "test_sqlite_replacement_guard_round_trip",
+        "test_sqlite_plugin_replacement_guard_round_trip",
+        "test_database_refuses_fractional_offset_minutes",
+        "test_verify_package_guard_error_omits_member_names_and_digest",
+        "test_verify_checks_the_sleep_choice_guards",
         "test_responses_and_events_are_append_only",
         "test_verify_reports_a_redefined_sqlite_guard",
         "test_history_rows_are_append_only",
@@ -65,10 +78,36 @@ SQLITE_SHAPED = {
         "test_identity_failure_keeps_source_metadata_out_of_logs_state_and_results",
         "test_change_during_calculation_is_refused_instead_of_mixing_snapshots",
     ),
+    "exercises SQLite migration transactions with a PostgreSQL counterpart in tests/integration": (
+        "test_sqlite_apple_package_downgrade",
+        "test_receipt_no_updates_or_nonempty_downgrade",
+        "test_receipt_source_version_characters",
+        "test_receipt_source_version_check_is_validator_superset",
+        "test_empty_receipt_downgrade_holds_writer_reservation",
+        "test_receipt_downgrade_reserves_writes_in_open_transaction",
+        "test_receipt_downgrade_refuses_offline",
+        "test_multistep_downgrade_can_stop_at_apple_packages",
+        "test_model_and_migrated_tables_have_one_class",
+        "test_sqlite_read_source_upgrade_and_empty_downgrade_preserve_guards",
+        "test_sqlite_read_source_nonempty_refuses_before_any_drop",
+        "test_sqlite_selected_dirty_restores_previous_guards",
+        "test_sqlite_selected_inputs_restore_0058_guards",
+        "test_daily_0063_upgrade_invalidate_downgrade",
+        "test_sqlite_civil_index_upgrade_downgrade_reupgrade",
+        "test_sqlite_selected_keys_expire_after_downgrade_and_changed_input",
+        "test_sqlite_schema_preservation_rejects_missing_selected_trigger",
+    ),
     "counts SQL statements, which PostgreSQL's plan settings change": (
+        "test_cold_daily_statement_counts_by_stage",
         "test_history_archive_date_conversion_overflow",
         "test_a_page_records_its_sightings_last_with_few_statements",
         "test_sqlite_large_reads_keep_pairs_order_latest_and_global_flag_budget",
+    ),
+    "substitutes a SQLite query for the real PostgreSQL packet reader": (
+        "test_untraced_selection_keeps_packet_query_count",
+    ),
+    "damages the SQLite civil-day extractor; tests/integration damages PostgreSQL's real one": (
+        "test_keys_a_damaged_extractor_missed_are_reported",
     ),
     "compares SQLite's naive timestamps or seeds rows a migration already wrote": (
         "test_sightings_keep_their_label_and_source",
@@ -78,6 +117,12 @@ SQLITE_SHAPED = {
     ),
     "stores 1e309, which only SQLite keeps; NUMERIC(12,4) refuses it at insert": (
         "test_profile_conversions_keep_latest_missing_value_and_zero",
+    ),
+    "stores U+0000 in a JSON string, which PostgreSQL's jsonb refuses at insert": (
+        "test_legacy_mapping_refuses_historical_text",
+    ),
+    "stores bare JSON numbers with exponents outside PostgreSQL's numeric range": (
+        "test_garmin_bare_negative_leaf",
     ),
 }
 _SHAPED_NAMES = frozenset(name for names in SQLITE_SHAPED.values() for name in names)
@@ -172,7 +217,11 @@ async def postgres_sessions() -> AsyncIterator[async_sessionmaker]:
         url = _server().set(drivername="postgresql+asyncpg", database=name)
         engine = create_async_engine(
             url,
-            connect_args={"server_settings": {"TimeZone": SESSION_TIME_ZONE}},
+            # The application's own session settings (JIT off), as its engine sends them. With
+            # JIT on, the server compiles each wide reader statement for seconds to read a few rows.
+            connect_args={
+                "server_settings": {"TimeZone": SESSION_TIME_ZONE, **ASYNCPG_SERVER_SETTINGS}
+            },
         )
         try:
             yield async_sessionmaker(engine, expire_on_commit=False)

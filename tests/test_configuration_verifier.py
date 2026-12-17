@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,9 @@ from scripts.verify_configuration import (
     check_compose_runtime,
     check_documentation_links,
     check_environment,
+    check_plugin_registry_overlay,
+    check_read_source_ca_overlay,
+    check_read_source_overlay,
     check_repository,
     check_service_hardening,
     heading_anchors,
@@ -167,6 +171,184 @@ def test_hardened_compose_and_development_override_pass(compose_models):
         assert check_service_hardening(name, merged) == []
 
 
+@pytest.mark.parametrize("change", ["base_enabled", "missing_path", "writable", "create_host"])
+def test_read_source_overlay_requires_an_opt_in_read_only_inventory(compose_models, change):
+    base, _ = compose_models
+    setting = "HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY"
+    path = Path(__file__).resolve().parents[1] / "docker-compose.read-source.yml"
+    overlay = yaml.safe_load(path.read_text())
+    assert check_read_source_overlay(base, overlay) == []
+    app = overlay["services"]["app"]
+    if change == "base_enabled":
+        base["services"]["app"]["environment"][setting] = app["environment"][setting]
+    elif change == "missing_path":
+        del app["environment"][setting]
+    elif change == "writable":
+        app["volumes"][0]["read_only"] = False
+    else:
+        app["volumes"][0]["bind"]["create_host_path"] = True
+    assert check_read_source_overlay(base, overlay)
+
+
+@pytest.mark.parametrize(
+    "change", ["base_enabled", "missing_path", "writable", "create_host", "other_service"]
+)
+def test_read_source_ca_overlay_is_an_opt_in_read_only_app_file(compose_models, change):
+    base, _ = compose_models
+    setting = "HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE"
+    path = Path(__file__).resolve().parents[1] / "docker-compose.read-source-ca.yml"
+    overlay = yaml.safe_load(path.read_text())
+    assert check_read_source_ca_overlay(base, overlay) == []
+    app = overlay["services"]["app"]
+    if change == "base_enabled":
+        base["services"]["app"]["environment"][setting] = app["environment"][setting]
+    elif change == "missing_path":
+        del app["environment"][setting]
+    elif change == "writable":
+        app["volumes"][0]["read_only"] = False
+    elif change == "create_host":
+        app["volumes"][0]["bind"]["create_host_path"] = True
+    else:
+        overlay["services"]["plugin-migrations"] = {"environment": dict(app["environment"])}
+    assert check_read_source_ca_overlay(base, overlay)
+
+
+@pytest.mark.parametrize(
+    "change", ["one_service", "writable", "create_host", "other_origin", "base_mount"]
+)
+def test_plugin_registry_overlay_mounts_one_read_only_origin(compose_models, change):
+    base, _ = compose_models
+    path = Path(__file__).resolve().parents[1] / "docker-compose.plugin-registry.yml"
+    overlay = yaml.safe_load(path.read_text())
+    assert check_plugin_registry_overlay(base, overlay) == []
+    services = overlay["services"]
+    if change == "one_service":
+        del services["plugin-migrations"]
+    elif change == "writable":
+        services["plugin-migrations"]["volumes"][0]["read_only"] = False
+    elif change == "create_host":
+        services["app"]["volumes"][0]["bind"]["create_host_path"] = True
+    elif change == "other_origin":
+        services["app"]["environment"]["HEALTHOS_PLUGIN_REGISTRY"] = "/srv/other-registry"
+    else:
+        base["services"]["app"].setdefault("volumes", []).append(
+            dict(services["app"]["volumes"][0])
+        )
+    assert check_plugin_registry_overlay(base, overlay)
+
+
+def test_plugin_registry_environment_needs_a_safe_directory(tmp_path):
+    from scripts.verify_configuration import check_plugin_registry
+
+    host = "HEALTHOS_PLUGIN_REGISTRY_HOST_DIR"
+    selected = "COMPOSE_FILE=docker-compose.yml:docker-compose.plugin-registry.yml"
+    root = tmp_path / "registry"
+    root.mkdir(mode=0o755)
+    (root / "archives").mkdir(mode=0o755)
+
+    def errors(*lines):
+        path = _read_source_ca_env(tmp_path, lines)
+        found = check_plugin_registry(parse_env(path))
+        assert set(found) <= set(check_environment(path))
+        return found
+
+    from scripts.verify_configuration import parse_env
+
+    assert errors(selected) == [f"{host}: missing or empty"]
+    assert errors(selected, f"{host}=registry") == [f"{host}: must be an absolute path"]
+    assert errors(selected, f"{host}={root}") == [f"{host}: index.json is missing or unreadable"]
+    (root / "index.json").write_text("{}")
+    (root / "index.json").chmod(0o644)
+    assert errors(selected, f"{host}={root}") == []
+    root.chmod(0o777)
+    assert errors(selected, f"{host}={root}")
+    root.chmod(0o755)
+    (root / "index.json").chmod(0o666)
+    assert errors(selected, f"{host}={root}")
+    (root / "index.json").chmod(0o644)
+    link = tmp_path / "linked-registry"
+    link.symlink_to(root)
+    assert errors(selected, f"{host}={link}")
+    assert errors("COMPOSE_FILE=docker-compose.yml", f"{host}={root}") == [
+        f"{host}: select docker-compose.plugin-registry.yml or remove it"
+    ]
+    assert errors("COMPOSE_FILE=docker-compose.yml") == []
+
+
+def _read_source_ca_env(tmp_path, lines):
+    path = tmp_path / "deployment.env"
+    path.write_text("HEALTHOS_SOURCES=none\n" + "".join(f"{line}\n" for line in lines))
+    return path
+
+
+def _synthetic_ca(tmp_path, *, mode=0o644):
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic verifier CA")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path / "synthetic-ca.pem"
+    path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    path.chmod(mode)
+    return path
+
+
+def test_read_source_ca_environment_is_checked_and_named(tmp_path, capsys, monkeypatch):
+    from scripts import verify_configuration
+    from scripts.verify_configuration import parse_env, read_source_ca
+
+    host = "HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE"
+    both = "COMPOSE_FILE=docker-compose.yml:docker-compose.read-source.yml:"
+    overlay = "docker-compose.read-source-ca.yml"
+    ca = _synthetic_ca(tmp_path)
+    # The test runner plays the app's UID here; owner refusal is tested separately.
+    monkeypatch.setattr(verify_configuration, "APP_UID", os.geteuid())
+
+    def errors(*lines):
+        path = _read_source_ca_env(tmp_path, lines)
+        found = read_source_ca(parse_env(path))[0]
+        assert set(found) <= set(check_environment(path))
+        return found
+
+    assert errors(both + overlay) == [f"{host}: missing or empty"]
+    assert errors(f"COMPOSE_FILE=docker-compose.yml:{overlay}", f"{host}={ca}") == [
+        f"{overlay}: select docker-compose.read-source.yml as well"
+    ]
+    assert errors(both.rstrip(":"), f"{host}={ca}") == [f"{host}: select {overlay} or remove it"]
+    ca.chmod(0o666)
+    assert errors(both + overlay, f"{host}={ca}") == [f"{host}: read_source_ca_writable"]
+    ca.chmod(0o644)
+    assert errors(both + overlay, f"{host}={ca}") == []
+    assert errors(f"HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE={tmp_path / 'absent.pem'}") == [
+        "HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE: read_source_ca_missing"
+    ]
+    assert errors(both.rstrip(":")) == []
+    complete = _read_source_ca_env(tmp_path, [both + overlay, f"{host}={ca}"])
+    # Production settings are checked elsewhere; here only the notice of an accepted file.
+    monkeypatch.setattr(verify_configuration, "REQUIRED_PRODUCTION", set())
+    monkeypatch.setattr("sys.argv", ["verify_configuration.py", "--env-file", str(complete)])
+    assert verify_configuration.main() == 0
+    out = capsys.readouterr().out
+    assert f"NOTICE: {host}: 1 CA certificate(s), sha256 " in out
+    assert "approved plugin read sources only" in out
+
+
 @pytest.mark.parametrize("name", ["app", "postgres"])
 @pytest.mark.parametrize(
     ("field", "value", "reason"),
@@ -308,3 +490,194 @@ def test_apple_import_env_limits_are_checked_by_name(tmp_path, name, value):
     errors = check_environment(path)
     assert f"{name}: must be a byte count from 1 MiB through 64 GiB" in errors
     assert not any(f"={value}" in line for line in errors)
+
+
+def _ca_env(tmp_path, ca, *, overlay=True):
+    both = "COMPOSE_FILE=docker-compose.yml:docker-compose.read-source.yml"
+    if overlay:
+        return _read_source_ca_env(
+            tmp_path,
+            [
+                both + ":docker-compose.read-source-ca.yml",
+                f"HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE={ca}",
+            ],
+        )
+    return _read_source_ca_env(tmp_path, [f"HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE={ca}"])
+
+
+def test_verifier_applies_the_app_owner_rule_to_the_compose_file(tmp_path):
+    """Follow-up 1: a host file the container app would refuse is not reported as trusted."""
+    from support.foreign_owner import owned_by_another_user
+
+    from scripts.verify_configuration import APP_UID, parse_env, read_source_ca
+
+    ca = _synthetic_ca(tmp_path)
+    # Run as root, the operator's file is root's, which the image trusts: another user's here.
+    with owned_by_another_user(ca):
+        assert os.stat(ca).st_uid not in {0, APP_UID}
+        errors, notices = read_source_ca(parse_env(_ca_env(tmp_path, ca)))
+    assert (errors, notices) == (
+        ["HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE: read_source_ca_owner"],
+        [],
+    )
+    assert os.stat(ca).st_uid == os.geteuid()
+    # Without Compose the app runs as the operator, so the operator's own file is accepted.
+    errors, notices = read_source_ca(parse_env(_ca_env(tmp_path, ca, overlay=False)))
+    assert errors == [] and len(notices) == 1
+
+
+def test_verifier_and_app_share_one_owner_rule():
+    """The rule lives in plugin_read_trust; the verifier's UID is the image's runtime UID."""
+    import inspect
+    import re
+
+    from app.core import plugin_read_trust
+    from scripts import verify_configuration
+
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+    image_uid = int(re.search(r"useradd [^\n]*--uid (\d+)", dockerfile).group(1))
+    assert verify_configuration.APP_UID == image_uid
+    assert plugin_read_trust.trusted_owners(image_uid) == {0, image_uid}
+    # The verifier never builds its own owner set; it names the reader and the loader decides.
+    verifier = inspect.getsource(verify_configuration.read_source_ca)
+    assert "runtime_uid=reader" in verifier and "owners" not in verifier
+    assert "trusted_owners(" in inspect.getsource(plugin_read_trust.read_source_trust)
+
+
+@pytest.mark.parametrize("kind", ["expired", "intermediate"])
+def test_verifier_refuses_files_that_can_never_verify(tmp_path, monkeypatch, kind):
+    """Follow-up 2: an expired CA, or an intermediate without its root, is a named refusal."""
+    from scripts import verify_configuration
+    from scripts.verify_configuration import parse_env, read_source_ca
+    from tests.test_plugin_read_source_ca import authority, ca_file
+
+    monkeypatch.setattr(verify_configuration, "APP_UID", os.geteuid())
+    if kind == "expired":
+        pem, code = authority("Synthetic expired CA", expired=True).pem, "read_source_ca_expired"
+    else:
+        root = authority("Synthetic root CA")
+        pem = authority("Synthetic intermediate CA", issuer=root).pem
+        code = "read_source_ca_no_root"
+    errors, notices = read_source_ca(parse_env(_ca_env(tmp_path, ca_file(tmp_path, pem))))
+    assert (errors, notices) == ([f"HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE: {code}"], [])
+
+
+def _as_root(monkeypatch, gid=0):
+    """Report every inode as root-owned with group `gid`, as a privileged checker sees it."""
+    real_fstat, real_lstat = os.fstat, os.lstat
+
+    def rooted(info):
+        return os.stat_result((info.st_mode, *info[1:4], 0, gid, *info[6:]))
+
+    monkeypatch.setattr("app.core.plugin_read_trust.os.fstat", lambda fd: rooted(real_fstat(fd)))
+    monkeypatch.setattr(
+        "app.core.plugin_read_trust.os.lstat", lambda *a, **k: rooted(real_lstat(*a, **k))
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "gid", "accepted"),
+    [(0o644, 0, True), (0o640, 10001, True), (0o600, 0, False), (0o640, 0, False)],
+)
+def test_verifier_judges_the_app_users_access_not_its_own(
+    tmp_path, monkeypatch, mode, gid, accepted
+):
+    """Review A class 2: a root checker reads a root:root 0600 CA that UID 10001 cannot."""
+    from scripts.verify_configuration import parse_env, read_source_ca
+
+    ca = _synthetic_ca(tmp_path, mode=mode)
+    _as_root(monkeypatch, gid)
+    errors, notices = read_source_ca(parse_env(_ca_env(tmp_path, ca)))
+    if accepted:
+        assert errors == [] and len(notices) == 1
+    else:
+        assert (errors, notices) == (
+            ["HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE: read_source_ca_unreadable_by_reader"],
+            [],
+        )
+
+
+def test_a_root_checker_without_compose_says_the_apps_access_is_unverified(tmp_path, monkeypatch):
+    from scripts.verify_configuration import parse_env, read_source_ca
+
+    ca = _synthetic_ca(tmp_path)
+    _as_root(monkeypatch)
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    errors, notices = read_source_ca(parse_env(_ca_env(tmp_path, ca, overlay=False)))
+    assert errors == []
+    assert notices[0].endswith("read access for the app's own user is unverified")
+
+
+@pytest.mark.parametrize(
+    ("directory", "index", "readable"),
+    [
+        (0o755, 0o644, True),
+        (0o700, 0o600, False),
+        (0o755, 0o600, False),
+        (0o750, 0o640, False),
+        (0o711, 0o644, False),
+    ],
+)
+def test_plugin_registry_must_be_readable_by_both_services(tmp_path, directory, index, readable):
+    """Review A class 2: neither UID 10001 nor 10002 reads a 0700 registry or a 0600 index."""
+    from scripts.verify_configuration import check_plugin_registry
+
+    if os.geteuid() in {10001, 10002}:
+        pytest.skip("the runner is one of the service users; the other bits decide nothing")
+    root = tmp_path / "example-label"
+    root.mkdir()
+    (root / "index.json").write_text("{}")
+    (root / "index.json").chmod(index)
+    root.chmod(directory)
+    values = {
+        "COMPOSE_FILE": "docker-compose.yml:docker-compose.plugin-registry.yml",
+        "HEALTHOS_PLUGIN_REGISTRY_HOST_DIR": str(root),
+    }
+    found = check_plugin_registry(values)
+    root.chmod(0o755)
+    if readable:
+        assert found == []
+    else:
+        # The configured directory name is the operator's own: no message repeats it.
+        assert "example-label" not in "".join(found)
+        name = "registry directory" if directory != 0o755 else "index.json"
+        assert found == [
+            f"HEALTHOS_PLUGIN_REGISTRY_HOST_DIR: {name} must be readable by UIDs 10001 and 10002"
+        ]
+
+
+def test_one_verifier_run_reads_the_ca_once_and_reports_that_read(tmp_path, capsys, monkeypatch):
+    """Review A class 2: the notice and the errors come from one check, not a second read."""
+    from app.core.plugin_read_trust import ReadSourceTrustError
+    from scripts import verify_configuration
+
+    ca = _synthetic_ca(tmp_path)
+    real = verify_configuration.read_source_trust
+    calls = []
+
+    def first_read_only(path, **options):
+        calls.append(path)
+        if len(calls) > 1:
+            # A file replaced by a missing one between two reads.
+            raise ReadSourceTrustError("read_source_ca_missing")
+        return real(path, **options)
+
+    monkeypatch.setattr(verify_configuration, "read_source_trust", first_read_only)
+    monkeypatch.setattr(verify_configuration, "REQUIRED_PRODUCTION", set())
+    env = _ca_env(tmp_path, ca, overlay=False)
+    monkeypatch.setattr("sys.argv", ["verify_configuration.py", "--env-file", str(env)])
+    assert verify_configuration.main() == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 1
+    assert "NOTICE: HEALTHOS_PLUGIN_READ_SOURCE_CA_FILE: 1 CA certificate(s)" in out
+    assert "ERROR" not in out
+
+
+def test_environment_check_refuses_an_extra_type_the_fit_path_reserves(tmp_path: Path):
+    path = tmp_path / "deployment.env"
+    path.write_text("EXTRA_DATA_TYPES=test-distance,garmin-fit-file\n", encoding="utf-8")
+    errors = check_environment(path)
+    assert any(
+        error.startswith("EXTRA_DATA_TYPES: garmin-fit-file is reserved") for error in errors
+    )
+    assert not any("test-distance" in error for error in errors)

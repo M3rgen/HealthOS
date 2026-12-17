@@ -450,7 +450,9 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     background var(--dur-fast);
 }
 #profile-sex:hover,
-#profile-sex[aria-expanded="true"] {
+#profile-sex[aria-expanded="true"],
+#figure-pose:hover,
+#figure-pose[aria-expanded="true"] {
   color: var(--amber);
   background: var(--amber-soft);
 }
@@ -469,7 +471,28 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   width: 14px;
   height: 14px;
 }
-#profile-sex-menu {
+/* The figure's pose: a round button in the figure's top corner, over the canvas, so it takes no
+   height from the figure (pose-picker.js). Its menu is the sex menu's. */
+#figure-pose {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+}
+#figure-pose svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.profile-sex-menu {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -482,7 +505,7 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   background: var(--surface-2);
   box-shadow: var(--shadow-2);
 }
-#profile-sex-menu:popover-open {
+.profile-sex-menu:popover-open {
   animation: dialog-in var(--dur) var(--ease-out);
 }
 .profile-sex-title {
@@ -533,5 +556,9 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   }
   #overview .overview-grid[data-tabbed] #profile-sex .profile-sex-icon {
     display: none;
+  }
+  #overview .overview-grid[data-tabbed] #figure-pose {
+    width: 2.75rem;
+    height: 2.75rem;
   }
 }

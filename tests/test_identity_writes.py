@@ -417,7 +417,7 @@ def name_of_json(record: dict) -> str:
     return record["dataSource"]["device"]["displayName"]
 
 
-# --- write path timing (re-review 2 blocker 3) ----------------------------------------------
+# --- write path timing (blocker 3) ----------------------------------------------
 
 
 async def test_last_seen_is_stamped_after_the_lock_and_never_moves_back(

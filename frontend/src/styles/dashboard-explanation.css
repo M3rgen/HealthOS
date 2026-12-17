@@ -1,0 +1,205 @@
+@layer components {
+  .explanation-number {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 0;
+  }
+  /* The heading can be a size container. Keep its non-number area transparent to the overlay. */
+  #overview .metric-top:has(.explanation-number) {
+    position: relative;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .metric-top .explanation-number {
+    pointer-events: auto;
+  }
+  /* The hit area grows past the text without moving it: the negative margins give the line
+     exactly the text's height, and top alignment keeps the centred label off the baseline. */
+  #history-rows .explanation-number {
+    min-inline-size: 24px;
+    block-size: max(24px, 1lh);
+    margin-block: min(0px, (1lh - 24px) / 2);
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  /* The compact desktop rows have only 19px. Keep each hit area within its own row. */
+  @media (min-width: 56.3125em) and (30.0625em <= height <= 46.25em) {
+    #history-rows .explanation-number {
+      block-size: max(18px, 1lh);
+      margin-block: min(0px, (1lh - 18px) / 2);
+    }
+  }
+  #dashboard-explanation {
+    width: min(40rem, calc(100% - 2rem));
+    max-width: none;
+    max-height: calc(100dvh - 1rem);
+    padding: 0.875rem;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  #dashboard-explanation[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  #dashboard-explanation .dialog-heading {
+    flex-shrink: 0;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  #dashboard-explanation .icon-button {
+    flex-shrink: 0;
+  }
+  #dashboard-explanation h2 {
+    font-size: 1.25rem;
+  }
+  #dashboard-explanation .fine-print {
+    color: var(--muted);
+  }
+  .explanation-body {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0.25rem 0.25rem 0.25rem 0.5rem;
+    font-variant-numeric: tabular-nums;
+  }
+  /* The body is a Tab stop only while it scrolls (scroll-focus.js). Its keyboard focus is an
+     amber edge, as the history handle shows focus on its grip, not a ring around the whole
+     text; controls inside keep the global ring. Forced colors keep the system outline. */
+  @media (forced-colors: none) {
+    .explanation-body:focus-visible {
+      outline: none !important;
+      box-shadow: inset 0.1875rem 0 0 var(--amber);
+    }
+  }
+  .explanation-body section {
+    border-top: 1px solid var(--line);
+    padding-block: 0.625rem;
+  }
+  .explanation-body h3,
+  .explanation-body h4 {
+    font-size: 1rem;
+    margin: 0 0 0.35rem;
+  }
+  .explanation-body :is(p, dd, dt, dl) {
+    margin: 0;
+  }
+  .explanation-body dl > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+  }
+  .explanation-body dt,
+  .explanation-body p + p {
+    color: var(--muted);
+  }
+  .explanation-body :is(ul, ol) {
+    padding-inline-start: 1.25rem;
+    margin-block: 0.375rem;
+  }
+  .explanation-body li + li {
+    margin-top: 0.5rem;
+  }
+  /* Other sources: the value, then source, provider and why it was not selected. */
+  .explanation-body .explanation-alternatives {
+    list-style: none;
+    padding-inline-start: 0;
+  }
+  /* Value and details side by side; the details move under the value when space is short. */
+  .explanation-alternatives > li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    align-items: baseline;
+  }
+  .explanation-alternatives > li > strong {
+    flex: 0 1 auto;
+    min-inline-size: 4.5em;
+  }
+  .explanation-alternatives > li > div {
+    flex: 1 1 12em;
+    min-inline-size: 0;
+  }
+  .explanation-alternatives > li + li {
+    margin-top: 0.375rem;
+    padding-top: 0.375rem;
+    border-top: 1px solid var(--line);
+  }
+  .explanation-alternatives strong {
+    text-align: end;
+  }
+  .explanation-alternatives dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+  }
+  .explanation-body code {
+    overflow-wrap: anywhere;
+  }
+  .explanation-body [role="status"]:not(:empty) {
+    margin-block: 0.25rem;
+  }
+  /* overview.css tightens an HRV cell whose method badge is its only element; the number
+     button joins that cell, which must keep the same height. */
+  @media (min-width: 56.3125em) and (min-height: 30.0625em) and (max-height: 46.25em) {
+    #overview .history
+      td:not([colspan]):has(> .explanation-number:first-child + .hrv-definition:last-child),
+    #overview .history
+      td:not([colspan]) > .explanation-number:first-child + .hrv-definition:last-child {
+      line-height: 0.7;
+    }
+  }
+  /* Touch and phone sizes: 44 px targets, as accessibility.css gives every control there, still
+     without changing a row's or a card heading's height or a column's width. */
+  @media (pointer: coarse), (max-width: 56.25em) {
+    #history-rows tr[data-key] > td > .explanation-number {
+      block-size: max(44px, 1lh);
+      margin-block: min(0px, (1lh - 44px) / 2);
+      padding-inline: 6px;
+      margin-inline: -6px;
+      min-inline-size: 44px;
+    }
+    /* The opened "other sources" row: every wrapped line is a full target's height, so each
+       number is 44 × 44 within its own line and never overlaps the line above or below. The
+       folded row is hidden and keeps its geometry. */
+    #history-rows .source-alternatives > td {
+      line-height: 2.75rem;
+    }
+    #history-rows .source-alternatives .explanation-number {
+      min-inline-size: 44px;
+      padding-inline: 6px;
+    }
+    /* A card's number grows mostly upward, into the gap under its heading (it may touch the
+       label by a few pixels), and only 3 px down: on the shortest phones the card's middle lies
+       5 px below the number and must keep opening the history. The label stays on its line. */
+    .metric-top .explanation-number {
+      block-size: max(44px, 1lh + 3px);
+      margin-block: min(0px, 1lh - 41px) -3px;
+      padding-block: max(0px, 41px - 1lh) 3px;
+      padding-inline: 6px;
+      margin-inline: -6px;
+      min-inline-size: 44px;
+      vertical-align: bottom;
+    }
+  }
+  @media (max-width: 47.5em), (pointer: coarse) {
+    #dashboard-explanation {
+      width: calc(100% - 1rem);
+    }
+  }
+  /* Short screens and enlarged fonts: a tighter frame and heading leave the text its lines. */
+  @media (max-height: 30em) {
+    #dashboard-explanation {
+      padding: 0.5rem;
+    }
+    #dashboard-explanation .dialog-heading {
+      margin-bottom: 0.25rem;
+    }
+    #dashboard-explanation h2 {
+      font-size: 1rem;
+    }
+  }
+}

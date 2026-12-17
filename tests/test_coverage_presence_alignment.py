@@ -12,7 +12,9 @@ from support.postgres_reads import read_statements
 from test_sleep_corrections import api as api
 
 from app.google_health.data_types import REGISTRY
+from app.services.interpretation.google_daily_readers import read_sleep
 from app.services.providers.garmin_normalize import normalize_window
+from app.services.readers import ArchiveTrace, DashboardSources, daily_window
 from app.services.synchronization import coverage_reading
 from app.services.synchronization.coverage_types import Window
 from app.services.synchronization.retrieval_coverage import presence
@@ -104,7 +106,7 @@ async def test_sleep_presence_uses_dashboard_day(sessions, api, corrected, other
     dashboard = await api.get("/api/dashboard", params={"end_date": str(DAY), "days": 1})
     assert dashboard.status_code == 200, dashboard.text
     value = dashboard.json()["days"][0]["sleep_seconds"]
-    expected = (2700 if other_platform else None) if corrected else 5400
+    expected = 3600 if corrected else 5400
     assert value == expected
     panel, card = await outputs(sessions, api, "sleep")
     assert panel["days"][0]["has_value"] is (value is not None)
@@ -114,6 +116,31 @@ async def test_sleep_presence_uses_dashboard_day(sessions, api, corrected, other
     assert "invalid_shape_unknown" not in card["reason_codes"]
     async with sessions() as session:
         assert await snapshot(session) == before
+
+        reads, trace = {}, ArchiveTrace()
+        zone = ZoneInfo("UTC")
+        await read_sleep(
+            session, daily_window(DAY, 1, zone), zone, DashboardSources(), reads, trace
+        )
+        alternate = reads.get("HEALTH_KIT")
+        assert (alternate is not None) is other_platform
+        if alternate is not None:
+            assert alternate.days[DAY]["sleep_seconds"].value == 2700
+        assert [item.value for item in trace.sleeps.get((DAY, "HEALTH_KIT"), [])] == (
+            [2700] if other_platform else []
+        )
+
+    for record in (first, second):
+        record["sleep"]["summary"]["minutesAsleep"] = "NaN"
+    await fetch(sessions, T0, T0 + timedelta(days=1), "sleep", points=records)
+    fallback = await api.get("/api/dashboard", params={"end_date": str(DAY), "days": 1})
+    assert fallback.status_code == 200, fallback.text
+    assert fallback.json()["days"][0]["sleep_seconds"] == (2700 if other_platform else None)
+    panel, card = await outputs(sessions, api, "sleep")
+    assert panel["days"][0]["has_value"] is other_platform
+    assert card["value_days"] == int(other_platform)
+    for result in (panel, card):
+        assert result["exclusions"]["invalid_shape"] == 2
 
 
 @pytest.mark.parametrize("google", [None, "valid", "corrected"])

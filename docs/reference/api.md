@@ -4,7 +4,7 @@ Part of the [technical reference](../REFERENCE.md).
 
 ## Local API
 
-With Google, Garmin and Apple selected, the app registers 69 OpenAPI paths. The paths and their methods,
+With Google, Garmin and Apple selected, the app registers 70 OpenAPI paths. The paths and their methods,
 plus the WebSocket, are listed below, from the routers in `app/api/` as `app/main.py` includes them.
 Paths take query parameters as shown; JSON bodies are described where they matter.
 
@@ -17,11 +17,84 @@ Paths take query parameters as shown; JSON bodies are described where they matte
 - `GET /login`, `POST /login` (exchange `APP_UI_TOKEN` for a session cookie)
 - `POST /logout` (same-origin form; revokes the session cookie)
 - `GET /api/dashboard?days=7&end_date=YYYY-MM-DD&timezone=<zone>` (the overview: daily values,
-  profile and cards; `days` 1–31, no future `end_date`)
+  profile and cards; `days` 1–31, no future `end_date`). Its `selection_key` is a 16-character
+  lowercase hexadecimal fingerprint of the precedence policy and ordered core archives.
+  Each displayed value has `days[].sources[metric].selected` with the winning `source`
+  and `provider` codes used by the selected-day read, including its `OTHER.` aliases for
+  unrecognized codes. The field appears for measured values, including zero. Reproducible core
+  values also include an `evidence_digest` and an opaque `observation_id`. It binds the civil
+  date, timezone, metric, origin, decoded field or method, displayed number and evidence digest.
+  Send the entire object as the metric's entry in baseline `displayed_sources`. An explicit
+  `X-HealthOS-Explain: 1` returns the same JSON and sets `Cache-Control: private, no-store`.
+  The `X-HealthOS-Board` response header carries a random 32-character lowercase hexadecimal
+  reference for this board, or `capture_unavailable` if it could not be retained.
+- `GET /api/dashboard/explanation?day=YYYY-MM-DD&timezone=<zone>&metric=<metric>&selection_key=<key>&offset=0`
+  requires the board reference in the `X-HealthOS-Board` request header. Use the exact IANA zone
+  spelling and selection key of that board. Supported metrics are `steps`, `sleep_seconds`,
+  `resting_bpm`, `hrv_ms` and `spo2`, in count, seconds, beats per minute, milliseconds and
+  percent. The reference binds the original dates, values, methods, sources, provider alternatives
+  and available evidence and history. The selection key alone fingerprints ordering and archives.
+  A JSON null means no value was displayed. Zero is a measurement. Sources use the health order
+  and original source codes. Matching priorities and codes retain read order, including a Google
+  relay and direct Apple with the same source code. The response preserves the displayed value
+  when evidence is uncertain or the winner was a live plugin.
+  Alternatives page in groups of 16 using `next_offset`, with 0 as the first index. Evidence shows
+  up to 64 sorted witness IDs and the full set count and digest when verified. The history prefix
+  carries up to 32 entries with separate coverage for corrections, quarantine, sleep choices and
+  budgets. An opt-in read allows up to 50,000 inputs and 16 MiB of additional evidence and history
+  work. The lookup uses in-memory board snapshots for five minutes and evicts whole boards above
+  16 boards or 32 MiB of serialized data. The reference stays in the same private UI session or
+  admitted bearer or loopback mode; a cross-site request gets no reference and no lookup. Every
+  reply of an opted-in board and of the lookup, including errors and a 504 read timeout, uses
+  `Cache-Control: private, no-store`. Malformed input, including a missing or repeated reference
+  header, returns 422 with a fixed message before any reference is looked up. An unknown, expired,
+  evicted or foreign reference returns 410 `board_unavailable`. A key, zone or day mismatch returns 409
+  `displayed_selection_changed`. An out-of-range nonzero offset returns 422 `invalid_page`.
+  After a restart or process change, refresh the dashboard for a new reference. The explanation is
+  independent of the source-checked baseline, which compares a measurement with its prior stream.
+  The explanation stays between this HealthOS server and its own interface: Umay, plugins, exports,
+  transfer receipts and stored browser data never receive the reference or the explanation.
 - `GET /api/dashboard/export.csv` (same parameters; the overview's days as CSV with a BOM,
-  `no-store`)
+  `no-store`). The default export has eight columns. `provenance=1` adds `source` and `provider`,
+  JSON objects keyed by metric in CSV order. Missing values have JSON null origins.
+  `evidence=1` includes the provenance columns and appends an
+  `evidence_digest` object keyed by the same metrics. A missing measurement has the empty-set
+  digest. A live plugin's sleep total includes its value and origin with
+  `{"digest":null,"reason":"reader_scope_unsupported"}` in the evidence map. If a selected plugin
+  HRV or SpO₂ value has no measurement definition, the traced export returns HTTP 503 with
+  `reader_scope_unsupported`. A traced result identifies the archive inputs used in the read,
+  including the intervals considered for sleep and any legacy Garmin raw validation record.
 - `GET /api/dashboard/history?metric=steps|sleep|heart&page=1&timezone=<zone>` (thirty civil days
   per page, newest first, through the whole archive)
+- `GET /api/dashboard/sleep?days=7&end_date=YYYY-MM-DD&timezone=<zone>` (the selected source's
+  sleep sessions, including start, end and main or additional role, the day's `choice_stale`,
+  each session's `choosable` and `unchoosable_reason`, grouped by wake date,
+  newest first; `days` 1–31, no future `end_date`)
+- `POST /api/dashboard/sleep/main` (body `date`, `timezone`, session `key`, and `choice` of
+  `"main"` or `"auto"`; requires a login session or bearer token and `X-HealthOS-Request: 1`).
+  Returns `changed` and the updated `day`. A new choice event returns `201`, an unchanged
+  choice returns `200`, an unlisted session returns `404`, a session that cannot be chosen
+  (`choosable: false`) returns `409`, and invalid input or a source name too long to store
+  returns `422`. Nothing is stored unless the response is `201`.
+- `GET /api/dashboard/baseline?end_date=YYYY-MM-DD&timezone=<zone>` returns the shown date and
+  zone, readiness or refusal, method, p10–p90 band, lookback and required days, per-series rows
+  with support and deviation, and provider scope. It fills the disposable derived cache for
+  the shown day and the 56 previous days and works without Umay. For a source-checked request,
+  send both `selection_key` and `displayed_sources` (a JSON object keyed by metric, with
+  the dashboard's `source`, `provider` and, for reproducible core values, `evidence_digest`
+  and `observation_id` from each `days[].sources[metric].selected` entry). Each checked row
+  compares the displayed value with the same source's own previous days. Legacy rows within the
+  checked input scope keep their order and any verified direct-provider rows follow them.
+  The `X-HealthOS-Baseline-Rows` header maps metrics to the zero-based indices of their verified rows.
+  The checked response is byte-identical to the parameterless response when every named winner
+  is a verified legacy row and every parameterless row belongs to a named metric, while
+  parameterless rows for unnamed metrics cause the checked response to use the envelope with the
+  named legacy rows in their original order.
+  The envelope includes `basis: "streams"`, the current selection key and any per-metric
+  `not_comparable` reasons. A metric in that map has no row or statistics.
+  `displayed_selection_changed` covers a different key, origin, evidence digest or observation
+  identity, including missing verification fields. `plugin_reader_not_cached` means the live plugin winner has no cached core series.
+  `input_budget_exceeded` and `selected_evidence_unavailable` describe an unreproducible core winner.
 - `GET /api/dashboard/measurements` and `POST /api/dashboard/measurements` (manual entries; body
   `metric` (`height`, `weight`, `body_fat`, `muscle`), `value`, `measured_at`)
 - `POST /api/dashboard/measurements/{measurement_id}/flag` (UUID id; optional JSON body:
@@ -31,6 +104,18 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   a new event, `200` if already unflagged, `404` if absent). Both require a login session or bearer
   token and `X-HealthOS-Request: 1`; decisions append events and leave the entry unchanged
   ([Architecture](../ARCHITECTURE.md)).
+- `POST /api/context-journal/entries` appends a statement (201) or returns an identical
+  retry (200). See [context journal](context-journal.md) for the shapes and limits.
+- `POST /api/context-journal/entries/{entry_id}/correct` appends a replacement of the
+  same kind. The body uses a new UUID v4.
+- `POST /api/context-journal/entries/{entry_id}/withdraw` appends a withdrawal. The body
+  has a new UUID v4 in `id` and an IANA `timezone`.
+- `GET /api/context-journal/entries?start=<instant>&end=<instant>&history=false` reads
+  current entries for a range of up to 92 days. Set `history=true` to include whole chains.
+- `GET /api/context-journal/labels` lists the owner's medication labels.
+- `POST /api/context-journal/labels` accepts `kind: "medication"` and `name`, returning a
+  new label (201) or the existing case-folded match (200). Journal writes require
+  `X-HealthOS-Request: 1` and private API access. Journal responses use `Cache-Control: no-store`.
 - `GET /api/dashboard/workouts?month=YYYY-MM-DD&timezone=<zone>` and
   `POST /api/dashboard/workouts` (manual workouts; body `exercise_type`, `start_time`,
   `end_time`, optional `calories_kcal`, `distance_meters`). Every row has `has_track`: `true`
@@ -59,6 +144,8 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   [plan document](plan.md))
 - `GET /api/devices` (**Cihazlarım**: the archive's devices with their freshness status, and
   `groups`, one card per physical device; see [Devices](identity-and-versions.md#devices))
+- `GET /api/identity/rules` (how often each identity rule took effect, counted on request from the
+  identity tables, `no-store`; see [Rule counters](identity-and-versions.md#rule-counters))
 - `GET /api/demo`, `POST /api/demo?timezone=<zone>`, `DELETE /api/demo` (no request body;
   `GET` returns `loaded`, `rows`, `first_day`, `last_day`; `POST` loads synthetic data into an
   archive without device data and adds an `added` count map; `DELETE` removes only synthetic
@@ -112,6 +199,8 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   holds the lock. [Apple Health local API](apple.md#local-api)
 - `GET /api/apple/status` returns committed progress and up to ten recent file imports.
   [Apple Health local API](apple.md#local-api)
+- `GET /api/apple/imports/{import_id}/package` returns the file digest, package summary and
+  a page of ZIP members. [Apple file digest and member list](apple.md#file-digest-and-member-list)
 
 `GET /health` and `GET /api/status` include an `apple` summary when Apple Health is selected
 and the archive can be read. It contains `enabled`, `last_import_at` and `raw_records`.
@@ -142,6 +231,16 @@ container health check and the interface read `status` as "the service works":
 `backup_failed` (the last attempt failed) and `backup_status_unreadable` (the file cannot be read or
 parsed). They appear only when a status file is configured, as Compose does.
 
+`/health` and `/api/status` also report `recovery_drill` with a `status` (`available`, `missing`,
+`invalid`, `unreadable` or `unconfigured`) and `kinds`. A recorded `backup_restore` kind contains
+its `last_attempt` and `last_passed_at`. These reasons leave the service `status` unchanged.
+
+- `backup_stale` means the last backup attempt is older than 48 hours.
+- `recovery_drill_missing` means a backup has succeeded and no restore drill attempt is recorded.
+- `recovery_drill_failed` means the last restore drill failed.
+- `recovery_drill_stale` means the last restore drill passed more than 35 days ago.
+- `recovery_drill_status_unreadable` means the drill record cannot be read or parsed.
+
 Interactive OpenAPI documentation (`/docs`, `/redoc`, `/openapi.json`) is served only outside
 production (`APP_ENV` other than `production`, e.g. with `docker-compose.dev.yml` or `make run`):
 its page needs inline scripts and the jsDelivr CDN, an exception the login-cookie origin should not
@@ -167,6 +266,7 @@ authentication has been configured.
 | Read and update settings | `GET /api/plugins/{plugin_id}/settings`, `PUT /api/plugins/{plugin_id}/settings` |
 | Set, generate or clear a named secret | `PUT /api/plugins/{plugin_id}/secrets/{name}`, `POST /api/plugins/{plugin_id}/secrets/{name}/generate`, `DELETE /api/plugins/{plugin_id}/secrets/{name}` |
 | Inspect receiver and source status, or inspect and change a handler's public grant | `GET /api/plugins/{plugin_id}/receiver-status`, `GET /api/plugins/{plugin_id}/receivers/{handler}`, `POST /api/plugins/{plugin_id}/receivers/{handler}/grant`, `POST /api/plugins/{plugin_id}/receivers/{handler}/revoke` |
+| Inspect, configure, approve or revoke an installed plugin's HTTPS read source in a browser session | `GET /api/plugins/{plugin_id}/settings/read-source`, `PUT /api/plugins/{plugin_id}/settings/read-source`, `POST /api/plugins/{plugin_id}/settings/read-source/grant`, `POST /api/plugins/{plugin_id}/settings/read-source/revoke` |
 | Invoke a private webhook or stream an import and read its progress | `POST /api/plugins/{plugin_id}/webhooks/{handler}`, `POST /api/plugins/{plugin_id}/imports/{handler}`, `GET /api/plugins/{plugin_id}/operations/{operation_id}` |
 | Read the active release and its verified dashboard slot files and translations | `GET /api/plugins/{plugin_id}/assets` |
 | Request an export | `POST /api/plugins/{plugin_id}/exports/{exporter}` |

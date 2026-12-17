@@ -111,10 +111,11 @@ async def manual(sessions, value, at=T0, metric="weight"):
         return row.id
 
 
-async def snapshot(session, newer=()):
+async def snapshot(session, newer=(), *, newer_columns=()):
     """All columns, including archive history and manual events, before and after builds.
 
     ``newer`` names tables created after the revision a migration test downgrades to.
+    ``newer_columns`` names (table, column) pairs added after that revision.
     """
     from app.db.base import Base
 
@@ -125,7 +126,14 @@ async def snapshot(session, newer=()):
             repr(tuple(row))
             for row in (
                 await session.execute(
-                    select(*(c for c in table.c if c.name not in ("provider", "source_record_id")))
+                    select(
+                        *(
+                            c
+                            for c in table.c
+                            if c.name not in ("provider", "source_record_id")
+                            and (name, c.name) not in newer_columns
+                        )
+                    )
                 )
             ).all()
         )
@@ -196,9 +204,17 @@ async def raw_mutation(sessions, kind, operation):
             new_payload_hash=new.payload_hash,
         )
         if operation == "device":
-            session.add(RawHealthDataSupersession(**link))
+            # Distinct fingerprints: a link with one fingerprint on both ends is in force
+            # whatever a device decision says, so a decision cannot change it.
+            session.add(RawHealthDataSupersession(**link | {"new_fingerprint": "c" * 64}))
         if operation == "revive":
             old.source_deleted_at = T0
+        if operation == "rank-kept":
+            # The sightings table already carries a later sighting (03:00): folding 02:00
+            # onto the raw row leaves the effective rank (the later of the two) where it was.
+            from app.models.raw_seen import RawHealthDataSeen
+
+            session.add(RawHealthDataSeen(raw_id=old.id, last_seen_at=T0 + timedelta(hours=3)))
     if operation == "insert":
         return insert(RawHealthData).values(**values("late"))
     if operation == "supersession":
@@ -214,7 +230,9 @@ async def raw_mutation(sessions, kind, operation):
         ),
         "delete": dict(source_deleted_at=T0),
         "revive": dict(source_deleted_at=None),
+        # For a daily summary this moves the effective rank (no sightings-table row).
         "unchanged": dict(raw_json=RawHealthData.raw_json, last_seen_at=T0 + timedelta(hours=2)),
+        "rank-kept": dict(raw_json=RawHealthData.raw_json, last_seen_at=T0 + timedelta(hours=2)),
         "payload": dict(raw_json={"synthetic": "corrected"}),
         "zone": dict(source_timezone="UTC"),
         "quarantine": dict(is_quarantined=True),

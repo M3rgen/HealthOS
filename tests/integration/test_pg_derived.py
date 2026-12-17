@@ -1,6 +1,7 @@
 """Real PostgreSQL migration, transaction and first-build invalidation fence checks."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -20,44 +21,76 @@ from derived_records import (
     steps,
     store,
     streams,
+    summary,
 )
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from garmin_records import daily_steps, store_page
+from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from support.migration_chain import (
+    APPLE_PACKAGE_TABLES,
     APPLE_TABLES,
+    CONTEXT_JOURNAL_TABLES,
     COVERAGE_TABLES,
+    DAILY_VALIDITY_TABLES,
     METRIC_HISTORY_TABLES,
+    PACKAGE_IMPORT_TABLES,
     PENDING_MISS_TABLES,
     PLUGIN_TABLES,
     RAW_SEEN_TABLES,
+    READ_SOURCE_TABLES,
+    SELECTED_MIGRATION,
+    SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
 )
+from support.selection_oracle import KeyedOracle
+from support.waits import blocked_on_a_lock
 
+from app.core.config import Settings, get_settings
+from app.core.providers import DEMO
+from app.db.dialect import _StreamingCursor
 from app.db.guards import definitions
 from app.google_health.data_types import REGISTRY
 from app.models import (
     apple,
+    apple_packages,
+    context_journal,
     coverage_invalidation,
     derived_invalidation,
     garmin,
     garmin_files,
     garmin_tracks,
+    google_civil_days,
     heart_invalidation,
     oauth_credentials,
+    package_imports,
     plan,
     plugin_archive,
     plugin_metric_history,
     plugins,
     raw_rejections,
+    sleep_choices,
     step_invalidation,
 )
+from app.models.derived import DerivedDay
 from app.models.derived_invalidation import BUILD_LOCK
+from app.models.health import Steps
 from app.models.state import WebhookEvent
 from app.models.webhook_status import WebhookStatusEvent
 from app.services.archive.manual_flags import record_flag
 from app.services.archive.raw_history_verification import verify_guards
 from app.services.archive.storage import store_records
+from app.services.dashboard_views import dashboard_data, selected_build_context
 from app.services.interpretation import derived
+from app.services.interpretation.canonical_types import prepared_day_inputs
+from app.services.interpretation.dashboard_baseline import (
+    DisplayedSelection,
+    DisplayedSources,
+    dashboard_baseline,
+    prepare_baseline,
+)
+from app.services.providers.garmin_normalize import normalize_window
+from app.services.readers import DashboardQuery
+from app.services.umay.codex_health import read_health
 
 pytestmark = pytest.mark.integration
 
@@ -82,6 +115,12 @@ def later_schema_contract():
         *COVERAGE_TABLES,
         *RAW_SEEN_TABLES,
         *PENDING_MISS_TABLES,
+        *SLEEP_CHOICE_TABLES,
+        *APPLE_PACKAGE_TABLES,
+        *CONTEXT_JOURNAL_TABLES,
+        *READ_SOURCE_TABLES,
+        *PACKAGE_IMPORT_TABLES,
+        *DAILY_VALIDITY_TABLES,
     }
     # Later tables' guards on their own new tables exist at head only.
     later = (
@@ -89,6 +128,11 @@ def later_schema_contract():
         | set(definitions(garmin.GUARDS)[0])
         | set(definitions(oauth_credentials.GUARDS)[0])
         | {derived_invalidation.DRAIN_TRIGGER}
+        | {
+            name
+            for name, (table, _) in SELECTED_MIGRATION.PG_TRIGGERS.items()
+            if table in SELECTED_MIGRATION.EXTRA_OPERATIONS
+        }
         | set(definitions(heart_invalidation.GUARDS)[0])
         | set(definitions(step_invalidation.GUARDS)[0])
         | set(definitions(coverage_invalidation.GUARDS)[0])
@@ -98,6 +142,11 @@ def later_schema_contract():
         | set(definitions(plugin_archive.GUARDS)[0])
         | set(definitions(apple.GUARDS)[0])
         | set(definitions(plugin_metric_history.GUARDS)[0])
+        | set(definitions(sleep_choices.GUARDS)[0])
+        | set(definitions(apple_packages.GUARDS)[0])
+        | set(definitions(context_journal.GUARDS)[0])
+        | set(definitions(package_imports.GUARDS)[0])
+        | set(google_civil_days.SYNC_TRIGGERS)
     )
     return newer, later
 
@@ -324,14 +373,17 @@ async def test_repeatable_read_snapshot_never_builds_a_cold_day(pg_sessions):
 
 
 async def test_interpretation_builds_before_its_snapshot(pg_sessions, monkeypatch):
+    from app.services.dashboard_views import selected_build_context
     from app.services.umay import codex_health
 
     await store(pg_sessions, "sleep", sleep())
     args = {"action": "sleep", "start_date": str(DAY), "end_date": str(DAY), "timezone": "UTC"}
     result = await codex_health.read_health(pg_sessions, args)
     assert "code" not in result and result["summaries"]
-    row = await cache(pg_sessions)
-    assert row.revision == row.built_revision and row.result is not None
+    method = f"source-daily/15:{selected_build_context().selection_key}"
+    async with pg_sessions() as session:
+        row = await session.get(DerivedDay, (DAY, "UTC", method))
+        assert row.revision == row.built_revision and row.result is not None
 
 
 async def test_retry_rechecks_candidate_after_waiting_for_successful_builder(
@@ -483,8 +535,14 @@ def fence_setup(request, database_url, alembic_config):
 
 
 @pytest.mark.parametrize("kind", ["heart-rate", *ADAPTER_KINDS])
-@pytest.mark.parametrize("operation", RAW_MUTATIONS)
+@pytest.mark.parametrize("operation", (*RAW_MUTATIONS, "rank-kept"))
 async def test_build_lock_only_fences_changed_adapter_inputs(fence_setup, kind, operation):
+    """Only a changed input waits for a builder. The selected cache ranks a Google daily
+    summary by its latest sighting, so for those three types any change of the raw sighting
+    (``unchanged``: no sightings-table row; ``rank-kept``: a later one is already there) is an
+    input change: it waits and expires the selected days whatever the visible ranks (unit F,
+    closing fix: another open transaction's change to them is invisible). The canonical days
+    registered here never read sightings, so nothing of theirs expires."""
     engine = create_async_engine(fence_setup)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     writer = None
@@ -502,11 +560,12 @@ async def test_build_lock_only_fences_changed_adapter_inputs(fence_setup, kind, 
                 await session.execute(text("SET LOCAL statement_timeout = '8s'"))
                 await session.execute(mutation)
 
-        supported = kind != "heart-rate" and operation != "unchanged"
+        supported = kind != "heart-rate" and operation not in ("unchanged", "rank-kept")
+        rank_move = kind.startswith("daily-") and operation in ("unchanged", "rank-kept")
         async with sessions.begin() as builder:
             await builder.execute(text(f"SELECT pg_advisory_xact_lock({BUILD_LOCK})"))
             writer = asyncio.create_task(write())
-            if supported:
+            if supported or rank_move:
                 await _until_writer_waits(sessions)
                 assert not writer.done()
                 assert [(await cache(sessions, day)).revision for day in (DAY, last)] == before
@@ -574,3 +633,517 @@ async def test_manual_writes_still_wait_for_daily_build(pg_sessions, operation):
             await builder.rollback()
             await asyncio.wait_for(writer, 30)
     assert (await cache(pg_sessions)).revision > before.revision
+
+
+async def test_selected_writer_invalidates_only_after_fenced_build_and_snapshot_refuses(
+    pg_sessions,
+):
+    from dataclasses import replace
+
+    from app.services.dashboard_views import selected_build_context
+    from app.services.umay.codex_health import read_health
+
+    context = selected_build_context()
+    await store(pg_sessions, "steps", steps(count=120))
+    calculated, release = asyncio.Event(), asyncio.Event()
+
+    async def pause(session, day, timezone):
+        result = await context.build(session, day, timezone)
+        calculated.set()
+        await asyncio.wait_for(release.wait(), 30)
+        return result
+
+    builder = asyncio.create_task(
+        derived.build_range(pg_sessions, DAY, DAY, "UTC", context=replace(context, build=pause))
+    )
+    writer = None
+    try:
+        await asyncio.wait_for(calculated.wait(), 30)
+        writer = asyncio.create_task(store(pg_sessions, "steps", steps(count=999)))
+        async with pg_sessions() as session, asyncio.timeout(10):
+            while not await session.scalar(  # noqa: ASYNC110 - PostgreSQL lock observation
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' "
+                    "AND NOT granted AND objid=:key AND database = (SELECT oid FROM pg_database "
+                    "WHERE datname = current_database()))"
+                ),
+                {"key": BUILD_LOCK},
+            ):
+                await asyncio.sleep(0.01)
+        assert not writer.done()
+        release.set()
+        assert await asyncio.wait_for(builder, 30) == 1
+        await asyncio.wait_for(writer, 30)
+        async with pg_sessions() as snapshot_session:
+            await snapshot_session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            card = await derived.derived_range(snapshot_session, DAY, DAY, "UTC", context=context)
+            assert card["days"][0]["state"] == "stale" and card["days"][0]["result"] is None
+            key = (DAY, "UTC", f"source-daily/15:{context.selection_key}")
+            row = await snapshot_session.get(DerivedDay, key)
+            assert row.build_count == 1 and row.result["selected"]["steps"]["value"] == 120
+            assert row.revision > row.built_revision
+        reply = await read_health(
+            pg_sessions, {"action": "daily", "start_date": str(DAY), "end_date": str(DAY)}
+        )
+        chosen = reply["days"][0]["selection"]["steps"]
+        assert chosen["value"] == reply["days"][0]["steps"] == 999
+        assert chosen["selection_key"] == context.selection_key
+        async with pg_sessions() as session:
+            row = await session.get(DerivedDay, key)
+            assert row.build_count == 2 and row.built_revision == row.revision
+            assert 0 < row.result["input_bytes"] < 65536
+            keyed = KeyedOracle(get_settings())
+            assert (
+                reply["derived"]["days"][0]["result"]
+                == keyed.derived_day(derived._current(DAY, row.revision, row.result))["result"]
+            )
+    finally:
+        release.set()
+        tasks = [task for task in (builder, writer) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _late_demo_step(day=DAY, count=35):
+    start = T0 + (day - DAY)
+    return Steps(
+        provider=DEMO,
+        google_data_point_id=f"synthetic-late-step-{day}",
+        source_record_id=f"steps:{day}",
+        start_time=start,
+        end_time=start + timedelta(hours=1),
+        count=count,
+    )
+
+
+async def test_prepared_registration_barrier_waits_for_a_writer_whose_trigger_already_ran(
+    pg_sessions, monkeypatch
+):
+    first = DAY - timedelta(days=1)
+    context = selected_build_context(Settings(_env_file=None, healthos_sources="google"))
+    changed, release, preparing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    prepare = derived._prepare_chunk
+
+    async def writer():
+        async with pg_sessions.begin() as session:
+            session.add(_late_demo_step())
+            await session.flush()  # Trigger already found no cache keys and holds the shared fence.
+            changed.set()
+            await release.wait()
+
+    async def observe(*args, **kwargs):
+        preparing.set()
+        return await prepare(*args, **kwargs)
+
+    monkeypatch.setattr(derived, "_prepare_chunk", observe)
+    async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+        importer = tasks.create_task(writer())
+        await changed.wait()
+        builder = tasks.create_task(
+            derived.build_range(pg_sessions, first, DAY, "UTC", context=context)
+        )
+        await blocked_on_a_lock(pg_sessions, builder)
+        assert not preparing.is_set()
+        async with pg_sessions() as session:
+            assert (
+                await session.scalars(select(DerivedDay.day).order_by(DerivedDay.day))
+            ).all() == [
+                first,
+                DAY,
+            ]
+        release.set()
+        await importer
+        assert await builder == 2 and preparing.is_set()
+    async with pg_sessions() as session:
+        result = await derived.derived_range(session, first, DAY, "UTC", context=context)
+        fresh = await context.build(session, DAY, "UTC")
+    assert result["days"][1]["result"] == fresh.model_dump(mode="json", exclude_unset=True)
+    assert fresh.input_rows == 1 and fresh.selected["steps"].value == 35
+
+
+async def test_prepared_pg_writer_can_commit_between_days_and_a_rival_can_win(
+    pg_sessions, monkeypatch
+):
+    first, last = DAY - timedelta(days=1), DAY + timedelta(days=1)
+    identifier = await manual(pg_sessions, 80)
+    context = selected_build_context(Settings(_env_file=None, healthos_sources="google"))
+    build_day = derived.build_day
+    committed, release = asyncio.Event(), asyncio.Event()
+    observed = {}
+
+    async def pause_before_next_day(factory, day, timezone, *args, **kwargs):
+        result = await build_day(factory, day, timezone, *args, **kwargs)
+        if day == first:
+            committed.set()
+            await release.wait()
+        return result
+
+    async def observe(session, day, timezone, **kwargs):
+        observed[day] = (
+            prepared_day_inputs(session, day, timezone, context.selection_key) is not None
+        )
+        return await context.build(session, day, timezone, **kwargs)
+
+    monkeypatch.setattr(derived, "build_day", pause_before_next_day)
+    async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+        builder = tasks.create_task(
+            derived.build_range(
+                pg_sessions, first, last, "UTC", context=replace(context, build=observe)
+            )
+        )
+        await committed.wait()
+        async with pg_sessions.begin() as session:
+            session.add(_late_demo_step())
+            await record_flag(session, identifier, "test", True)
+        assert not builder.done()
+        assert (await build_day(pg_sessions, last, "UTC", context=context))["state"] == "current"
+        release.set()
+        assert await builder == 3
+    assert observed == {first: True, DAY: False}
+    async with pg_sessions() as session:
+        rows = (await session.scalars(select(DerivedDay).order_by(DerivedDay.day))).all()
+        for row in rows:
+            expected = await context.build(session, row.day, "UTC")
+            stored = dict(row.result)
+            assert sorted(
+                (
+                    (table, key, size, tuple(scopes))
+                    for table, key, size, scopes in stored.pop("_scoped_input_members")
+                )
+            ) == sorted(expected.input_members)
+            assert stored == expected.model_dump(mode="json", exclude_unset=True)
+            assert row.revision == row.built_revision and row.build_count == 1
+    assert rows[1].result["selected"]["steps"]["value"] == 35
+    assert rows[1].result["manual_profile"] == [] and rows[1].result["input_rows"] == 2
+
+
+@pytest.mark.parametrize("phase", ["preparation", "second_write"])
+async def test_prepared_pg_cancellation_closes_cursor_and_can_retry(
+    pg_sessions, monkeypatch, phase
+):
+    first = DAY - timedelta(days=1)
+    await manual(pg_sessions, 60, T0 - timedelta(days=2))
+    context = selected_build_context(Settings(_env_file=None, healthos_sources="google"))
+    entered, closed = asyncio.Event(), asyncio.Event()
+    stream = AsyncSession.stream
+
+    async def interrupted_stream(session, statement, **kwargs):
+        rows = await stream(session, statement, **kwargs)
+        if phase != "preparation" or "WITH prepared_days" not in str(statement):
+            return rows
+
+        class Cursor:
+            async def __aiter__(self):
+                async for row in rows:
+                    entered.set()
+                    await asyncio.Future()
+                    yield row
+
+            async def close(self):
+                await rows.close()
+                assert rows.closed
+                closed.set()
+
+        return Cursor()
+
+    async def interrupted_build(session, day, timezone, **kwargs):
+        result = await context.build(session, day, timezone, **kwargs)
+        if phase == "second_write" and day == DAY:
+            entered.set()
+            await asyncio.Future()
+        return result
+
+    async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncSession, "stream", interrupted_stream)
+            builder = tasks.create_task(
+                derived.build_range(
+                    pg_sessions,
+                    first,
+                    DAY,
+                    "UTC",
+                    context=replace(context, build=interrupted_build),
+                )
+            )
+            await entered.wait()
+            builder.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await builder
+        if phase == "preparation":
+            assert closed.is_set()
+        expected_count = 2 if phase == "preparation" else 1
+        assert (
+            await derived.build_range(pg_sessions, first, DAY, "UTC", context=context)
+            == expected_count
+        )
+    async with pg_sessions() as session:
+        rows = (await session.scalars(select(DerivedDay).order_by(DerivedDay.day))).all()
+        assert [row.build_count for row in rows] == [1, 1]
+        assert all(row.revision == row.built_revision for row in rows)
+
+
+async def test_pg_prepared_metadata_plans_and_cache_fetch_single_row(
+    pg_sessions, monkeypatch, record_property
+):
+    first = DAY - timedelta(days=3)
+    settings = Settings(_env_file=None, healthos_sources="google")
+    await manual(pg_sessions, 60, T0 - timedelta(days=5))
+    async with pg_sessions.begin() as session:
+        session.add(_late_demo_step())
+    engine = pg_sessions.kw["bind"].sync_engine
+    queries, portal_batches = [], []
+    refill = _StreamingCursor._buffer_rows
+
+    def trace(_conn, _cursor, statement, parameters, _context, _executemany):
+        if statement.startswith("WITH prepared_days"):
+            queries.append((statement, parameters))
+
+    def measure(cursor):
+        refill(cursor)
+        if cursor.single_row:
+            portal_batches.append(len(cursor._rowbuffer))
+
+    monkeypatch.setattr(_StreamingCursor, "_buffer_rows", measure)
+    event.listen(engine, "before_cursor_execute", trace)
+    try:
+        actual = await read_health(
+            pg_sessions,
+            {"action": "daily", "start_date": str(first), "end_date": str(DAY), "timezone": "UTC"},
+            settings=settings,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", trace)
+    # The daily transfer's one item statement streams, one row per portal fetch: the
+    # manual arm's four rows (each window date's latest weight group, here the same
+    # 60 measured five days before: one row per date, as each day's manual profile is
+    # composed from its own date's rows), then the four day rows, then the empty fetch
+    # that ends the stream. No Google input is paid (the step is a demo direct row read
+    # by the live collection), so no descriptor, input or other read row arrives. An
+    # unexpected row adds an entry; a batched refill makes one larger than one.
+    assert len(queries) == 9 and portal_batches == [1] * 4 + [1] * 4 + [0]
+    assert actual["days"][0]["selection"]["steps"]["value"] == 35
+
+    async with pg_sessions() as session:
+        connection = await session.connection()
+        for name, match, index in (
+            ("direct_steps", "JOIN prepared_days ON steps.", "ix_steps_provider_record"),
+            ("manual", "manual_measurements", "ix_manual_measurements_metric_time"),
+        ):
+            statement, parameters = next(
+                (sql, args) for sql, args in queries if match in sql.replace("\n", " ")
+            )
+            plan = await connection.exec_driver_sql(
+                "EXPLAIN (FORMAT JSON) " + statement, parameters
+            )
+            record_property(f"{name}_plan", repr(plan.scalar_one()))
+            # Tiny test tables may choose sequential scans. Prove the index path exists.
+            await connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+            indexed = await connection.exec_driver_sql(
+                "EXPLAIN (FORMAT JSON) " + statement, parameters
+            )
+            assert index in repr(indexed.scalar_one())
+            await connection.exec_driver_sql("SET LOCAL enable_seqscan = on")
+
+
+async def test_selected_interpretation_matches_postgresql_cache_in_repeatable_read(pg_sessions):
+    await store(pg_sessions, "steps", steps(count=91))
+    arguments = {
+        "action": "baseline",
+        "start_date": str(DAY),
+        "end_date": str(DAY),
+        "metric": "steps",
+        "timezone": "UTC",
+        "lookback_days": 14,
+    }
+    default = await read_health(pg_sessions, arguments)
+    selected = await read_health(pg_sessions, arguments | {"basis": "selected"})
+    selection = default["selected_interpretation"]
+    (cell,) = selection["cells"]
+    (summary,) = selected["summaries"]
+    assert cell["value"] == summary["value"] == 91
+    assert cell["evidence_digest"] == summary["evidence_digest"]
+    async with pg_sessions() as session:
+        key = selection["selection_key"]
+        board = await dashboard_data(
+            session, query=DashboardQuery(DAY, 1, "UTC"), include_selected_sources=True
+        )
+        result = await session.scalar(
+            select(DerivedDay.result).where(
+                DerivedDay.day == DAY,
+                DerivedDay.method == f"source-daily/15:{key}",
+                DerivedDay.timezone == "UTC",
+            )
+        )
+    assert board["selection_key"] == key
+    shown = board["days"][0]["sources"]["steps"]["selected"]
+    assert len(shown["observation_id"]) == 64
+    assert {
+        key: value
+        for key, value in shown.items()
+        if key not in {"observation_id", "evidence_digest"}
+    } == cell["selected"]
+    evidence = result["selected"]["steps"]["evidence"]
+    # P07/P08: the dashboard and the PostgreSQL cache keep one plain digest; Umay receives the
+    # keyed tag of exactly that digest (independent oracle over the cache's own value).
+    keyed = KeyedOracle(get_settings())
+    assert shown["evidence_digest"] == evidence["digest"]
+    assert cell["evidence_digest"] == keyed.digest(evidence["digest"])
+    assert summary["evidence_digest"] == keyed.digest(evidence["digest"])
+    assert keyed.members(evidence["ids"]) == [item["record"] for item in summary["evidence"]]
+
+
+async def test_checked_baseline_rejects_corrected_steps_in_postgresql(pg_sessions):
+    await store(pg_sessions, "steps", steps("first", 100))
+    context = selected_build_context()
+    async with pg_sessions() as session:
+        board = await dashboard_data(
+            session, query=DashboardQuery(DAY, 1, "UTC"), include_selected_sources=True
+        )
+    displayed = DisplayedSelection(
+        board["selection_key"],
+        DisplayedSources.model_validate(
+            {"steps": board["days"][0]["sources"]["steps"]["selected"]}
+        ).root,
+    )
+    await prepare_baseline(pg_sessions, DAY, "UTC", context=context, account_inputs=True)
+    async with pg_sessions() as session:
+        assert (
+            await dashboard_baseline(session, DAY, "UTC", context=context, displayed=displayed)
+        )["rows"][0]["value"] == 100
+    await store(pg_sessions, "steps", steps("later", 420, T0 + timedelta(hours=1)))
+    await prepare_baseline(pg_sessions, DAY, "UTC", context=context, account_inputs=True)
+    async with pg_sessions() as session:
+        stale = await dashboard_baseline(session, DAY, "UTC", context=context, displayed=displayed)
+    assert stale["rows"] == []
+    assert stale["not_comparable"] == {"steps": "displayed_selection_changed"}
+
+
+async def test_checked_pg_baseline_identifies_the_exact_hrv_field(pg_sessions):
+    kind = "daily-heart-rate-variability"
+    await store(
+        pg_sessions,
+        kind,
+        *(
+            summary(
+                kind,
+                str(i),
+                DAY - timedelta(days=i),
+                rmssd=50 if i == 0 else 76 + i % 7,
+                deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds=(
+                    50 if i == 0 else 32 + i % 7
+                ),
+            )
+            for i in range(32)
+        ),
+    )
+    context = selected_build_context()
+    async with pg_sessions() as session:
+        board = await dashboard_data(
+            session, query=DashboardQuery(DAY, 1, "UTC"), include_selected_sources=True
+        )
+    displayed = DisplayedSelection(
+        board["selection_key"],
+        DisplayedSources.model_validate(
+            {"hrv_ms": board["days"][0]["sources"]["hrv_ms"]["selected"]}
+        ).root,
+    )
+    await prepare_baseline(pg_sessions, DAY, "UTC", context=context, account_inputs=True)
+    row_indices = {}
+    async with pg_sessions() as session:
+        plain = await dashboard_baseline(session, DAY, "UTC", context=context)
+        checked = await dashboard_baseline(
+            session, DAY, "UTC", context=context, displayed=displayed, row_indices=row_indices
+        )
+    assert checked == plain
+    assert {row["percentile"] for row in checked["rows"]} == {0, 100}
+    winner = checked["rows"][row_indices["hrv_ms"]]
+    assert (winner["value"], winner["statistics"]["median"], winner["percentile"]) == (50, 35, 100)
+
+
+async def test_selected_pg_scopes_a_window_refusal_and_never_promotes_a_runner_up(pg_sessions):
+    prior = DAY - timedelta(days=31)
+    kind = "daily-resting-heart-rate"
+    await store(
+        pg_sessions,
+        kind,
+        *(
+            summary(kind, str(i), DAY - timedelta(days=i), beatsPerMinute=52 + i % 6)
+            for i in range(32)
+        ),
+    )
+    await store_page(
+        pg_sessions,
+        "steps",
+        [
+            daily_steps(day, steps=913) | {"fixture_padding": "x" * (size * 1024 * 1024)}
+            for day, size in ((DAY - timedelta(days=5), 9), (DAY, 17))
+        ],
+        T0,
+    )
+    await store(pg_sessions, "steps", steps("runner-up", 73))
+    async with pg_sessions.begin() as session:
+        await normalize_window(session, prior, DAY)
+    settings = Settings(_env_file=None, app_env="test", source_precedence_health="GARMIN,FITBIT")
+    async with pg_sessions() as session:
+        board = await dashboard_data(
+            session, settings=settings, query=DashboardQuery(DAY, 1, "UTC")
+        )
+    assert board["days"][0]["steps"] == 913
+    result = await read_health(
+        pg_sessions,
+        {
+            "action": "baseline",
+            "start_date": str(DAY),
+            "end_date": str(DAY),
+            "timezone": "UTC",
+            "basis": "selected",
+        },
+        settings=settings,
+    )
+    assert [(row["metric"], row["support_days"]) for row in result["summaries"]] == [
+        ("resting_bpm", 31),
+    ]
+    assert result["selected_interpretation"]["cells"] == [
+        {"date": str(DAY), "metric": "steps", "missing_reason": "input_budget_exceeded"},
+    ]
+
+
+async def test_checked_pg_baseline_keeps_mixed_legacy_rows(pg_sessions):
+    kind = "daily-oxygen-saturation"
+    await store(
+        pg_sessions,
+        kind,
+        summary(kind, "a", DAY, averagePercentage=94, measurementMethod="A"),
+        summary(kind, "b", DAY, averagePercentage=96, measurementMethod="B"),
+    )
+    await store_page(pg_sessions, "steps", [daily_steps(DAY, steps=731)], T0)
+    async with pg_sessions.begin() as session:
+        await normalize_window(session, DAY, DAY)
+        board = await dashboard_data(
+            session, query=DashboardQuery(DAY, 1, "UTC"), include_selected_sources=True
+        )
+    sources = board["days"][0]["sources"]
+    displayed = DisplayedSelection(
+        board["selection_key"],
+        DisplayedSources.model_validate(
+            {metric: sources[metric]["selected"] for metric in ("steps", "spo2")}
+        ).root,
+    )
+    context = selected_build_context()
+    await prepare_baseline(pg_sessions, DAY, "UTC", context=context, account_inputs=True)
+    indices = {}
+    async with pg_sessions() as session:
+        plain = await dashboard_baseline(session, DAY, "UTC", context=context)
+        checked = await dashboard_baseline(
+            session, DAY, "UTC", context=context, displayed=displayed, row_indices=indices
+        )
+    rows = checked["rows"]
+    assert checked["basis"] == "streams" and checked["not_comparable"] == {}
+    assert rows[:-1] == plain["rows"]
+    assert {row["value"] for row in rows[:-1]} == {94, 96}
+    assert rows[indices["spo2"]]["value"] == 96
+    assert indices["steps"] == len(rows) - 1
+    assert rows[-1]["provider"] == "GARMIN"
+    assert rows[-1]["evidence_digest"] == sources["steps"]["selected"]["evidence_digest"]

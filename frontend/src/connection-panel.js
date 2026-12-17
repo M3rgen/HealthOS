@@ -11,6 +11,16 @@ const { connection } = t.overview;
 const system = t.systemStatus;
 
 /** @typedef {import('./state.js').Health} Health */
+/** @type {typeof import('./recovery-drill.js').drillDetail | undefined} */
+let drillDetail;
+
+/** @param {typeof import('./recovery-drill.js').drillDetail} detail */
+export function setupRecoveryDrill(detail) {
+  drillDetail = detail;
+  const health = state.health;
+  if (health) $('system-details').innerHTML = systemDetailsHtml(health, serviceView(health.status));
+}
+
 /** @param {string | null | undefined} value */
 const shortMoment = value => (value ? `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}` : '—');
 
@@ -73,7 +83,7 @@ function backupDetail(health) {
   if (reasons.includes('backup_status_unreadable')) return system.backup.unreadable;
   if (reasons.includes('backup_failed')) return success ? system.backup.failedSince(shortMoment(success)) : system.backup.failed;
   if (success === undefined) return '—';
-  return success ? shortMoment(success) : system.backup.notTracked;
+  return success ? shortMoment(success) + (reasons.includes('backup_stale') ? system.backup.stale : '') : system.backup.notTracked;
 }
 
 /** @param {Health} health @param {ReturnType<typeof serviceView>} service @returns {[string, string][]} */
@@ -84,6 +94,7 @@ function systemDetails(health, service) {
     [system.details.lastCheck, shortMoment(health.checked_at)],
     [system.details.lastWrite, shortMoment(health.latest_health_write)],
     [system.details.backup, backupDetail(health)],
+    [system.details.drill, drillDetail?.(health) ?? '—'],
     [system.details.notificationErrors, num(health.failed_notifications ?? 0)],
     [system.details.syncErrors, num(health.failed_syncs ?? 0)],
     [system.details.staleTypes, num(health.stale_streams?.length ?? 0)],

@@ -9,15 +9,30 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
-from typing import Any
+from typing import Any, Literal
 from typing import cast as typed
 from uuid import uuid4
 
-from sqlalchemy import Select, Subquery, Text, cast, func, literal, select, tuple_, union_all
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Select,
+    Subquery,
+    Text,
+    cast,
+    func,
+    literal,
+    select,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import CTE
 from sqlalchemy.types import TypeEngine
 
+from app.core.jsonb import READER_LIMIT, stored_body
+from app.core.normalization import iso_datetime
 from app.core.plugin_sdk import Operation, Transaction
 from app.core.plugin_types import (
     ArchivedRecord,
@@ -81,7 +96,7 @@ def record_time(value: str | None) -> datetime | None:
     if value is None:
         return None
     try:
-        timestamp = datetime.fromisoformat(archive_text(value, 64))
+        timestamp = iso_datetime(archive_text(value, 64))
         if timestamp.utcoffset() is None:
             raise ValueError
         return timestamp.astimezone(UTC)
@@ -531,13 +546,92 @@ def replay_query(
     return latest_replay_versions(rows)
 
 
-def latest_replay_versions(rows: Subquery):
+def archive_replay_metadata(
+    retained: tuple[Select, ...],
+    native_filter: ColumnElement[bool] | None = None,
+    *,
+    target: tuple[Literal["native", "legacy"], str] | None = None,
+    events: Callable[[CTE], Subquery] | None = None,
+):
+    """Rank the persisted versions of every owner without reading native bodies.
+
+    With a target (store, version ID) only that version's identity is ranked: the identity is
+    read from the target's own store, then its versions are ranked across every store. A record
+    of another store that merely shares the UUID names a different identity and is not ranked.
+    Every ranking window partitions by owner and identity, so its winner is the same as in the
+    full ranking.
+    events, when given, returns the versions with each version's event attached.
+    """
+    table = PluginRecord.__table__.c
+    native = select(
+        table.id,
+        table.plugin_id,
+        table.kind.label("raw_kind"),
+        table.channel,
+        table.source_key,
+        table.content_hash,
+        table.received_at,
+        table.source_start_time,
+        table.source_end_time,
+        table.source_timezone,
+        literal(False).label("legacy"),
+        cast(literal(None), BigInteger).label("legacy_order"),
+        cast(table.id, Text).label("reference"),
+        literal(True).label("verified"),
+        literal(None, Text).label("legacy_table"),
+    )
+    if native_filter is not None:
+        native = native.where(native_filter)
+    if target is not None:
+        # Retained relations prove their digests once; the native store is reached by index.
+        sources = [
+            native.subquery(),
+            *(
+                statement.cte(f"p11_plugin_retained_{index}").prefix_with("MATERIALIZED")
+                for index, statement in enumerate(retained)
+            ),
+        ]
+        names = ("plugin_id", "raw_kind", "channel", "source_key")
+        store, identifier = target
+        legacy = store == "legacy"
+        identity = (
+            union_all(
+                *(
+                    select(*(rows.c[name] for name in names)).where(
+                        rows.c.id == identifier, rows.c.legacy == literal(legacy)
+                    )
+                    for rows in sources
+                )
+            )
+            .cte("p11_plugin_target_identity")
+            .prefix_with("MATERIALIZED")
+        )
+        native, *retained_list = (
+            select(rows).where(
+                tuple_(*(rows.c[name] for name in names)).in_(
+                    select(*(identity.c[name] for name in names))
+                )
+            )
+            for rows in sources
+        )
+        retained = tuple(retained_list)
+    versions = (
+        union_all(native, *retained).cte("p11_plugin_versions")
+        if retained
+        else (native.cte("p11_plugin_versions"))
+    )
+    ranking: CTE | Subquery = versions if events is None else events(versions)
+    return versions, latest_replay_versions(ranking).select().cte("p11_plugin_winners")
+
+
+def latest_replay_versions(rows: Subquery | CTE):
     group = (rows.c.raw_kind, rows.c.channel, rows.c.source_key)
+    owner = ("plugin_id",) if "plugin_id" in rows.c else ()
     by_version = select(
         rows,
         func.row_number()
         .over(
-            partition_by=(*group, rows.c.content_hash),
+            partition_by=(*(rows.c[name] for name in owner), *group, rows.c.content_hash),
             order_by=(rows.c.legacy.desc(), rows.c.received_at, rows.c.legacy_order, rows.c.id),
         )
         .label("version_rank"),
@@ -548,6 +642,7 @@ def latest_replay_versions(rows: Subquery):
             func.row_number()
             .over(
                 partition_by=(
+                    *(by_version.c[name] for name in owner),
                     by_version.c.raw_kind,
                     by_version.c.channel,
                     by_version.c.source_key,
@@ -566,14 +661,22 @@ def latest_replay_versions(rows: Subquery):
     )
     # The retired archive used only its numeric ID to select the latest version.
     # Receipt times compare the winners across stores, where IDs are incomparable.
+    received = by_store.c.received_at.desc()
+    if owner:
+        received = received.nulls_last()
     by_latest = (
         select(
             by_store,
             func.row_number()
             .over(
-                partition_by=(by_store.c.raw_kind, by_store.c.channel, by_store.c.source_key),
+                partition_by=(
+                    *(by_store.c[name] for name in owner),
+                    by_store.c.raw_kind,
+                    by_store.c.channel,
+                    by_store.c.source_key,
+                ),
                 order_by=(
-                    by_store.c.received_at.desc(),
+                    received,
                     by_store.c.legacy_order.desc().nulls_last(),
                     by_store.c.content_hash.desc(),
                 ),
@@ -589,26 +692,43 @@ def latest_replay_versions(rows: Subquery):
 def replay_record(
     row: RowMapping, binding: LegacySourceBinding, kind: str
 ) -> tuple[ArchivedRecord, int]:
+    # Only a legacy relation can lack a body (plugin_records.body is NOT NULL): no record.
+    if row["body"] is None:
+        raise PluginArchiveError("archive_legacy_record_integrity")
     # Bound the raw JSON before decoding and charge the full serialized envelope afterward.
     device = row["device"] or ""
     if len(row["body"]) + len(device) > BATCH_BYTES:
         raise PluginArchiveError("archive_replay_record_limit")
-    result = archive_record(row, binding, kind)
+    body = None
     if row["legacy"]:
-        verify_record_digest(result["body"], result["content_hash"])
-    size = max(4 * len(row["body"]), len(canonical_json(result).encode("utf-8")) + 2)
+        # The stored text is read once, the strict way, and checked against the retained digest
+        # before the record is built from that same value.
+        body = stored_body(row["body"])
+        if body is READER_LIMIT:
+            raise PluginArchiveError("archive_replay_record_limit")
+        verify_record_digest(body, row["content_hash"])
+    try:
+        result = archive_record(row, binding, kind, body=body)
+        envelope = canonical_json(result)
+    except RecursionError:
+        # Nesting past what this reader decodes or encodes: a limit, not a damaged record.
+        raise PluginArchiveError("archive_replay_record_limit") from None
+    size = max(4 * len(row["body"]), len(envelope.encode("utf-8")) + 2)
     if size > BATCH_BYTES:
         raise PluginArchiveError("archive_replay_record_limit")
     return result, size
 
 
-def archive_record(row: RowMapping, binding: LegacySourceBinding, kind: str) -> ArchivedRecord:
+def archive_record(
+    row: RowMapping, binding: LegacySourceBinding, kind: str, *, body: object = None
+) -> ArchivedRecord:
+    """``body``: the already verified value of a legacy record's stored text."""
     result: ArchivedRecord = {
         "record_id": row["id"],
         "kind": kind,
         "key": row["source_key"],
         "content_hash": row["content_hash"],
-        "body": typed(JsonValue, json.loads(row["body"])),
+        "body": typed(JsonValue, json.loads(row["body"]) if body is None else body),
         "channel": row["channel"],
         "source": binding.source_code,
         "provider": binding.provider,

@@ -178,21 +178,6 @@ def restore_projection(dump: Path, target: str) -> None:
             }:
                 raise ValueError("stop app and plugin-migrations before restoring the live archive")
         require_stopped_volumes({part: cfg["volumes"][part]["name"] for part in VOLUMES})
-    # Confirm this database and both roles before pg_restore can clean any object.
-    # runtime is a validated PostgreSQL identifier. target is passed as a separate argument.
-    preflight = f"""
-        SELECT count(*)=2 AND bool_and(rolcanlogin AND NOT
-          (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
-          AND (SELECT NOT datistemplate FROM pg_database WHERE datname=current_database())
-          AND to_regclass('public.raw_health_data') IS NOT NULL
-          AND to_regclass('public.plugin_applied_revisions') IS NOT NULL
-          AND to_regclass('public.alembic_version') IS NOT NULL
-          AND to_regnamespace('healthos_plugins') IS NOT NULL
-        FROM pg_roles WHERE rolname IN ('{runtime}','healthos_plugin_ddl')
-    """
-    if live:
-        preflight = f"""SELECT ({preflight}) AND NOT EXISTS (SELECT FROM pg_stat_activity
-          WHERE datname=current_database() AND usename IN ('{runtime}','healthos_plugin_ddl'))"""
     psql = [
         "docker",
         "compose",
@@ -207,40 +192,62 @@ def restore_projection(dump: Path, target: str) -> None:
         target,
         "--set=ON_ERROR_STOP=1",
     ]
-    if output(*psql, "-c", preflight) != "t":
+    if output(*psql, "-c", projection_preflight(runtime, live=live)) != "t":
         raise ValueError("database, role or quiescence preflight failed")
     with dump.open("rb") as encrypted:
         pipe(
             crypto(dump, decrypt=True),
-            [
-                "docker",
-                "compose",
-                "exec",
-                "-T",
-                "postgres",
-                "pg_restore",
-                "-U",
-                "health",
-                "--dbname",
-                target,
-                "--schema=healthos_plugins",
-                "--clean",
-                "--if-exists",
-                "--single-transaction",
-                "--exit-on-error",
-            ],
+            ["docker", "compose", "exec", "-T", "postgres", *projection_restore(target)],
             stdin=encrypted,
         )
-
-    # pg_restore -n restores object ACLs, but skips the schema's separate ACL
-    # entry. Reapply the two bootstrap grants, leaving per-object rights intact.
     subprocess.run(
         [*psql, "--set", f"runtime={runtime}", "--file=-"],
-        input='BEGIN; GRANT USAGE ON SCHEMA healthos_plugins TO :"runtime"; '
-        "GRANT USAGE, CREATE ON SCHEMA healthos_plugins TO healthos_plugin_ddl; COMMIT;",
+        input=PROJECTION_GRANTS,
         text=True,
         check=True,
     )
+
+
+def projection_preflight(runtime: str, *, live: bool) -> str:
+    # Confirm this database and both roles before pg_restore can clean any object.
+    # runtime is a validated PostgreSQL identifier.
+    preflight = f"""
+        SELECT count(*)=2 AND bool_and(rolcanlogin AND NOT
+          (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+          AND (SELECT NOT datistemplate FROM pg_database WHERE datname=current_database())
+          AND to_regclass('public.raw_health_data') IS NOT NULL
+          AND to_regclass('public.plugin_applied_revisions') IS NOT NULL
+          AND to_regclass('public.alembic_version') IS NOT NULL
+          AND to_regnamespace('healthos_plugins') IS NOT NULL
+        FROM pg_roles WHERE rolname IN ('{runtime}','healthos_plugin_ddl')
+    """
+    if live:
+        preflight = f"""SELECT ({preflight}) AND NOT EXISTS (SELECT FROM pg_stat_activity
+          WHERE datname=current_database() AND usename IN ('{runtime}','healthos_plugin_ddl'))"""
+    return preflight
+
+
+def projection_restore(target: str) -> list[str]:
+    return [
+        "pg_restore",
+        "-U",
+        "health",
+        "--dbname",
+        target,
+        "--schema=healthos_plugins",
+        "--clean",
+        "--if-exists",
+        "--single-transaction",
+        "--exit-on-error",
+    ]
+
+
+# pg_restore -n restores object ACLs, but skips the schema's separate ACL
+# entry. Reapply the two bootstrap grants, leaving per-object rights intact.
+PROJECTION_GRANTS = (
+    'BEGIN; GRANT USAGE ON SCHEMA healthos_plugins TO :"runtime"; '
+    "GRANT USAGE, CREATE ON SCHEMA healthos_plugins TO healthos_plugin_ddl; COMMIT;"
+)
 
 
 def main() -> int:

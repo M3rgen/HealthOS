@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .source_chain_locks import lock_data_type as lock_data_type
     from .source_chain_locks import try_lock_deferrals as try_lock_deferrals
     from .source_chain_model import Chains as Chains
+    from .source_chain_model import joined_conflicts as joined_conflicts
     from .source_chain_repository import database_now as database_now
     from .source_chain_repository import load_chains as load_chains
     from .source_chain_repository import record_evidence as record_evidence
@@ -72,11 +73,11 @@ if TYPE_CHECKING:
     from .source_precedence import category as category
     from .source_precedence import google_source as google_source
     from .source_precedence import google_source_of as google_source_of
-    from .source_precedence import known_source as known_source
     from .source_precedence import label as label
     from .source_precedence import resolve as resolve
     from .source_precedence import resolve_samples as resolve_samples
     from .source_precedence import resolve_sessions as resolve_sessions
+    from .source_precedence import source_alias as source_alias
     from .source_silence import SilentSources as SilentSources
     from .source_silence import silent_sources as silent_sources
 
@@ -135,6 +136,7 @@ _CONTRACT = {
     "lock_data_type": "source_chain_locks",
     "try_lock_deferrals": "source_chain_locks",
     "Chains": "source_chain_model",
+    "joined_conflicts": "source_chain_model",
     "database_now": "source_chain_repository",
     "load_chains": "source_chain_repository",
     "record_evidence": "source_chain_repository",
@@ -151,11 +153,11 @@ _CONTRACT = {
     "category": "source_precedence",
     "google_source": "source_precedence",
     "google_source_of": "source_precedence",
-    "known_source": "source_precedence",
     "label": "source_precedence",
     "resolve": "source_precedence",
     "resolve_samples": "source_precedence",
     "resolve_sessions": "source_precedence",
+    "source_alias": "source_precedence",
     "SilentSources": "source_silence",
     "silent_sources": "source_silence",
 }

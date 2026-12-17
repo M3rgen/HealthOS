@@ -6,25 +6,47 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterator
+from contextlib import aclosing
 from datetime import datetime
+from decimal import getcontext, localcontext
+from functools import wraps
+from inspect import isasyncgenfunction, iscoroutinefunction
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.logging import RedactSecrets
-from app.db.base import Base
 
 # Helpers in tests/support/ assert too: rewrite them like test modules, before any imports them.
 pytest.register_assert_rewrite("support")
 
 from support.sqlite_database import install  # noqa: E402
+from support.sqlite_schema import schema_image  # noqa: E402
 
 install()
+
+
+def pytest_configure(config):
+    from support import pg_backend, shards, sqlite_engine
+
+    # Before anything runs: a SQLite the suite cannot use would fail ~100 tests for the engine's
+    # reason (support/sqlite_engine.py). The PostgreSQL backend does not run those statements.
+    if pg_backend.BACKEND != "postgres" and (problem := sqlite_engine.problem()) is not None:
+        raise pytest.UsageError(problem)
+    # CI's shards: inactive unless HEALTHOS_TEST_SHARD asks for one (support/shards.py).
+    shards.register(config)
+    # The daily determinism reporter registers for every run, so the release gate and CI run
+    # its items for real with no option; it acts on its own items only. An explicit
+    # `-p test_daily_determinism_site_map` has registered the same module already.
+    name = "test_daily_determinism_site_map"
+    if not config.pluginmanager.has_plugin(name) and not config.pluginmanager.is_blocked(name):
+        import test_daily_determinism_site_map
+
+        config.pluginmanager.register(test_daily_determinism_site_map, name)
 
 
 def pytest_collection_modifyitems(config, items):
@@ -48,6 +70,179 @@ os.environ["OVERVIEW_WARM_INTERVAL_MINUTES"] = "0"
 # collected: the same test would see INFO in the full suite and WARNING when run alone.
 ROOT_TEST_LEVEL = logging.INFO
 QUIET_TRANSPORT_LOGGERS = ("httpx", "httpcore")
+DECIMAL_VALIDITY_FAMILIES = (
+    "daily_validity",
+    "daily_replay_determinism",
+    "apple_archive_normalize",
+    "apple_normalize",
+    "apple_precedence",
+    "apple_projection",
+    "apple_readers",
+    "apple_record_row_edges",
+    "apple_sleep",
+    "apple_step",
+    "apple_timed_steps",
+    "garmin_adjacent_streaming",
+    "garmin_bounded",
+    "garmin_daily",
+    "garmin_day_bounds",
+    "garmin_heart",
+    "garmin_normalize",
+    "garmin_projection",
+    "garmin_scalar",
+    "garmin_sleep",
+    "garmin_step",
+    "garmin_workout_validity",
+    "garmin_workout_values",
+    "google_daily",
+    "google_heart",
+    "google_platform_daily",
+    "google_sleep",
+    "google_step",
+    "google_summary_streaming",
+    "normalize",
+    "step_read_order",
+)
+
+
+_DECIMAL_TEST = pytest.StashKey[str]()
+
+
+def _decimal_file(item):
+    family = item.path.stem.removeprefix("test_").removeprefix("pg_")
+    return family.startswith(DECIMAL_VALIDITY_FAMILIES)
+
+
+def _check_decimal_state(started, baseline, where):
+    current = getcontext()
+    changes = [
+        signal.__name__
+        for signal, active in current.flags.items()
+        if active and not baseline.flags[signal]
+    ]
+    changes.extend(
+        name
+        for name in ("prec", "rounding", "traps", "Emin", "Emax", "clamp", "capitals")
+        if getattr(current, name) != getattr(baseline, name)
+    )
+    if current is not started:
+        changes.append("context replaced")
+    if changes:
+        pytest.fail(f"{where} leaked Decimal state: {', '.join(changes)}", pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item):
+    if not _decimal_file(item):
+        return (yield)
+    with localcontext() as started:
+        started.clear_flags()
+        item.config.stash[_DECIMAL_TEST] = item.nodeid
+        try:
+            return (yield)
+        finally:
+            del item.config.stash[_DECIMAL_TEST]
+
+
+def _decimal_phase(item, phase):
+    if not _decimal_file(item):
+        return (yield)
+    started = getcontext()
+    baseline = started.copy()
+    result = yield
+    _check_decimal_state(started, baseline, f"{item.nodeid} ({phase})")
+    return result
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    return (yield from _decimal_phase(item, "setup"))
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    if not _decimal_file(item) or not isinstance(item, pytest.Function):
+        return (yield)
+    original = item.obj
+    if not iscoroutinefunction(original):
+        return (yield from _decimal_phase(item, "call"))
+
+    @wraps(original)
+    async def guarded(*args, **kwargs):
+        started = getcontext()
+        baseline = started.copy()
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            _check_decimal_state(started, baseline, f"{item.nodeid} (async call)")
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(item, "obj", guarded)
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    return (yield from _decimal_phase(item, "teardown"))
+
+
+def _guard_async_decimal_fixture(original, label):
+    @wraps(original)
+    async def guarded(*args, **kwargs):
+        async with aclosing(original(*args, **kwargs)) as generator:
+            phase = "setup"
+            while True:
+                started = getcontext()
+                baseline = started.copy()
+                try:
+                    value = await anext(generator)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    _check_decimal_state(started, baseline, f"{label} {phase})")
+                yield value
+                phase = "teardown"
+
+    return guarded
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_fixture_setup(fixturedef, request):
+    """Check broader fixtures started by scoped tests, including their later teardown.
+
+    This guard sees only the current pytest worker's fixture and context lifetimes.
+    """
+    nodeid = request.config.stash.get(_DECIMAL_TEST, None)
+    if nodeid is None:
+        return (yield)
+    label = f"{nodeid} ({fixturedef.scope} fixture {fixturedef.argname}"
+    if isasyncgenfunction(fixturedef.func):
+        guarded = _guard_async_decimal_fixture(fixturedef.func, label)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(fixturedef, "func", guarded)
+            return (yield)
+    if fixturedef.scope == "function":
+        return (yield)
+    started = getcontext()
+    baseline = started.copy()
+    teardown_context = teardown_baseline = None
+
+    def before_teardown():
+        nonlocal teardown_context, teardown_baseline
+        teardown_context = getcontext()
+        teardown_baseline = teardown_context.copy()
+
+    def after_teardown():
+        _check_decimal_state(teardown_context, teardown_baseline, f"{label} teardown)")
+
+    # Pytest runs finalizers in reverse registration order.
+    fixturedef.addfinalizer(after_teardown)
+    try:
+        result = yield
+    finally:
+        fixturedef.addfinalizer(before_teardown)
+    _check_decimal_state(started, baseline, f"{label} setup)")
+    return result
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +301,12 @@ def emptied_history_bounds() -> Iterator[None]:
 def _baseline_root() -> None:
     root = logging.getLogger()
     root.setLevel(ROOT_TEST_LEVEL)
+    # No logger starts a test disabled: a migration run outside a test's own scope (a module
+    # or session fixture runs alembic, whose env.py fileConfig() disables every existing
+    # logger) happens before this snapshot, so restoring the snapshot would keep them off.
+    for item in logging.Logger.manager.loggerDict.values():
+        if isinstance(item, logging.Logger):
+            item.disabled = False
     # Drop configure_logging()'s stdout handler; pytest's capture handlers stay.
     root.handlers = [
         handler
@@ -145,25 +346,6 @@ def preserved_loggers() -> Iterator[None]:
                 item.disabled = False
 
 
-_schema_image: bytes | None = None
-
-
-def _sqlite_schema_image() -> bytes:
-    """The empty schema, built once per process: create_all took 130+ ms per test (triggers and
-    views included), and this suite opens several thousand databases."""
-    global _schema_image
-    if _schema_image is None:
-        engine = create_engine("sqlite://", poolclass=StaticPool)
-        try:
-            with engine.begin() as connection:
-                Base.metadata.create_all(connection)
-            with engine.connect() as connection:
-                _schema_image = connection.connection.driver_connection.serialize()
-        finally:
-            engine.dispose()
-    return _schema_image
-
-
 @pytest.fixture
 def sqlite_database_path() -> Path | None:
     return None
@@ -179,14 +361,14 @@ async def sessions(sqlite_database_path: Path | None):
         return
     database = ":memory:"
     if sqlite_database_path is not None:
-        await asyncio.to_thread(sqlite_database_path.write_bytes, _sqlite_schema_image())
+        await asyncio.to_thread(sqlite_database_path.write_bytes, schema_image())
         database = str(sqlite_database_path)
     engine = create_async_engine(URL.create("sqlite+aiosqlite", database=database))
     try:
         if sqlite_database_path is None:
             async with engine.connect() as connection:
                 raw = (await connection.get_raw_connection()).driver_connection
-                await raw._execute(raw._conn.deserialize, _sqlite_schema_image())
+                await raw._execute(raw._conn.deserialize, schema_image())
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()

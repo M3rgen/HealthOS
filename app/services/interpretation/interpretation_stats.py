@@ -10,7 +10,7 @@ from app.services.shared import DEFAULT_SERIES_FILTER, SeriesFilter, finite_calc
 
 from .archive_query import ArchiveQuery
 from .interpretation_baseline_index import baseline_windows
-from .interpretation_data import DailySeries, FrameData, SeriesKey
+from .interpretation_data import DailySeries, FrameData, SeriesKey, SeriesRow
 from .interpretation_relationship_plan import relationship_plans
 from .interpretation_series import (
     DAILY_KINDS as DAILY_KINDS,
@@ -70,7 +70,7 @@ def statistics_reasons(stats: Statistics) -> list[str]:
 
 
 def frame(key: SeriesKey) -> FrameData:
-    metric, source, definition, unit, method, basis = key
+    metric, source, definition, unit, method, basis = key[:6]
     return FrameData(
         metric=metric,
         source=source,
@@ -179,15 +179,7 @@ def relationships(
     for plan in plans:
         xkey, ykey, lag = plan.x.key, plan.y.key, plan.lag
         pairs: list = [
-            dict(
-                x_date=str(date.fromordinal(day)),
-                y_date=str(date.fromordinal(target)),
-                x=row["value"],
-                y=other["value"],
-                x_records=[e["record"] for e in row["evidence"]],
-                y_records=[e["record"] for e in other["evidence"]],
-            )
-            for day, target, row, other in plan.matching_days()
+            _pair(day, target, row, other) for day, target, row, other in plan.matching_days()
         ]
         expected = max(0, (last - first).days + 1 - abs(lag))
         supported = len(pairs) >= MIN_PAIRS and len(pairs) >= expected * MIN_SUPPORT_FRACTION
@@ -214,6 +206,8 @@ def relationships(
                 other_metric=ykey[0],
                 source=xkey[1],
                 other_source=ykey[1],
+                provider=xkey[6] if len(xkey) == 8 else None,
+                other_provider=ykey[6] if len(ykey) == 8 else None,
                 definition=xkey[2],
                 other_definition=ykey[2],
                 unit=xkey[3],
@@ -238,6 +232,19 @@ def relationships(
             )
         )
     return results
+
+
+def _pair(day: int, target: int, row: SeriesRow, other: SeriesRow) -> dict:
+    return dict(
+        x_date=str(date.fromordinal(day)),
+        y_date=str(date.fromordinal(target)),
+        x=row["value"],
+        y=other["value"],
+        x_records=[e["record"] for e in row["evidence"]],
+        y_records=[e["record"] for e in other["evidence"]],
+        x_evidence_digest=row.get("evidence_digest"),
+        y_evidence_digest=other.get("evidence_digest"),
+    )
 
 
 def _baseline(
@@ -293,6 +300,8 @@ def _baseline(
     return Baseline(
         **frame(key),
         method_details=current["method_details"],
+        provider=key[6] if len(key) == 8 else None,
+        evidence_digest=current.get("evidence_digest"),
         date=str(day),
         value=current["value"],
         eligible=eligible,

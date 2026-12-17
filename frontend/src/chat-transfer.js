@@ -1,6 +1,8 @@
 import { civilRange } from './dates.js';
 import { num } from './format.js';
 import { t } from './i18n/index.js';
+import { archiveRepresentations, chunkBytes, paintArchiveDetails, paintArchiveNotice } from './i18n/umay-archive.js';
+import { scopeLines } from './provider-scope.js';
 
 const { states, actions, counts } = t.transfer;
 
@@ -29,6 +31,39 @@ function countText(values) {
   return Object.entries(counts).map(([key, label]) => t.transfer.count(label, num(values[key] ?? 0))).join(' · ');
 }
 
+/** @param {import('./ui-types').TransferCall} call @param {HTMLElement} body */
+function showArchiveCounts(call, body) {
+  const values = call.by_representation;
+  if (!values) return;
+  const representations = Object.entries(archiveRepresentations)
+    .filter(([kind]) => (values[kind] ?? 0) > 0)
+    .map(([kind, label]) => t.transfer.count(label, num(values[kind])));
+  if (representations.length) node('p', representations.join(' · '), body);
+  if (call.by_provider || values.filtered_json) {
+    const labels = node('div', '', body);
+    paintArchiveDetails(labels, call, range);
+  }
+  if (call.response_bytes !== undefined) node('p', t.transfer.payloadBytes(num(call.response_bytes)), body);
+  if (call.chunk_bytes) node('p', chunkBytes(num(call.chunk_bytes)), body);
+}
+
+/**
+ * @param {import('./ui-types').TransferReceipt} event @param {HTMLElement} notice
+ * @param {HTMLElement} sampleNotice @param {HTMLElement} sampleTotals
+ */
+function showNotice(event, notice, sampleNotice, sampleTotals) {
+  if (event.calls.some(call => call.by_provider)) {
+    paintArchiveNotice(event, notice, sampleNotice, sampleTotals);
+    return;
+  }
+  const healthSent = Object.keys(counts).some(key => key !== 'metadata_items' && event.counts[key] > 0) ||
+    event.calls.some(call => (call.chunk_bytes ?? 0) > 0 || (call.by_representation?.filtered_json ?? 0) > 0);
+  const pluginSent = event.calls.some(call => call.action === 'plugin_tool');
+  notice.textContent = pluginSent ? [healthSent && t.transfer.healthSent, t.transfer.pluginSent].filter(Boolean).join(' ') :
+    healthSent ? t.transfer.healthSent :
+    event.calls.length ? t.transfer.metadataOnly : t.transfer.nothingSent;
+}
+
 // Kept beside this turn's question and answers; never stored or reused by a new socket.
 /** @param {HTMLElement} container */
 function buildView(container) {
@@ -39,30 +74,24 @@ function buildView(container) {
   body.setAttribute('role', 'region');
   body.setAttribute('aria-label', t.transfer.region);
   const totals = node('p', '', body), notice = node('p', '', body), failure = node('p', '', body);
+  const sampleNotice = node('p', '', body), sampleTotals = node('p', '', body);
+  sampleNotice.hidden = sampleTotals.hidden = true;
   node('p', t.transfer.fieldLegend, body);
-  return { details, title, body, totals, notice, failure };
+  return { details, title, body, totals, notice, failure, sampleNotice, sampleTotals };
 }
 
 /** @param {HTMLElement} container */
 export function createTransfer(container) {
-  /** @type {import('./ui-types').TransferReceipt | null} the latest health_transfer frame */
-  let receipt = null;
-  /** @type {{details: HTMLElement, title: HTMLElement, body: HTMLElement, totals: HTMLElement, notice: HTMLElement, failure: HTMLElement} | null} */
+  /** @type {ReturnType<typeof buildView> | null} */
   let view = null;
   let shownCalls = 0;
   /** @param {import('./ui-types').TransferReceipt} event */
-  function update(event) {
-    if (receipt && receipt.turn !== event.turn) return;
-    receipt = event;
+  return function update(event) {
     view ??= buildView(container);
-    const { title, body, totals, notice, failure } = view;
+    const { title, body, totals, notice, failure, sampleNotice, sampleTotals } = view;
     title.textContent = t.transfer.title(/** @type {Record<string, string>} */ (states)[event.status] ?? states.failed);
     totals.textContent = countText(event.counts);
-    const healthSent = Object.keys(counts).some(key => key !== 'metadata_items' && event.counts[key] > 0);
-    const pluginSent = event.calls.some(call => call.action === 'plugin_tool');
-    notice.textContent = pluginSent ? [healthSent && t.transfer.healthSent, t.transfer.pluginSent].filter(Boolean).join(' ') :
-      healthSent ? t.transfer.healthSent :
-      event.calls.length ? t.transfer.metadataOnly : t.transfer.nothingSent;
+    showNotice(event, notice, sampleNotice, sampleTotals);
     failure.hidden = !event.failed_sends;
     failure.textContent = t.transfer.failedSends(num(event.failed_sends));
     event.calls.slice(shownCalls).forEach((/** @type {import('./ui-types').TransferCall} */ call, /** @type {number} */ offset) => {
@@ -75,6 +104,8 @@ export function createTransfer(container) {
         return;
       }
       node('p', countText(call.counts), body);
+      showArchiveCounts(call, body);
+      scopeLines(call.provider_scope, t.providerScope).forEach(line => node('p', line, body));
       node('p', t.transfer.window(range(call.requested), call.timezone), body);
       node('p', t.transfer.dataDates(range(call.data_dates)), body);
       if (call.profile_dates) node('p', t.transfer.profileDates(range(call.profile_dates)), body);
@@ -89,11 +120,5 @@ export function createTransfer(container) {
       call.fields.forEach((/** @type {string} */ field) => node('li', field, list));
     });
     shownCalls = event.calls.length;
-  }
-  return {
-    update,
-    disconnect() {
-      if (receipt?.status === 'active') update({...receipt, status: 'disconnected'});
-    },
   };
 }

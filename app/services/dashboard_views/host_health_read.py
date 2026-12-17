@@ -1,8 +1,9 @@
 """Project dashboard selections into the host health read contract."""
 
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,46 +11,49 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.plugin_evidence_codec import (
     MAX_CIVIL_DAYS,
     CivilWindow,
-    binary64,
     civil_interval,
     read_schema,
     wire_data,
 )
 from app.core.plugin_health_contract import (
     DAILY_METRICS,
-    MEASURES,
-    READER_DAILY_METHOD,
-    DailyDefinition,
-    DailyMetric,
-    DailyUnit,
     HealthMetric,
     HealthReadError,
     HealthRow,
-    ReaderOrigin,
+    ReaderSelection,
+    Selection,
     SelectionGroup,
     Sleep,
     coverage_groups,
     read_daily_row,
 )
-from app.core.plugin_types import DailyValue as PluginDailyValue
-from app.core.providers import DEMO, PROVIDERS
-from app.services import readers
-from app.services.identities import Policy, known_source
+from app.services.archive import SleepChoiceScope, StoredChoice, latest_choice_events
+from app.services.identities import Policy
 from app.services.readers import (
     MAX_SLEEP_SESSIONS,
+    BoundDailyRead,
     CalendarRead,
     DashboardSources,
     DashboardWindow,
     InputEvidence,
     SleepInput,
     canonical_bytes,
-    digest,
     evidence_summary,
     instant,
 )
 
 from .active_readers import ArchiveSelection
-from .dashboard_daily import DailyTrace, DayDecision, collect_days, plugin_daily_window
+from .dashboard_daily import CollectedDays, DayDecision, plugin_daily_window
+from .selected_read import (
+    SelectedDay,
+    SelectedReadRequest,
+    collect_selected_days,
+    provider_code,
+    selected_days,
+    source_code,
+    traced_session_id,
+)
+from .sleep_sessions import SleepGroup, group_roles, selected_sleep_group, sleep_choice_ranges
 
 
 class CivilWindowFields(TypedDict):
@@ -63,6 +67,7 @@ class HostHealthRequest(TypedDict):
     window: CivilWindowFields
     cutoff_at: str
     operation: NotRequired[Literal["coverage"]]
+    include_roles: NotRequired[bool]
 
 
 @dataclass(frozen=True)
@@ -112,7 +117,7 @@ async def prefetch_health_daily(
     *,
     caller: str | None,
     deadline: float | None,
-) -> list[readers.plugin_reading.BoundDailyRead]:
+) -> list[BoundDailyRead]:
     if not selection.snapshot.plugins.readers:
         return []
     metric = request["metric"]
@@ -126,111 +131,37 @@ async def prefetch_health_daily(
     )
 
 
-def _source_code(source: str, platform: str | None = None) -> str:
-    if known_source(source):
-        return source
-    return "OTHER." + digest("source", source if platform is None else platform)[:16]
-
-
-def _provider_code(provider: str) -> str:
-    if provider in PROVIDERS or provider == DEMO:
-        return provider
-    return "OTHER." + digest("provider", provider)[:16]
-
-
-def _reader_day_row(day: date, metric: DailyMetric, decision: DayDecision) -> TracedRow:
-    reader = decision.reader
-    cell = decision.measurement
-    if reader is None or not isinstance(cell, PluginDailyValue):
-        raise HealthReadError("read_context_unavailable")
-    unit, definitions = MEASURES[metric]
-    definition = (
-        cell.definition if metric in ("hrv_ms", "spo2") else cast(DailyDefinition, definitions[0])
-    )
-    if definition is None:
-        raise HealthReadError("reader_scope_unsupported")
-    registration = reader.verified_daily
-    if registration is None:
-        raise HealthReadError("read_context_unavailable")
-    origin = ReaderOrigin(
-        "plugin_reader",
-        reader.binding.plugin_id,
-        reader.readers.name,
-        registration.release_digest,
-    )
-    value = binary64(decision.resolution.value, signed_zero=True)
-    selected, evidence = readers.health_evidence.build_reader_evidence(
-        origin,
-        readers.health_evidence.ReaderDailyValue(
-            day, metric, cast(DailyUnit, unit), definition, value
-        ),
-        registration=registration,
-    )
+def _day_row(day: SelectedDay) -> TracedRow:
+    selected = day.selected
+    if day.reader_origin is not None and selected is not None:
+        selected = ReaderSelection(selected.source, selected.provider, day.reader_origin)
+    evidence = day.evidence
+    if evidence is None:
+        raise ValueError("read_context_unavailable")
     return TracedRow(
         {
-            "date": day.isoformat(),
+            "date": day.date.isoformat(),
             "selected": wire_data(selected),
-            "value": value,
-            "unit": unit,
-            "definition": definition,
-            "method_version": READER_DAILY_METHOD,
-            "missing_reason": None,
-            "evidence": evidence_summary(evidence.ids),
+            "value": day.value,
+            "unit": day.unit,
+            "definition": day.definition,
+            "method_version": day.method_version,
+            "missing_reason": day.missing_reason,
+            "evidence": asdict(evidence),
         },
-        InputEvidence(READER_DAILY_METHOD, evidence.ids),
-    )
-
-
-def _day_row(day: date, metric: DailyMetric, decision: DayDecision) -> TracedRow:
-    if decision.reader is not None:
-        return _reader_day_row(day, metric, decision)
-    unit, definitions = MEASURES[metric]
-    winner = decision.resolution.selected
-    evidence = None
-    selected = definition = None
-    if winner is not None:
-        archive = decision.evidence
-        evidence = (
-            archive.scalars.get((day, metric, winner.source)) if archive is not None else None
-        )
-        if evidence is None or not evidence.ids:
-            raise ValueError("read_context_unavailable")
-        selected = {
-            "source": _source_code(winner.source, evidence.platform),
-            "provider": _provider_code(winner.provider),
-        }
-        if metric == "hrv_ms":
-            definition = winner.extra["hrv_definition"]
-        elif metric == "resting_bpm":
-            definition = definitions[0]
-        else:
-            definition = evidence.definition
-            if definition not in definitions:
-                raise ValueError("read_context_unavailable")
-    return TracedRow(
-        {
-            "date": day.isoformat(),
-            "selected": selected,
-            "value": decision.resolution.value,
-            "unit": unit,
-            "definition": definition,
-            "method_version": evidence.method_version if evidence is not None else None,
-            "missing_reason": None if winner is not None else "no_selected_measurement",
-            "evidence": evidence_summary(evidence.ids if evidence is not None else ()),
-        },
-        evidence,
+        day.input_evidence,
     )
 
 
 def _sleep_row(day: date, source: str, provider: str, item: SleepInput) -> TracedRow:
     if not item.evidence.ids:
         raise ValueError("read_context_unavailable")
-    source, provider = _source_code(source, item.evidence.platform), _provider_code(provider)
+    source, provider = source_code(source, item.evidence.platform), provider_code(provider)
     start, end = instant(item.start), instant(item.end)
     evidence = evidence_summary(item.evidence.ids)
     method = item.evidence.method_version
-    session_id = "s." + digest(
-        "session", [provider, source, start, end, evidence["digest"], method]
+    session_id = traced_session_id(
+        Selection(source, provider), start, end, evidence["digest"], method
     )
     return TracedRow(
         {
@@ -249,6 +180,75 @@ def _sleep_row(day: date, source: str, provider: str, item: SleepInput) -> Trace
         },
         item.evidence,
     )
+
+
+def _sleep_rows_with_roles(
+    group: SleepGroup,
+    sessions: Sequence[SleepInput],
+    zone: ZoneInfo,
+    choices: Sequence[StoredChoice],
+) -> Iterator[TracedRow]:
+    roles = group_roles(group, zone, choices)
+    for raw, item in zip(sessions, group.items, strict=True):
+        row = _sleep_row(group.day, item.source, item.provider, raw)
+        row.row.update(role="main" if item is roles.main else "additional", main_by=roles.main_by)
+        yield row
+
+
+def _choice_scopes(
+    decisions: Sequence[tuple[date, DayDecision]], zone: ZoneInfo, window: DashboardWindow
+) -> list[SleepChoiceScope]:
+    scopes = []
+    for day, decision in decisions:
+        winner = decision.resolution.selected
+        archive = decision.evidence
+        if winner is not None and archive is not None and archive.sleeps.get((day, winner.source)):
+            scopes.append(
+                SleepChoiceScope(
+                    winner.provider, winner.source, sleep_choice_ranges(day, zone, window)
+                )
+            )
+    return scopes
+
+
+async def _sleep_rows(
+    session: AsyncSession,
+    collected: CollectedDays,
+    read: SelectedReadRequest,
+    today: date,
+    *,
+    include_roles: bool,
+) -> tuple[tuple[TracedRow, ...], set[date]]:
+    decisions = [(day, collected.resolve(day, "sleep_seconds")) for day in read.dates]
+    if any(decision.reader is not None for _, decision in decisions):
+        raise HealthReadError("reader_scope_unsupported")
+    zone = read.calendar.zone
+    choices = (
+        await latest_choice_events(session, _choice_scopes(decisions, zone, read.window))
+        if include_roles
+        else None
+    )
+    present: set[date] = set()
+    rows: list[TracedRow] = []
+    for day, decision in decisions:
+        winner = decision.resolution.selected
+        if winner is None:
+            continue
+        present.add(day)
+        archive = decision.evidence
+        if archive is None or not (sessions := archive.sleeps.get((day, winner.source))):
+            raise ValueError("read_context_unavailable")
+        if len(rows) + len(sessions) > MAX_SLEEP_SESSIONS:
+            raise ValueError("metric_output_budget")
+        if choices is None:
+            rows.extend(_sleep_row(day, winner.source, winner.provider, item) for item in sessions)
+            continue
+        group = selected_sleep_group(decision, day, today)
+        rows.extend(_sleep_rows_with_roles(group, sessions, zone, choices))
+    rows.sort(
+        key=lambda item: tuple(item.row[key] for key in ("wake_date", "end", "start", "session_id"))
+    )
+    return tuple(rows), present
 
 
 def _coverage(days: tuple[date, ...], present: set[date], today: date) -> dict:
@@ -294,7 +294,7 @@ async def read_host_health(
     selection: ArchiveSelection,
     policy: Policy,
     trace: HealthTrace,
-    plugin_reads: list[readers.plugin_reading.BoundDailyRead] | None = None,
+    plugin_reads: list[BoundDailyRead] | None = None,
 ) -> dict:
     """Read through the supplied transaction and snapshot. The caller issues receipts."""
     trace.rows = ()
@@ -303,44 +303,25 @@ async def read_host_health(
         raise ValueError("unsupported_metric")
     window, zone, cutoff, today = _window(request)
     sleep = metric == "sleep_sessions"
-    days = tuple(
-        date.fromordinal(ordinal)
-        for ordinal in range(window.first.toordinal(), window.following.toordinal())
-    )
     calendar = _calendar(window, zone, metric)
-    daily_trace = DailyTrace(plugin_reads=plugin_reads)
-    collected = await collect_days(
-        session, window, policy, selection, calendar=calendar, trace=daily_trace
+    read = SelectedReadRequest(
+        window, calendar, policy, selection, trace=True, plugin_reads=plugin_reads
     )
-    key = next(iter(calendar.sources.metrics))
-    decisions = [(day, collected.resolve(day, key)) for day in days]
-    if sleep and any(decision.reader is not None for _, decision in decisions):
-        raise HealthReadError("reader_scope_unsupported")
-    present: set[date] = set()
-    rows: list[TracedRow] = []
-    for day, decision in decisions:
-        winner = decision.resolution.selected
-        if winner is not None:
-            present.add(day)
-        if metric != "sleep_sessions":
-            rows.append(_day_row(day, metric, decision))
-        elif winner is not None:
-            archive = decision.evidence
-            if archive is None or not (sessions := archive.sleeps.get((day, winner.source))):
-                raise ValueError("read_context_unavailable")
-            if len(rows) + len(sessions) > MAX_SLEEP_SESSIONS:
-                raise ValueError("metric_output_budget")
-            rows.extend(_sleep_row(day, winner.source, winner.provider, item) for item in sessions)
-
     if sleep:
-        rows.sort(
-            key=lambda item: tuple(
-                item.row[key] for key in ("wake_date", "end", "start", "session_id")
-            )
+        collected, scope = await collect_selected_days(session, read)
+        traced_rows, present = await _sleep_rows(
+            session,
+            collected,
+            read,
+            today,
+            include_roles=request.get("include_roles", False)
+            and request.get("operation") != "coverage",
         )
-    if "apple" not in daily_trace.read_archives and "apple" not in daily_trace.skipped:
-        daily_trace.skipped["apple"] = "disabled"
-    traced_rows = tuple(rows)
+    else:
+        selected = await selected_days(session, read)
+        scope = selected.scope
+        traced_rows = tuple(_day_row(day) for day in selected.days)
+        present = {day.date for day in selected.days if day.raw_selection is not None}
     output = {
         "contract_version": 1,
         "metric": metric,
@@ -352,19 +333,18 @@ async def read_host_health(
         "cutoff_at": instant(cutoff),
         "scope": {
             "reader": "dashboard_sleep_sessions" if sleep else "dashboard_daily",
-            "read_archives": tuple(daily_trace.read_archives),
+            "read_archives": scope.read_archives,
             "skipped": tuple(
-                {"archive": archive, "reason": reason}
-                for archive, reason in sorted(daily_trace.skipped.items())
+                {"archive": archive, "reason": reason} for archive, reason in scope.skipped
             ),
         },
         "policy": {
             "version": "source_precedence/1",
             "category": "health",
-            "order": tuple(_source_code(source) for source in policy.health),
+            "order": tuple(source_code(source) for source in policy.health),
             "tie": "reader_order",
         },
-        "coverage": _coverage(days, present, today),
+        "coverage": _coverage(read.dates, present, today),
     }
     if request.get("operation") == "coverage":
         output.update(_coverage_rows(traced_rows))

@@ -6,6 +6,12 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from . import (
+        archive_cursor,
+        archive_evidence_verification,
+        archive_fit,
+        archive_pages,
+        archive_rows,
+        archive_sections,
         chat_context,
         chat_relay,
         chat_socket,
@@ -19,13 +25,22 @@ if TYPE_CHECKING:
         codex_runtime_probe,
         codex_runtime_rpc,
         health_transfer,
+        journal_tool,
         plugin_bridge_probe,
         plugin_capabilities,
         plugin_tools,
         plugin_transfer,
+        selection_readiness,
+        selection_witness,
     )
 
 __all__ = [
+    "archive_cursor",
+    "archive_evidence_verification",
+    "archive_fit",
+    "archive_pages",
+    "archive_rows",
+    "archive_sections",
     "chat_context",
     "chat_relay",
     "chat_socket",
@@ -39,10 +54,13 @@ __all__ = [
     "codex_runtime_probe",
     "codex_runtime_rpc",
     "health_transfer",
+    "journal_tool",
     "plugin_bridge_probe",
     "plugin_capabilities",
     "plugin_tools",
     "plugin_transfer",
+    "selection_readiness",
+    "selection_witness",
 ]
 
 

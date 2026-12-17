@@ -186,7 +186,7 @@ async def test_a_day_becomes_tagged_rows_in_the_shared_tables_once(sessions):
         assert workout.end_time.replace(tzinfo=UTC) - workout.start_time.replace(
             tzinfo=UTC
         ) == timedelta(seconds=ACTIVITY_INPUT["duration"])
-        assert workout.calories_kcal == ACTIVITY_INPUT["calories"]
+        assert workout.calories_kcal == Decimal.from_float(ACTIVITY_INPUT["calories"])
         assert workout.distance_meters == Decimal(str(ACTIVITY_INPUT["distance"]))
         # Nothing Google-shaped was written.
         assert await session.scalar(select(func.count()).select_from(RawHealthData)) == 0

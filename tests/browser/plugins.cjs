@@ -14,6 +14,7 @@ const ROOT = path.resolve(__dirname,'../..');
 async function dashboardFixture(page, origin) {
   const data = new Map([
     ['/api/settings/display',{timezone:'UTC'}],['/health',fx.health],['/api/dashboard',fx.dashboard],['/api/profile',fx.userProfile],
+    ['/api/dashboard/baseline',params => ({...fx.baseline(params),rows:[]})],
     ['/api/plugins',fx.pluginInventory],['/api/settings/appearance',fx.appearanceSettings],
     ['/api/devices',fx.devices],['/sync/status',fx.syncStatus]
   ]);

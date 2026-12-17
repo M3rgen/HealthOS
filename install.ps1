@@ -3,11 +3,11 @@ HealthOS installer for Windows 10/11 with Docker Desktop (WSL 2 backend).
 Windows PowerShell 5.1 and PowerShell 7. The Windows counterpart of install.sh: same options,
 same questions, same .env rules.
 
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1))) -Ref main
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1))) -Ref main
   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-DryRun] [-Help]
 
-A bootstrap clones the release tag of this installer (v0.3.0 here); -Ref main follows main.
+A bootstrap clones the release tag of this installer (v0.3.1 here); -Ref main follows main.
 
 Safety: .env is never overwritten (a copy goes to %LOCALAPPDATA%\HealthOS\env-backups first,
 readable only by you, and existing secrets are never replaced), no volume, backup or file is
@@ -54,7 +54,7 @@ try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAc
 $HealthOSPreviousErrorAction = $ErrorActionPreference
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$HEALTHOS_INSTALLER_VERSION = "0.3.0"
+$HEALTHOS_INSTALLER_VERSION = "0.3.1"
 
 $HealthOSRepoUrl = 'https://github.com/M3rgen/HealthOS.git'
 $ReleaseSignerPublic = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKmKaWy+NMxAu8VHI8EqY6cKZnJ3Sbh+KcA6L1OO6Qrx'
@@ -158,7 +158,7 @@ function Show-Usage {
 HealthOS installer for Windows 10/11 (Docker Desktop, WSL 2 backend)
 
 Usage: .\install.ps1 [options]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
 
 Options (the same as install.sh):
   -Lang en|tr                  language (asked; English preselected)
@@ -206,7 +206,7 @@ Linux server is the recommended platform for an always-on install.
 Windows 10/11 i\u00e7in HealthOS kurulumu (Docker Desktop, WSL 2 altyap\u0131s\u0131)
 
 Kullan\u0131m: .\\install.ps1 [se\u00e7enekler]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
 
 Se\u00e7enekler (install.sh ile ayn\u0131):
   -Lang en|tr                  dil (sorulur; \u0130ngilizce \u00f6nse\u00e7ili)
@@ -831,6 +831,46 @@ function Read-Secret {
 function Add-Note {
     param([string]$Text)
     $script:Notes.Add($Text)
+}
+
+function Get-CheckoutVersion {
+    # The [project] version in the checkout's pyproject.toml; empty when it cannot be read.
+    param([string]$Dir)
+    $path = Join-Path $Dir 'pyproject.toml'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
+    try { $lines = [System.IO.File]::ReadAllLines($path) } catch { return '' }
+    $inProject = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\[') { $inProject = ($line -match '^\[project\]\s*$'); continue }
+        if ($inProject -and $line -match '^version\s*=\s*"([^"]*)"') { return $Matches[1] }
+    }
+    return ''
+}
+
+function Test-VersionOlder {
+    # True when version A is an older release than B (numeric parts, X.Y.Z[.N]).
+    param([string]$A, [string]$B)
+    $x = @($A.Split('.') | ForEach-Object { [int]$_ })
+    $y = @($B.Split('.') | ForEach-Object { [int]$_ })
+    $count = [Math]::Max($x.Count, $y.Count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $left = 0; $right = 0
+        if ($i -lt $x.Count) { $left = $x[$i] }
+        if ($i -lt $y.Count) { $right = $y[$i] }
+        if ($left -lt $right) { return $true }
+        if ($left -gt $right) { return $false }
+    }
+    return $false
+}
+
+function Get-CheckoutVersionNotice {
+    # An existing checkout is built as it is: running another release's installer changes no code.
+    param([string]$Found, [string]$Installer, [string]$Dir)
+    if ($Found -notmatch '^[0-9]{1,9}(\.[0-9]{1,9})*$' -or $Found -eq $Installer) { return '' }
+    if (Test-VersionOlder $Found $Installer) {
+        return ((M 'This checkout holds HealthOS {0}; this installer is {1}. It builds and starts the checked-out {0} and does not change your code. To move to {1}: take a backup, read its release notes (some releases need extra steps), then in {2} run git fetch --tags; git checkout v{1} and run .\install.ps1 from there.' 'Bu kopyada HealthOS {0} var; bu kurulum arac\u0131 {1}. Kopyadaki {0} derlenip ba\u015flat\u0131l\u0131r, kodunuz de\u011fi\u015ftirilmez. {1} s\u00fcr\u00fcm\u00fcne ge\u00e7mek i\u00e7in: yedek al\u0131n, s\u00fcr\u00fcm notlar\u0131n\u0131 okuyun (baz\u0131 s\u00fcr\u00fcmler ek ad\u0131m ister), sonra {2} i\u00e7inde git fetch --tags; git checkout v{1} \u00e7al\u0131\u015ft\u0131r\u0131p .\\install.ps1''i oradan \u00e7al\u0131\u015ft\u0131r\u0131n.') -f $Found, $Installer, $Dir)
+    }
+    return ((M 'This checkout holds HealthOS {0}, newer than this installer ({1}). It builds and starts {0}. Do not check out an older release over a newer database; use the installer in the checkout ({2}\install.ps1).' 'Bu kopyada bu kurulum arac\u0131ndan ({1}) daha yeni olan HealthOS {0} var. {0} derlenip ba\u015flat\u0131l\u0131r. Daha yeni bir veritaban\u0131n\u0131n \u00fczerine eski bir s\u00fcr\u00fcm ge\u00e7irmeyin; kopyadaki kurulum arac\u0131n\u0131 kullan\u0131n ({2}\\install.ps1).') -f $Found, $Installer, $Dir)
 }
 
 function Select-Language {
@@ -1957,7 +1997,7 @@ function Install-HostJobs {
             if ($LASTEXITCODE -ne 0) { Say-Warn (M 'uv sync failed; the bridge task will retry at the next sign-in.' 'uv sync ba\u015far\u0131s\u0131z; k\u00f6pr\u00fc g\u00f6revi bir sonraki oturumda yeniden dener.') }
             $code = Invoke-ChildScript (Join-Path $windowsDir 'start-umay-bridge.ps1') @{}
             if ($code -ne 0) {
-                Say-Warn ((M 'The bridge did not start (is "codex login" done?). Log: {0}' 'K\u00f6pr\u00fc ba\u015flamad\u0131 ("codex login" yap\u0131ld\u0131 m\u0131?). G\u00fcnl\u00fck: {0}') -f (Join-Path (Get-HealthOSLogDir) 'umay-bridge.log'))
+                Say-Warn ((M 'The bridge did not start. Its log says why: {0}. Two common causes: "codex login" is not done, or an older bridge is still running (Umay refuses it after an update; the log names the process to stop). Then run the installer again.' 'K\u00f6pr\u00fc ba\u015flamad\u0131. Nedeni g\u00fcnl\u00fckte: {0}. S\u0131k iki neden: "codex login" yap\u0131lmam\u0131\u015f ya da eski bir k\u00f6pr\u00fc h\u00e2l\u00e2 \u00e7al\u0131\u015f\u0131yor (Umay g\u00fcncellemeden sonra onu reddeder; g\u00fcnl\u00fck durdurulacak s\u00fcreci adland\u0131r\u0131r). Sonra kurulumu yeniden \u00e7al\u0131\u015ft\u0131r\u0131n.') -f (Join-Path (Get-HealthOSLogDir) 'umay-bridge.log'))
             }
         }
     }
@@ -2213,7 +2253,7 @@ function Start-Stack {
     Test-ComposePorts
     Invoke-InstallerCompose (Find-Tool 'docker') @('up', '-d', '--build') | Out-Host
     if ($LASTEXITCODE -ne 0) {
-        Stop-Installer 1 (M 'docker compose up failed. See: docker compose logs --tail=100 app (in the checkout). Fix the cause and run the installer again; it is safe to repeat.' 'docker compose up ba\u015far\u0131s\u0131z. Bak\u0131n: docker compose logs --tail=100 app (kurulum klas\u00f6r\u00fcnde). Nedeni giderip kurulumu yeniden \u00e7al\u0131\u015ft\u0131r\u0131n; tekrarlamak g\u00fcvenlidir.')
+        Stop-Installer 1 (M 'docker compose up failed. See, in the checkout: docker compose logs --tail=100 migrate (the database migration runs before the app), then docker compose logs --tail=100 app. Fix the cause and run the installer again; it is safe to repeat.' 'docker compose up ba\u015far\u0131s\u0131z. Kurulum klas\u00f6r\u00fcnde bak\u0131n: docker compose logs --tail=100 migrate (veritaban\u0131 g\u00f6\u00e7\u00fc uygulamadan \u00f6nce \u00e7al\u0131\u015f\u0131r), sonra docker compose logs --tail=100 app. Nedeni giderip kurulumu yeniden \u00e7al\u0131\u015ft\u0131r\u0131n; tekrarlamak g\u00fcvenlidir.')
     }
     $url = "http://127.0.0.1:$(Get-AppPort)/health/live"
     Say ((M 'Waiting for {0} ...' '{0} bekleniyor ...') -f $url)
@@ -2444,6 +2484,8 @@ function Invoke-HealthOSInstaller {
         if (-not (Test-Checkout $script:RepoDir)) {
             Stop-Installer 1 ((M '{0} is missing required HealthOS files.' '{0} i\u00e7inde HealthOS i\u00e7in gereken dosyalar eksik.') -f $script:RepoDir)
         }
+        $versionNotice = Get-CheckoutVersionNotice (Get-CheckoutVersion $script:RepoDir) $HEALTHOS_INSTALLER_VERSION $script:RepoDir
+        if ($versionNotice) { Say-Warn $versionNotice; Add-Note $versionNotice }
     }
     Say ((M 'Checkout: {0}' 'Kurulum klas\u00f6r\u00fc: {0}') -f $script:RepoDir)
     . (Join-Path (Join-Path (Join-Path $script:RepoDir 'deploy') 'windows') 'common.ps1')

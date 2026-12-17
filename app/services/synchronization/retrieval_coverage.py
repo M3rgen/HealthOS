@@ -42,6 +42,7 @@ from app.services.readers import sleep_wake_window
 from app.services.shared import CivilDateRange
 
 from .coverage_projected import projected_presence
+from .coverage_raw import summary_coverage_candidates
 from .coverage_reading import (
     COVERAGE_BUDGET_BYTES,
     METRICS,
@@ -395,25 +396,23 @@ def _returned_in_day(
     return returned
 
 
-async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
-    # Guard all readers, including the existing metric adapters, before materializing rows.
-    lower, upper = window.start, window.stop
-    if spec.kind == RecordKind.daily:
-        lower = datetime.combine(window.first, time.min, UTC)
-        upper = datetime.combine(window.end + timedelta(days=1), time.min, UTC)
-    # Sleep and its summaries count on the local day the sleep ended (WAKE_DATED_TYPES).
-    column = Raw.source_end_time if spec.name in WAKE_DATED_TYPES else Raw.source_start_time
-    condition = (Raw.data_type == spec.name, column >= lower, column < upper)
-    metric = next((metric for metric in METRICS if metric.data_type == spec.name), None)
-    if not metric and (cells := await projected_presence(session, spec, window, lower, upper)):
-        if cells.records > MAX_RECORDS:  # the same rows, counted from their hour cells
-            raise CoverageLimit("coverage_record_limit")
-        return cells.presence(window)
+async def _presence_record_count(
+    session: AsyncSession,
+    spec: DataTypeSpec,
+    window: Window,
+    metric: Metric | None,
+    span: tuple[datetime, datetime],
+    condition: tuple,
+):
+    lower, upper = span
     model = NORMALIZED.get(metric.read) if metric else None
-    if model is not None and metric is not None and metric.read == "steps":
+    candidates = summary_coverage_candidates(session, spec.name, window) if metric else None
+    if candidates is not None:
+        return await session.scalar(select(func.count()).select_from(candidates))
+    elif model is not None and metric is not None and metric.read == "steps":
         # Step readers now select current raw intervals. Bound that same candidate
         # set, including corrections whose retained normalized interval moved away.
-        count = await step_rows(session, lower, upper)
+        return await step_rows(session, lower, upper)
     elif model is not None and metric is not None:
         if metric.read == "sleep":
             # Current wake dates, including missing starts; never retained old dates.
@@ -425,9 +424,33 @@ async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
             # Weight presence reads current source timestamps, including invalid
             # corrections moved away from their preserved normalized timestamp.
             bounds = condition
-        count = await session.scalar(select(func.count()).select_from(Raw).where(*bounds))
+        return await session.scalar(select(func.count()).select_from(Raw).where(*bounds))
     else:
-        count = await session.scalar(select(func.count()).select_from(Raw).where(*condition))
+        return await session.scalar(select(func.count()).select_from(Raw).where(*condition))
+
+
+async def presence(
+    session: AsyncSession, spec: DataTypeSpec, window: Window, *, cells: bool = True
+):
+    """``cells=False`` takes the raw read path even where the hour cells could serve the
+    window (the rebuild compares both; every other caller keeps the default)."""
+    # Guard all readers, including the existing metric adapters, before materializing rows.
+    lower, upper = window.start, window.stop
+    if spec.kind == RecordKind.daily:
+        lower = datetime.combine(window.first, time.min, UTC)
+        upper = datetime.combine(window.end + timedelta(days=1), time.min, UTC)
+    # Sleep and its summaries count on the local day the sleep ended (WAKE_DATED_TYPES).
+    column = Raw.source_end_time if spec.name in WAKE_DATED_TYPES else Raw.source_start_time
+    condition = (Raw.data_type == spec.name, column >= lower, column < upper)
+    metric = next((metric for metric in METRICS if metric.data_type == spec.name), None)
+    projected = None
+    if cells and not metric:
+        projected = await projected_presence(session, spec, window, lower, upper)
+    if projected:
+        if projected.records > MAX_RECORDS:  # the same rows, counted from their hour cells
+            raise CoverageLimit("coverage_record_limit")
+        return projected.presence(window)
+    count = await _presence_record_count(session, spec, window, metric, (lower, upper), condition)
     if (count or 0) > MAX_RECORDS:
         raise CoverageLimit("coverage_record_limit")
     if metric:
@@ -458,6 +481,9 @@ async def presence(session: AsyncSession, spec: DataTypeSpec, window: Window):
     values = set().union(*(stream.days for stream in streams.values()))
     if spec.name == "sleep":
         values = await sleep_value_days(session, window)
+    # Generic and step readers already use start time followed by the full fingerprint.
+    if metric and metric.read != "steps":
+        streams = dict(sorted(streams.items()))
     regimes = [
         regime.model_dump(mode="json")
         for stream in streams.values()

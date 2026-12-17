@@ -7,6 +7,7 @@ import { state } from './state.js';
 import { describeSyncError, rawErrors } from './sync-errors.js';
 import { dataTypeLabel } from './data-types.js';
 import { paintHistoryStale } from './history-table.js';
+import { requestExplanationBoard } from './explanation-board.js';
 
 /** @typedef {import('./state.js').DashboardData} DashboardData */
 /** @typedef {import('./state.js').Health} Health */
@@ -134,7 +135,7 @@ export function createDashboardData({
     state.busy = true;
     try {
       const timeout = state.data ? undefined : FIRST_LOAD_TIMEOUT_MS;
-      const [dashboard, health] = await Promise.allSettled([request(`/api/dashboard?${query()}`, {}, timeout), fetchHealth()]);
+      const [dashboard, health] = await Promise.allSettled([requestExplanationBoard(request, `/api/dashboard?${query()}`, timeout), fetchHealth()]);
       const dashboardFailed = paintData(dashboard, { paint, notice, clearNotice, retry, report });
       paintHealth(health, { paint, onHealthFirstKnown, report });
       await reportSyncFailures({ request, notice, clearNotice }, dashboardFailed);

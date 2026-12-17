@@ -74,6 +74,9 @@ run(async () => {
     await page.locator('#assistant-open').click();
     await page.waitForFunction(() => !document.getElementById('assistant-dialog').hidden);
     assert.deepEqual(leftovers(await visible(page)), [], 'assistant');
+    const notice = page.locator('#assistant-data-notice');
+    assert.ok(await notice.isVisible());
+    assert.match(await notice.textContent(), /Tool descriptions and results from enabled plugins/);
     await page.locator('#assistant-close').click();
     await page.locator('[data-page="system"]').click();
     await page.locator('#coverage-open').click();

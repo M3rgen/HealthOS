@@ -8,23 +8,34 @@ of each key. Both operations leave transaction control to the caller.
 import logging
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal, DecimalException
+from decimal import DecimalException
+from json import loads
 from typing import Any, cast
 
-from sqlalchemy import Table, and_, exists, select, tuple_, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import Table, Text, and_, case, exists, select, tuple_, update
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from app.apple.records import AppleRecord
+from app.apple.records import HAE_METRIC, AppleRecord
+from app.core.daily_operands import bounded_json_integer, exact_json_loads, json_operand
 from app.core.ingestion_stats import NormalizeStats
 from app.core.logging import event
 from app.core.providers import APPLE
 from app.core.timeutil import as_utc
-from app.db.dialect import dialect_insert
+from app.db.dialect import database, dialect_insert
 from app.models.apple import AppleRawRecord
 
 from .apple_archive import record_from_row
-from .apple_normalize_rows import Model, Row, candidate_rows, short_type, target_of
+from .apple_normalize_rows import (
+    HAE_DAILY_TYPES,
+    HAE_SLEEP_TYPES,
+    Model,
+    Row,
+    candidate_rows,
+    short_type,
+    target_of,
+)
 from .apple_normalize_validation import RejectedRow, prepare_row
 from .apple_normalize_values import (
     ASLEEP_STAGES,
@@ -50,6 +61,7 @@ __all__ = [
     "offset_of",
     "percent",
     "prepare_record",
+    "rebuild_values",
     "rows_for_record",
     "short_type",
     "sleep_stage",
@@ -59,6 +71,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 _SKIP_COMPARE = {"id", "created_at", "updated_at", "is_quarantined", "quarantine_reason"}
+_SLEEP_FIELDS = ("qty", "totalSleep", "asleep", "core", "deep", "rem", "awake")
 
 
 def prepare_record(record: AppleRecord) -> tuple[list[Row], tuple[str, ...]]:
@@ -101,8 +114,6 @@ def build_rows(records: Iterable[AppleRecord]) -> tuple[dict[Model, list[dict[st
 def _comparable(value: Any) -> Any:
     if isinstance(value, datetime):
         return as_utc(value)
-    if isinstance(value, Decimal):
-        return value.normalize()
     return value
 
 
@@ -198,6 +209,128 @@ async def normalize_records(
     return stats
 
 
+_COLUMNS = (
+    AppleRawRecord.id,
+    AppleRawRecord.channel,
+    AppleRawRecord.kind,
+    AppleRawRecord.type,
+    AppleRawRecord.key,
+    AppleRawRecord.body_sha256,
+    AppleRawRecord.source_name,
+    AppleRawRecord.device,
+    AppleRawRecord.start_time,
+    AppleRawRecord.end_time,
+)
+
+
+def _newest() -> Any:
+    """A record with no newer row of its ``(channel, kind, key)``."""
+    newer = aliased(AppleRawRecord)
+    return ~exists(
+        select(newer.id).where(
+            and_(
+                newer.channel == AppleRawRecord.channel,
+                newer.kind == AppleRawRecord.kind,
+                newer.key == AppleRawRecord.key,
+                newer.id > AppleRawRecord.id,
+            )
+        )
+    )
+
+
+async def _page(session: AsyncSession, filters: list, last_id: int, batch: int) -> list:
+    raw = AppleRawRecord
+    adapter = database(session)
+    point = raw.body.op("->")("point")
+    exact = (raw.kind == HAE_METRIC) & raw.type.in_(HAE_DAILY_TYPES)
+    sleep = (raw.kind == HAE_METRIC) & raw.type.in_(HAE_SLEEP_TYPES)
+    avg, qty = point.op("->")("Avg"), point.op("->")("qty")
+    body = raw.body
+    for name, operand in (("Avg", avg), ("qty", qty)):
+        body = case(
+            (exact & operand.is_not(None), adapter.json_without_member(body, "point", name)),
+            else_=body,
+        )
+    return list(
+        (
+            await session.execute(
+                select(
+                    *_COLUMNS,
+                    case((sleep, None), else_=body).label("body"),
+                    sql_cast(case((sleep, raw.body)), Text).label("sleep_body"),
+                    sql_cast(case((exact, avg)), Text).label("avg"),
+                    sql_cast(case((exact, qty)), Text).label("qty"),
+                )
+                .where(*filters, AppleRawRecord.id > last_id)
+                .order_by(AppleRawRecord.id)
+                .limit(batch)
+            )
+        ).all()
+    )
+
+
+def _page_body(row: Any) -> Any:
+    if row.sleep_body is not None:
+        decoded = exact_json_loads(row.sleep_body, reject_unrepresentable=True)
+        body = loads(row.sleep_body, parse_int=bounded_json_integer)
+        point = body.get("point") if isinstance(body, dict) else None
+        if isinstance(point, dict):
+            point.update((name, decoded["point"][name]) for name in _SLEEP_FIELDS if name in point)
+        return body
+    operands = {
+        name: json_operand(text)
+        for name, text in (("Avg", row.avg), ("qty", row.qty))
+        if text is not None
+    }
+    if not operands:
+        return row.body
+    return {**row.body, "point": {**row.body["point"], **operands}}
+
+
+def _records(found: list) -> list[AppleRecord]:
+    return [
+        # A transient row (never added to the session): the identity map stays empty.
+        record_from_row(
+            AppleRawRecord(
+                channel=row.channel,
+                kind=row.kind,
+                type=row.type,
+                key=row.key,
+                body=_page_body(row),
+                body_sha256=row.body_sha256,
+                source_name=row.source_name,
+                device=row.device,
+                start_time=row.start_time,
+                end_time=row.end_time,
+            )
+        )
+        for row in found
+    ]
+
+
+async def rebuild_values(
+    sessions: async_sessionmaker[AsyncSession], *, batch: int = 5000
+) -> NormalizeStats:
+    """``normalize_archive`` over the whole archive, one transaction per page (package rebuild).
+
+    Each page is normalized exactly as ``normalize_archive`` normalizes it; committing between
+    pages bounds the transaction, since the rebuild writes no raw record the next page reads.
+    """
+    if batch <= 0:
+        raise ValueError("Apple normalization batch must be positive")
+    total = NormalizeStats()
+    last_id = 0
+    while True:
+        async with sessions.begin() as session:
+            found = await _page(session, [_newest()], last_id, batch)
+            if not found:
+                return total
+            last_id = found[-1].id
+            total.add(await normalize_records(session, _records(found)))
+        if len(found) < batch:
+            return total
+
+
 async def normalize_archive(
     session: AsyncSession,
     *,
@@ -212,71 +345,22 @@ async def normalize_archive(
     pages of ``batch`` rows by id, never the whole archive at once; idempotent."""
     if batch <= 0:
         raise ValueError("Apple normalization batch must be positive")
-    newer = aliased(AppleRawRecord)
-    newest = ~exists(
-        select(newer.id).where(
-            and_(
-                newer.channel == AppleRawRecord.channel,
-                newer.kind == AppleRawRecord.kind,
-                newer.key == AppleRawRecord.key,
-                newer.id > AppleRawRecord.id,
-            )
-        )
-    )
-    filters = [newest]
+    filters = [_newest()]
     if since is not None:
         filters.append(AppleRawRecord.start_time >= since)
     if until is not None:
         filters.append(AppleRawRecord.start_time < until)
     if channel is not None:
         filters.append(AppleRawRecord.channel == channel)
-    columns = (
-        AppleRawRecord.id,
-        AppleRawRecord.channel,
-        AppleRawRecord.kind,
-        AppleRawRecord.type,
-        AppleRawRecord.key,
-        AppleRawRecord.body,
-        AppleRawRecord.body_sha256,
-        AppleRawRecord.source_name,
-        AppleRawRecord.device,
-        AppleRawRecord.start_time,
-        AppleRawRecord.end_time,
-    )
     total = NormalizeStats()
     last_id = 0
     pages = 0
     while True:
-        found = (
-            await session.execute(
-                select(*columns)
-                .where(*filters, AppleRawRecord.id > last_id)
-                .order_by(AppleRawRecord.id)
-                .limit(batch)
-            )
-        ).all()
+        found = await _page(session, filters, last_id, batch)
         if not found:
             break
         last_id = found[-1].id
-        records = [
-            # A transient row (never added to the session): the identity map stays empty.
-            record_from_row(
-                AppleRawRecord(
-                    channel=row.channel,
-                    kind=row.kind,
-                    type=row.type,
-                    key=row.key,
-                    body=row.body,
-                    body_sha256=row.body_sha256,
-                    source_name=row.source_name,
-                    device=row.device,
-                    start_time=row.start_time,
-                    end_time=row.end_time,
-                )
-            )
-            for row in found
-        ]
-        total.add(await normalize_records(session, records))
+        total.add(await normalize_records(session, _records(found)))
         pages += 1
         if len(found) < batch:
             break

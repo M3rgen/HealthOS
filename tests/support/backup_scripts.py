@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -87,14 +88,65 @@ def sandbox(tmp_path: Path):
     shutil.rmtree(gnupg, ignore_errors=True)
 
 
+# The producer de-exports caller data before running utilities. Keep shim controls
+# in the fixture, and measure the actual environment before restoring those controls.
+SHIM_WRAPPER = """
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[0])
+config = json.loads(path.with_name(".shim-environment.json").read_text())
+ledger = config.pop("FAKE_CHILD_LEDGER", "")
+if ledger:
+    markers = sorted(key for key in os.environ if "credential-marker" in os.environ[key])
+    with open(ledger, "a") as log:
+        print(json.dumps([path.name, sys.argv[1:4], markers]), file=log)
+os.environ.update(config)
+os.execv(path.with_name("." + path.name), sys.argv)
+"""
+
+
+@contextmanager
+def shim_environment(env: dict[str, str]):
+    original, _, remainder = env["PATH"].partition(os.pathsep)
+    directory = Path(original)
+    if directory.name != "bin" or not directory.is_relative_to(Path(tempfile.gettempdir())):
+        yield env
+        return
+    with tempfile.TemporaryDirectory(prefix="backup-shims-") as work:
+        binaries = Path(work)
+        controls = {
+            key: value
+            for key, value in env.items()
+            if key.startswith(("FAKE_", "FAIL_"))
+            or key in {"INVENTORY_FAULT", "BACKUP_HOST_DIR", "BACKUP_STATUS_HOST_DIR", "SUDO_LOG"}
+        }
+        (binaries / ".shim-environment.json").write_text(json.dumps(controls))
+        for path in directory.iterdir():
+            if not os.access(path, os.X_OK) or not path.is_file():
+                continue
+            if path.is_symlink() and "FAKE_CHILD_LEDGER" not in controls:
+                (binaries / path.name).symlink_to(path)
+                continue
+            (binaries / ("." + path.name)).symlink_to(path)
+            wrapper = binaries / path.name
+            wrapper.write_text(f"#!{sys.executable}\n{SHIM_WRAPPER}")
+            wrapper.chmod(0o700)
+        path_parts = [str(binaries), *([remainder] if remainder else [])]
+        yield {**env, "PATH": os.pathsep.join(path_parts), "TMPDIR": tempfile.gettempdir()}
+
+
 def run(script: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [BASH, str(ROOT / "scripts" / script), *args],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    with shim_environment(env) as prepared:
+        return subprocess.run(
+            [BASH, str(ROOT / "scripts" / script), *args],
+            env=prepared,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
 
 def write_key(env: dict[str, str], mode: int = 0o600) -> Path:
@@ -148,13 +200,14 @@ def run_with_env_file(
     for name in ("backup.sh", "backup_env.sh", "backup_files.py", "write_backup_status.py"):
         shutil.copy(ROOT / "scripts" / name, tree / "scripts")
     (tree / ".env").write_text(content, encoding="utf-8")
-    return subprocess.run(
-        [BASH, str(tree / "scripts" / "backup.sh")],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    with shim_environment(env) as prepared:
+        return subprocess.run(
+            [BASH, str(tree / "scripts" / "backup.sh")],
+            env=prepared,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
 
 @pytest.fixture
@@ -207,21 +260,22 @@ def _interactive_sigint() -> None:
 
 @contextmanager
 def backup_process(env):
-    process = subprocess.Popen(
-        [BASH, str(ROOT / "scripts" / "backup.sh")],
-        env=env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        preexec_fn=_interactive_sigint,
-    )
-    try:
-        yield process
-    finally:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-        process.communicate(timeout=PROCESS_GUARD)
+    with shim_environment(env) as prepared:
+        process = subprocess.Popen(
+            [BASH, str(ROOT / "scripts" / "backup.sh")],
+            env=prepared,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            preexec_fn=_interactive_sigint,
+        )
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=PROCESS_GUARD)
 
 
 @pytest.fixture
@@ -280,3 +334,64 @@ def backup_env_file(sandbox, content: str) -> Path:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o600)
     return path
+
+
+SNAPSHOT_CONTAINER = "a" * 64
+SNAPSHOT_PROJECT = "synthetic-project"
+
+
+def snapshot_topology(database: str = "health", user: str = "health") -> tuple[dict, list[dict]]:
+    image = "postgres:17.10-alpine"
+    network = f"{SNAPSHOT_PROJECT}_database"
+    services = {
+        "backup": {
+            "image": image,
+            "entrypoint": [
+                "/bin/sh",
+                "-c",
+                "if [ -t 1 ]; then echo 'Refusing to write an unencrypted dump to a terminal; "
+                "run scripts/backup.sh.' >&2; exit 2; fi; "
+                "exec pg_dump --format=custom --compress=9",
+            ],
+            "environment": {
+                "PGHOST": "postgres",
+                "PGUSER": user,
+                "PGDATABASE": database,
+                "PGPASSWORD": "synthetic",
+            },
+            "networks": {"database": None},
+        },
+        "postgres": {
+            "image": image,
+            "environment": {
+                "POSTGRES_USER": user,
+                "POSTGRES_DB": database,
+                "POSTGRES_PASSWORD": "synthetic",
+            },
+            "networks": {"database": None},
+        },
+    }
+    model = {
+        "name": SNAPSHOT_PROJECT,
+        "services": services,
+        "networks": {"database": {"name": network}},
+    }
+    inspected = [
+        {
+            "Id": SNAPSHOT_CONTAINER,
+            "State": {"Running": True},
+            "Config": {
+                "Image": image,
+                "Env": [
+                    f"{key}={value}" for key, value in services["postgres"]["environment"].items()
+                ],
+                "Labels": {
+                    "com.docker.compose.project": SNAPSHOT_PROJECT,
+                    "com.docker.compose.service": "postgres",
+                    "com.docker.compose.oneoff": "False",
+                },
+            },
+            "NetworkSettings": {"Networks": {network: {"Aliases": ["postgres"]}}},
+        }
+    ]
+    return model, inspected

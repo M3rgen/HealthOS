@@ -23,31 +23,34 @@ records, not days; unknown counts are ``null``. Nothing here writes.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import json
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select, union_all
+from sqlalchemy import Text, and_, case, cast, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.daily_operands import exact_json_loads
 from app.core.providers import GOOGLE
+from app.core.retained_identity import identity_hash
 from app.core.timeutil import as_utc
 from app.models.coverage_projection import record_classes
 from app.models.eligibility import normalized_counted, raw_counted_of_type
 from app.models.health import SleepSession, Steps, Weight
 from app.models.manual import ManualMeasurement
 from app.models.state import RawHealthData
-from app.parsers.common import payload_hash
 from app.parsers.google_daily import DAILY_SPO2_FIELDS
-from app.parsers.sleep import sleep_asleep_seconds
+from app.parsers.sleep import sleep_asleep_seconds, sleep_document
 from app.parsers.text import optional_text
 from app.services.archive import excluded_measurements
 from app.services.readers import (
+    StepWindow,
     read_current_sleep,
     read_current_steps,
     read_current_weight,
@@ -55,10 +58,12 @@ from app.services.readers import (
     step_window_parts,
 )
 
-from .coverage_raw import raw_value_days
+from .coverage_raw import raw_value_days, summary_coverage_candidates
 from .coverage_types import Metric, Window
 
 SCHEMA_VERSION = "2"
+# A full source fingerprint to the form a reader may send (Umay: its keyed label).
+type SourceKey = Callable[[str], str]
 # UTF-8 JSON, as app/api/codex.py sends it; larger cards are refused, never clipped.
 COVERAGE_BUDGET_BYTES = 12 * 1024
 # Exclusion classes never overlap: a record counts in the first one it matches.
@@ -202,7 +207,9 @@ class Stream:
     records: int = 0
 
 
-def stream_of(data_source: object, streams: dict[str, Stream]) -> Stream:
+def stream_of(
+    data_source: object, streams: dict[str, Stream], key: SourceKey | None = None
+) -> Stream:
     """Group original sources while preparing optional labels for both coverage readers.
 
     Raw JSON is not constrained by the text fields of SourceRegime. Each selected
@@ -214,9 +221,14 @@ def stream_of(data_source: object, streams: dict[str, Stream]) -> Stream:
     Valid strings have no coverage-specific length limit and are kept verbatim.
     Neither these labels nor the guarded containers replace the original source
     used for identity, so two malformed sources can still have separate regimes.
+
+    ``key`` (Umay, P12a round 13) replaces the full fingerprint by its keyed form before it is
+    shortened or sorted on, so no plain fingerprint characters, and no order of them, leave.
     """
     # Hash before guarding containers or labels: presentation is not source identity.
-    fingerprint = payload_hash(data_source)
+    fingerprint = identity_hash(data_source)
+    if key is not None:
+        fingerprint = key(fingerprint)
     if fingerprint not in streams:
         source = data_source if isinstance(data_source, dict) else {}
         device = source.get("device")
@@ -242,7 +254,27 @@ def in_order(streams: dict[str, Stream], first: dict[int, datetime]) -> dict[str
     return dict(sorted(streams.items(), key=lambda item: (first.get(id(item[1]), last), item[0])))
 
 
-async def google_streams(session: AsyncSession, metric: Metric, window: Window):
+def _normalized_value_days(
+    record: dict, metric: Metric, window: Window, sleep_payload: dict | None
+):
+    if metric.read == "steps":
+        step = read_current_steps(record, True)
+        if step is None:
+            return ()
+        left, right, count = step
+        allocation = StepWindow(
+            left, right, count, max(left, window.start), min(right, window.stop)
+        )
+        return tuple(local.date() for local, _, _ in allocation.day_terms(window.zone))
+    measurement = _current_sleep(record, exact_payload=sleep_payload)
+    if measurement is None or measurement[1] <= measurement[0]:
+        return ()
+    return (window.local(as_utc(measurement[1])),)
+
+
+async def google_streams(
+    session: AsyncSession, metric: Metric, window: Window, key: SourceKey | None = None
+):
     """Per source stream, the days with a value; and the counted rows without one."""
     streams: dict[str, Stream] = {}
     first: dict[int, datetime] = {}
@@ -250,7 +282,7 @@ async def google_streams(session: AsyncSession, metric: Metric, window: Window):
     start, stop = window.start, window.stop
     if metric.read in NORMALIZED:
         async with aclosing(_normalized_records(session, metric, window)) as rows:
-            async for record, normalized, started in rows:
+            async for record, normalized, started, sleep_payload in rows:
                 # SQL scalar extraction can turn booleans into 0/1, changing the fingerprint.
                 data_source = record.get("dataSource")
                 if metric.read == "weight":
@@ -260,32 +292,20 @@ async def google_streams(session: AsyncSession, metric: Metric, window: Window):
                         continue
                     timestamp, _ = measurement
                     if start <= timestamp < stop:
-                        stream = stream_of(data_source, streams)
+                        stream = stream_of(data_source, streams, key)
                         stream.records += 1
                         stream.days.add(window.local(timestamp))
                     continue
-                measurement = (
-                    read_current_steps(record) if metric.read == "steps" else _current_sleep(record)
-                )
-                if measurement is None or not normalized:
+                days = _normalized_value_days(record, metric, window, sleep_payload)
+                if not days or not normalized:
                     invalid += 1
                     continue
-                stream = stream_of(data_source, streams)
+                stream = stream_of(data_source, streams, key)
                 if started is not None:  # the row that met the stream first, by start
                     at = as_utc(started)
                     first[id(stream)] = min(first.get(id(stream), at), at)
-                left, right = as_utc(measurement[0]), as_utc(measurement[1])
-                if right <= left:  # no value: the dashboard skips these too (steps and sleep)
-                    continue
                 stream.records += 1
-                if metric.read == "sleep":  # the wake day
-                    stream.days.add(window.local(right))
-                    continue
-                day = max(left, start).astimezone(window.zone).date()
-                last = (min(right, stop) - timedelta(microseconds=1)).astimezone(window.zone).date()
-                while day <= last:
-                    stream.days.add(day)
-                    day += timedelta(days=1)
+                stream.days.update(days)
         # Steps read their window in index parts (``step_window_parts``), meeting the sources
         # in no fixed order: list them by their earliest start, as one start range did.
         return (in_order(streams, first) if metric.read == "steps" else streams), invalid
@@ -295,13 +315,15 @@ async def google_streams(session: AsyncSession, metric: Metric, window: Window):
             if day is None:
                 invalid += 1
             else:
-                stream = stream_of(source, streams)
+                stream = stream_of(source, streams, key)
                 stream.records += 1
                 stream.days.add(day)
     return streams, invalid
 
 
-def _current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
+def _current_sleep(
+    record: dict, *, exact_payload: dict | None = None
+) -> tuple[datetime, datetime, dict] | None:
     """The current interval of a session whose asleep time the dashboard can show.
 
     A valid interval is not enough: the dashboard's estimate also rejects invalid
@@ -312,12 +334,14 @@ def _current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:
     if measurement is None:
         return None
     left, right, payload = measurement
+    if exact_payload is not None:
+        payload = exact_payload
     return measurement if sleep_asleep_seconds(payload, left, right).period is not None else None
 
 
 async def _normalized_records(
     session: AsyncSession, metric: Metric, window: Window
-) -> AsyncGenerator[tuple[dict, bool, datetime | None], None]:
+) -> AsyncGenerator[tuple[dict, bool, datetime | None, dict | None], None]:
     """Yield current raw payloads and whether their normalized row exists, one batch at a time.
 
     Steps, sleep and weight read every counted raw record of the window, so a record
@@ -341,8 +365,11 @@ async def _normalized_records(
     # Aliased: raw_counted's quarantine probe of the normalized table must not correlate.
     row = aliased(model)
     found: ColumnElement[bool] = row.google_data_point_id.is_not(None)
+    document = cast(raw.raw_json, Text) if metric.read == "sleep" else raw.raw_json
+    if metric.read == "steps":
+        document = cast(raw.raw_json, Text).label("step_json")
     query = (
-        select(raw.raw_json, found, raw.source_start_time)
+        select(document, found, raw.source_start_time)
         .select_from(raw)
         .outerjoin(row, raw.google_data_point_id == row.google_data_point_id)
     )
@@ -352,7 +379,15 @@ async def _normalized_records(
     rows = await session.stream(statement, execution_options={"yield_per": _NORMALIZED_BATCH})
     try:
         async for record, exists, started in rows:
-            yield record, bool(exists), started
+            if metric.read == "steps" and isinstance(record, str):
+                yield exact_json_loads(record, retain_wire_types=True), bool(exists), started, None
+            elif isinstance(record, str):
+                decoded, exact = (
+                    sleep_document(record) if metric.read == "sleep" else (json.loads(record), None)
+                )
+                yield decoded, bool(exists), started, exact
+            else:
+                yield record, bool(exists), started, None
     finally:
         await rows.close()
 
@@ -492,10 +527,16 @@ async def metric_exclusions(session: AsyncSession, metric: Metric, window: Windo
         raw = RawHealthData
         # The same classes the coverage hour cells count (app/models/coverage_projection.py).
         _, quarantined, deleted, held = record_classes(raw, metric.data_type)
-        statement = select(*_counts(quarantined, deleted, held)).where(
-            raw.data_type == metric.data_type,
-            raw.source_start_time >= start,
-            raw.source_start_time < stop,
+        statement = select(*_counts(quarantined, deleted, held))
+        candidates = summary_coverage_candidates(session, metric.data_type, window)
+        statement = (
+            statement.join(candidates, raw.id == candidates.c.id)
+            if candidates is not None
+            else statement.where(
+                raw.data_type == metric.data_type,
+                raw.source_start_time >= start,
+                raw.source_start_time < stop,
+            )
         )
         counts = tuple((await session.execute(statement)).one())
         counts = (counts[0], 0, counts[1], counts[2])

@@ -195,3 +195,236 @@ def test_import_failure_reports_and_disposes_every_source(
         operation.assert_any_await(cli_database, sources[1], batch_size=1, dry_run=dry_run)
     else:
         operation.assert_not_awaited()
+
+
+def readiness_lines(
+    checked, accepted=(), unsendable=(), inactive=0, inactive_unsendable=(), other=0
+):
+    from app.cli.archive_commands import READINESS_EXIT_0, READINESS_EXIT_1
+
+    return [
+        f"Live Google record IDs checked / Denetlenen etkin Google kayıt kimliği: {checked}",
+        *(
+            f"accepted Google record IDs / kabul edilen Google kayıt kimliği: {name}: {number}"
+            for name, number in accepted
+        ),
+        *(
+            f"cannot be sent / gönderilemez: {kind}: {category}: {number}"
+            for kind, category, number in unsendable
+        ),
+        "Inactive Google record IDs (deleted, quarantined or superseded; not read while "
+        f"inactive) / Etkin olmayan Google kayıt kimliği (etkin değilken okunmaz): {inactive}",
+        *(
+            "  inactive, form not sendable if it becomes live again / etkin değil, yeniden "
+            f"etkinleşirse biçimi gönderilemez: {kind}: {category}: {number}"
+            for kind, category, number in inactive_unsendable
+        ),
+        "Raw rows of types never used as record IDs / Kayıt kimliği olarak hiç kullanılmayan "
+        f"türlerin ham satırları: {other}",
+        READINESS_EXIT_0,
+        READINESS_EXIT_1,
+    ]
+
+
+RESTING = "daily-resting-heart-rate"
+
+
+def test_umay_readiness_counts_refused_record_ids_by_form_class_only(cli_database):
+    """P07/P08 follow-up: the owner's pre-upgrade check prints counts per form class, no value."""
+    from derived_records import DAY, store, summary
+
+    kind = "daily-resting-heart-rate"
+    witness_shaped = "Raw.garmin.17." + "c" * 64
+    bare_hex = "D" * 64
+    records = [
+        summary(kind, "a", DAY, beatsPerMinute=55),
+        summary(kind, "b", DAY, beatsPerMinute=56) | {"name": witness_shaped},
+        summary(kind, "c", DAY, beatsPerMinute=57) | {"name": bare_hex},
+        summary(kind, "d", DAY, beatsPerMinute=58) | {"name": "e" * 50},
+    ]
+    asyncio.run(store(cli_database, kind, *records))
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 1
+    assert result.stdout.splitlines() == readiness_lines(
+        4, [("google_name", 2)], [(RESTING, "bare_digest", 1), (RESTING, "healthos_shape", 1)]
+    )
+    for value in (witness_shaped, bare_hex, "e" * 50):
+        assert not any(value[i : i + 8] in result.output for i in range(len(value) - 7))
+    assert not any(str(length) in result.output for length in (50, 78))
+
+
+def test_umay_readiness_passes_a_clean_archive(cli_database):
+    from derived_records import DAY, store, summary
+
+    kind = "daily-resting-heart-rate"
+    asyncio.run(store(cli_database, kind, summary(kind, "a", DAY, beatsPerMinute=55)))
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == readiness_lines(1, [("google_name", 1)])
+
+
+def test_umay_readiness_ignores_an_ordinary_fit_import(cli_database):
+    """Round 3, B3 (the reviewer's probe): a FIT import's file id (``garmin-fit:file:<sha>``) never
+    reaches a selection reply; it was counted as a refusal and the check exited 1."""
+    import fit_factory
+
+    from app.services.providers.fit_import import import_fit_bytes
+    from app.services.umay.codex_health import read_health
+
+    day = fit_factory.START.date()
+
+    async def seed_and_read():
+        async with cli_database.begin() as session:
+            await import_fit_bytes(session, fit_factory.activity(serial=4242))
+        window = {"start_date": str(day), "end_date": str(day), "timezone": "UTC"}
+        return [
+            await read_health(cli_database, {"action": action, **window})
+            for action in ("daily", "sessions")
+        ]
+
+    for reply in asyncio.run(seed_and_read()):
+        assert "error" not in reply
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == readiness_lines(0, other=4)
+
+
+def test_umay_readiness_reports_inactive_rows_apart(cli_database):
+    """A deleted or quarantined row is never sent while inactive: counted, not a refusal."""
+    from derived_records import DAY, store, summary
+    from sqlalchemy import update
+
+    from app.models.state import RawHealthData
+
+    kind = "daily-resting-heart-rate"
+    names = ("f" * 64, "users/me/dataPoints/deleted")
+
+    async def seed():
+        records = [
+            summary(kind, str(n), DAY, beatsPerMinute=55 + n) | {"name": name}
+            for n, name in enumerate(names)
+        ]
+        await store(cli_database, kind, *records)
+        async with cli_database.begin() as session:
+            await session.execute(
+                update(RawHealthData)
+                .where(RawHealthData.google_data_point_id == names[0])
+                .values(is_quarantined=True, quarantine_reason="synthetic")
+            )
+            await session.execute(
+                update(RawHealthData)
+                .where(RawHealthData.google_data_point_id == names[1])
+                .values(source_deleted_at=datetime(2026, 9, 30, tzinfo=UTC))
+            )
+
+    asyncio.run(seed())
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == readiness_lines(
+        0, inactive=2, inactive_unsendable=[(RESTING, "bare_digest", 1)]
+    )
+    assert names[0][:8] not in result.output
+
+
+def test_umay_readiness_and_the_read_agree_on_an_out_of_bound_direct_id(cli_database):
+    """Round 3, B3 (the reviewer's probe): a Google name ``raw.garmin.<2**63>.<hex>`` passed the
+    check as direct (exit 0), then ``daily`` blamed the query. The bound is now shared: the
+    check counts it and the read refuses with the form's own code."""
+    from derived_records import DAY, store, summary
+
+    from app.services.umay.chat_relay import run_health_tool
+
+    kind = "daily-resting-heart-rate"
+    name = f"raw.garmin.{2**63}." + "c" * 64
+    record = summary(kind, "a", DAY, beatsPerMinute=55) | {"name": name}
+    asyncio.run(store(cli_database, kind, record))
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 1
+    assert result.stdout.splitlines() == readiness_lines(
+        1, unsendable=[(RESTING, "healthos_shape", 1)]
+    )
+    arguments = {"action": "daily", "start_date": str(DAY), "end_date": str(DAY), "timezone": "UTC"}
+    call = {"tool": "health_archive", "arguments": arguments}
+    reply, ok = asyncio.run(run_health_tool(call, cli_database))
+    assert not ok and reply["code"] == "evidence_form_unsupported"
+    assert reply["form_category"] == "healthos_shape"
+    assert "Sorgu geçersiz" not in json.dumps(reply) and str(2**63) not in json.dumps(reply)
+
+
+# Round 6: the check makes one claim, about forms; it no longer predicts which reads emit a record
+# (rounds 4 and 5 tried and each review found another reader condition). These rows were pinned
+# as exit 0 when every reader skipped them. Under the new definition a live id the selection
+# cannot send is counted and gives exit 1 even when no read includes the record: exit 1 only
+# says that a read which WOULD include it is refused. The read itself still succeeds, which
+# is what the second half of each test pins. A deliberate change of the promise (report, round 6).
+
+
+def _hex_name(n: int) -> str:
+    return hashlib.sha256(f"synthetic round 4 {n}".encode()).hexdigest()
+
+
+def test_umay_readiness_counts_an_exercise_no_read_includes(cli_database):
+    from derived_records import DAY, T0, store
+    from interpretation_records import exercise
+
+    from app.services.umay.codex_health import read_health
+
+    name = _hex_name(1)
+    record = exercise("zero") | {"name": name}
+    [key] = [k for k, value in record.items() if isinstance(value, dict) and "interval" in value]
+    moment = T0.isoformat()
+    record[key] = record[key] | {"interval": {"startTime": moment, "endTime": moment}}
+    window = {"start_date": str(DAY), "end_date": str(DAY), "timezone": "UTC"}
+
+    async def seed_and_read():
+        await store(cli_database, "exercise", record)
+        return await read_health(cli_database, {"action": "sessions", **window})
+
+    reply = asyncio.run(seed_and_read())
+    assert "error" not in reply and reply["summaries"] == []
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 1
+    assert "cannot be sent / gönderilemez: exercise: bare_digest: 1" in result.stdout
+    assert name[:8] not in result.output
+
+
+def test_umay_readiness_counts_a_summary_without_its_measurement(cli_database):
+    from derived_records import DAY, store, summary
+
+    from app.services.umay.codex_health import read_health
+
+    name = _hex_name(2)
+    window = {"start_date": str(DAY), "end_date": str(DAY), "timezone": "UTC"}
+
+    async def seed_and_read():
+        await store(cli_database, RESTING, summary(RESTING, "no-value", DAY) | {"name": name})
+        return [
+            await read_health(cli_database, {"action": action, **window})
+            for action in ("daily", "baseline")
+        ]
+
+    for reply in asyncio.run(seed_and_read()):
+        assert "error" not in reply, reply
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 1
+    assert f"cannot be sent / gönderilemez: {RESTING}: bare_digest: 1" in result.stdout
+
+
+def test_umay_readiness_counts_an_emittable_record(cli_database):
+    """A valid exercise with the same name shape: counted, exit 1, and the read does refuse."""
+    from derived_records import DAY, store
+    from interpretation_records import exercise
+
+    from app.services.umay.codex_health import read_health
+
+    name = _hex_name(3)
+    window = {"start_date": str(DAY), "end_date": str(DAY), "timezone": "UTC"}
+
+    async def seed_and_read():
+        await store(cli_database, "exercise", exercise("valid") | {"name": name})
+        return await read_health(cli_database, {"action": "sessions", **window})
+
+    assert asyncio.run(seed_and_read())["code"] == "evidence_form_unsupported"
+    result = RUNNER.invoke(cli.app, ["umay-readiness"])
+    assert result.exit_code == 1
+    assert "cannot be sent / gönderilemez: exercise: bare_digest: 1" in result.stdout

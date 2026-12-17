@@ -57,6 +57,17 @@
             <div id="body-model" role="img" aria-label="{{i18n:overview.body-model.label}}" data-i18n-aria-label="overview.body-model.label">
               <div class="model-fallback model-loading" aria-hidden="true"><svg viewBox="0 0 120 280" aria-hidden="true"><path fill="#8d8b85" d="M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z"/></svg></div>
             </div>
+            <button type="button" id="figure-pose" popovertarget="figure-pose-menu" aria-controls="figure-pose-menu" aria-expanded="false" aria-label="{{i18n:overview.figure-pose.label}}" data-i18n-aria-label="overview.figure-pose.label"><span data-icon="pose"></span></button>
+            <div id="figure-pose-menu" class="profile-sex-menu" popover="auto" role="group" aria-labelledby="figure-pose-menu-title">
+              <p id="figure-pose-menu-title" class="profile-sex-title" data-i18n="overview.durus">{{i18n:overview.durus}}</p>
+              <div class="profile-sex-options">
+                <button type="button" data-pose="relaxed" aria-pressed="false" data-i18n="overview.durus.rahat">{{i18n:overview.durus.rahat}}</button>
+                <button type="button" data-pose="flex" aria-pressed="false" data-i18n="overview.durus.kolBukme">{{i18n:overview.durus.kolBukme}}</button>
+                <button type="button" data-pose="side" aria-pressed="false" data-i18n="overview.durus.yanProfil">{{i18n:overview.durus.yanProfil}}</button>
+                <button type="button" data-pose="run" aria-pressed="false" data-i18n="overview.durus.kosu">{{i18n:overview.durus.kosu}}</button>
+                <button type="button" data-pose="walk" aria-pressed="false" data-i18n="overview.durus.yuruyus">{{i18n:overview.durus.yuruyus}}</button>
+              </div>
+            </div>
             <div class="profile-sex"><button type="button" id="profile-sex" popovertarget="profile-sex-menu" aria-controls="profile-sex-menu" aria-expanded="false"><span class="profile-sex-label" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</span><span id="profile-sex-value"></span><span class="profile-sex-icon" data-icon="chevron-up"></span></button></div>
             <div id="profile-sex-menu" class="profile-sex-menu" popover="auto" role="group" aria-labelledby="profile-sex-menu-title">
               <p id="profile-sex-menu-title" class="profile-sex-title" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</p>
@@ -92,9 +103,9 @@
             <div class="connection-footer"><span id="queue-state">—</span><button class="button primary" id="sync-button"><span class="button-icon" data-icon="sync"></span> <span data-i18n="overview.simdiEsitle">{{i18n:overview.simdiEsitle}}</span></button></div>
           </section>
           <div class="metric-cards">
-            <section class="panel metric-card steps-card"><div class="metric-top"><span class="metric-icon" data-icon="steps"></span><div><h2 id="steps-label" data-i18n="overview.steps-label">{{i18n:overview.steps-label}}</h2><strong id="steps-value">—</strong></div></div><p id="steps-note" class="metric-note" data-i18n="overview.steps-note">{{i18n:overview.steps-note}}</p><div id="steps-chart" class="chart" role="img" aria-label="{{i18n:overview.steps-chart.label}}" data-i18n-aria-label="overview.steps-chart.label"></div><div class="chart-axis"><span>00:00</span><span class="axis-mid">12:00</span><span>24:00</span></div><button type="button" class="metric-open" data-history-metric="steps" aria-haspopup="dialog" aria-label="{{i18n:overview.adimGecmisiniAc.label}}" aria-describedby="steps-value steps-note" data-i18n-aria-label="overview.adimGecmisiniAc.label"></button></section>
-            <section class="panel metric-card sleep-card"><div class="metric-top"><span class="metric-icon" data-icon="sleep"></span><div><h2 id="sleep-label" data-i18n="overview.sleep-label">{{i18n:overview.sleep-label}}</h2><strong id="sleep-value">—</strong></div></div><p id="sleep-note" class="metric-note" data-i18n="overview.sleep-note">{{i18n:overview.sleep-note}}</p><div id="sleep-chart" class="chart" role="img" aria-label="{{i18n:overview.sleep-chart.label}}" data-i18n-aria-label="overview.sleep-chart.label"></div><div class="chart-axis"><span data-i18n="overview.gunlukSure">{{i18n:overview.gunlukSure}}</span><span id="sleep-axis" data-i18n="overview.sleep-axis">{{i18n:overview.sleep-axis}}</span></div><button type="button" class="metric-open" data-history-metric="sleep" aria-haspopup="dialog" aria-label="{{i18n:overview.uykuGecmisiniAc.label}}" aria-describedby="sleep-value sleep-note" data-i18n-aria-label="overview.uykuGecmisiniAc.label"></button></section>
-            <section class="panel metric-card heart-card"><div class="metric-top"><span class="metric-icon" data-icon="heart"></span><div><h2 data-i18n="overview.dinlenmeNabzi">{{i18n:overview.dinlenmeNabzi}}</h2><strong id="heart-value">—</strong></div></div><p id="heart-note" class="metric-note" data-i18n="overview.heart-note">{{i18n:overview.heart-note}}</p><div id="heart-chart" class="chart" role="img" aria-label="{{i18n:overview.heart-chart.label}}" data-i18n-aria-label="overview.heart-chart.label"></div><div class="chart-axis"><span data-i18n="overview.saatlikOrtalama">{{i18n:overview.saatlikOrtalama}}</span><span data-i18n="overview.atimDk">{{i18n:overview.atimDk}}</span></div><button type="button" class="metric-open" data-history-metric="heart" aria-haspopup="dialog" aria-label="{{i18n:overview.nabizGecmisiniAc.label}}" aria-describedby="heart-value heart-note" data-i18n-aria-label="overview.nabizGecmisiniAc.label"></button></section>
+            <section class="panel metric-card steps-card"><div class="metric-top"><span class="metric-icon" data-icon="steps"></span><div><h2 id="steps-label" data-i18n="overview.steps-label">{{i18n:overview.steps-label}}</h2><strong id="steps-value">—</strong></div></div><p id="steps-note" class="metric-note" data-i18n="overview.steps-note">{{i18n:overview.steps-note}}</p><p id="steps-baseline" class="metric-baseline" hidden></p><div id="steps-chart" class="chart" role="img" aria-label="{{i18n:overview.steps-chart.label}}" data-i18n-aria-label="overview.steps-chart.label"></div><div class="chart-axis"><span>00:00</span><span class="axis-mid">12:00</span><span>24:00</span></div><button type="button" class="metric-open" data-history-metric="steps" aria-haspopup="dialog" aria-label="{{i18n:overview.adimGecmisiniAc.label}}" aria-describedby="steps-value steps-note steps-baseline" data-i18n-aria-label="overview.adimGecmisiniAc.label"></button></section>
+            <section class="panel metric-card sleep-card"><div class="metric-top"><span class="metric-icon" data-icon="sleep"></span><div><h2 id="sleep-label" data-i18n="overview.sleep-label">{{i18n:overview.sleep-label}}</h2><strong id="sleep-value">—</strong></div></div><p id="sleep-note" class="metric-note" data-i18n="overview.sleep-note">{{i18n:overview.sleep-note}}</p><p id="sleep-baseline" class="metric-baseline" hidden></p><div id="sleep-chart" class="chart" role="img" aria-label="{{i18n:overview.sleep-chart.label}}" data-i18n-aria-label="overview.sleep-chart.label"></div><div class="chart-axis"><span data-i18n="overview.gunlukSure">{{i18n:overview.gunlukSure}}</span><span id="sleep-axis" data-i18n="overview.sleep-axis">{{i18n:overview.sleep-axis}}</span></div><button type="button" class="metric-open" data-history-metric="sleep" aria-haspopup="dialog" aria-label="{{i18n:overview.uykuGecmisiniAc.label}}" aria-describedby="sleep-value sleep-note sleep-baseline" data-i18n-aria-label="overview.uykuGecmisiniAc.label"></button></section>
+            <section class="panel metric-card heart-card"><div class="metric-top"><span class="metric-icon" data-icon="heart"></span><div><h2 data-i18n="overview.dinlenmeNabzi">{{i18n:overview.dinlenmeNabzi}}</h2><strong id="heart-value">—</strong></div></div><p id="heart-note" class="metric-note" data-i18n="overview.heart-note">{{i18n:overview.heart-note}}</p><p id="heart-baseline" class="metric-baseline" hidden></p><div id="heart-chart" class="chart" role="img" aria-label="{{i18n:overview.heart-chart.label}}" data-i18n-aria-label="overview.heart-chart.label"></div><div class="chart-axis"><span data-i18n="overview.saatlikOrtalama">{{i18n:overview.saatlikOrtalama}}</span><span data-i18n="overview.atimDk">{{i18n:overview.atimDk}}</span></div><button type="button" class="metric-open" data-history-metric="heart" aria-haspopup="dialog" aria-label="{{i18n:overview.nabizGecmisiniAc.label}}" aria-describedby="heart-value heart-note heart-baseline" data-i18n-aria-label="overview.nabizGecmisiniAc.label"></button></section>
           </div>
         </div>
       </div>
@@ -131,7 +142,7 @@
       <div class="section-title"><span class="section-icon" data-icon="weight"></span><div>
           <h1 data-i18n="measurements.olcumler">{{i18n:measurements.olcumler}}</h1>
           <p data-i18n="measurements.elleGirdiginOlcumlerGoogle">{{i18n:measurements.elleGirdiginOlcumlerGoogle}}</p>
-        </div><button class="button primary" id="measurements-add"><span class="button-icon" data-icon="plus"></span> <span data-i18n="measurements.olcumEkle">{{i18n:measurements.olcumEkle}}</span></button></div>
+        </div><button class="button primary" id="measurements-add" aria-label="{{i18n:measurements.olcumEkle}}" data-i18n-aria-label="measurements.olcumEkle"><span class="button-icon" data-icon="plus"></span> <span data-i18n="measurements.olcumEkle">{{i18n:measurements.olcumEkle}}</span></button><button class="button outline" id="context-open" aria-haspopup="dialog"><span data-i18n="measurements.baglam">{{i18n:measurements.baglam}}</span></button></div>
       <section class="panel">
         <div id="measurements-state" class="page-state" role="status" hidden>
           <span class="empty-illustration" aria-hidden="true"></span>
@@ -172,6 +183,12 @@
           <div class="panel-heading"><h2 id="webhook-title" data-i18n="system.webhook-title">{{i18n:system.webhook-title}}</h2><button type="button" class="button outline" id="webhook-status-open" aria-haspopup="dialog" data-i18n="system.webhook-status-open">{{i18n:system.webhook-status-open}}</button></div>
           <p id="webhook-status-summary" role="status" data-i18n="system.webhook-status-summary">{{i18n:system.webhook-status-summary}}</p>
         </section>
+        <section class="panel identity-rules-panel" id="identity-rules-panel" aria-labelledby="identity-rules-title" hidden>
+          <div class="panel-heading"><h2 id="identity-rules-title"></h2><button type="button" class="button outline" id="identity-rules-count"></button></div>
+          <p id="identity-rules-hint" class="fine-print"></p>
+          <p id="identity-rules-status" class="fine-print" role="status" aria-live="polite"></p>
+          <div id="identity-rules-result" hidden></div>
+        </section>
           <section class="panel settings-panel"><h2 data-i18n="system.baglanti">{{i18n:system.baglanti}}</h2><div id="source-guide" class="source-guide" hidden></div><dl id="system-details" class="system-details"></dl><div id="google-empty" class="empty-state google-empty" hidden><span class="empty-illustration" aria-hidden="true"></span><p data-i18n="system.googleBaglantisiTamamlanmadiVerileri">{{i18n:system.googleBaglantisiTamamlanmadiVerileri}}</p></div><a href="/auth/google/start" class="button outline" data-i18n="system.googleHesabiniBagla">{{i18n:system.googleHesabiniBagla}}</a><form method="post" action="/logout" class="logout-form"><button type="submit" class="text-link" data-i18n="system.cikisYap">{{i18n:system.cikisYap}}</button></form></section>
         </div>
         <div class="system-group" data-group="devices" role="group" data-scroll-focus>
@@ -200,6 +217,8 @@
             <h3 id="apple-import-history-title" class="device-name"></h3>
             <p id="apple-import-empty" class="fine-print" hidden></p>
             <ul id="apple-import-history" class="devices-list" role="list" aria-labelledby="apple-import-history-title" hidden></ul>
+            <div id="apple-package" hidden><h3 id="apple-package-title" class="device-name"></h3><p id="apple-package-digest" class="fine-print"></p><p id="apple-package-note" class="fine-print" hidden></p><ul id="apple-package-members" class="devices-list" role="list" aria-labelledby="apple-package-title" hidden></ul><p id="apple-package-more" class="fine-print" hidden></p></div>
+            <div id="apple-receiver" hidden><h3 id="apple-receiver-title" class="device-name"></h3><p id="apple-receiver-last" class="fine-print" hidden></p><p id="apple-receiver-pending" class="fine-print" hidden></p><ul id="apple-receiver-list" class="devices-list" role="list" aria-labelledby="apple-receiver-title" hidden></ul></div>
           </section>
         </div>
         <div class="system-group" data-group="settings" role="group" data-scroll-focus>
@@ -212,6 +231,10 @@
           <p data-i18n="system.about.data">{{i18n:system.about.data}}</p>
           <h3 data-i18n="system.about.umayTitle">{{i18n:system.about.umayTitle}}</h3>
           <p data-i18n="system.about.umay">{{i18n:system.about.umay}}</p>
+        </section>
+        <section class="panel about-journal-panel" aria-labelledby="about-journal-title">
+          <h2 id="about-journal-title" data-i18n="system.about.journalTitle">{{i18n:system.about.journalTitle}}</h2>
+          <p data-i18n="system.about.journal">{{i18n:system.about.journal}}</p>
         </section>
         </div>
       </div>
@@ -295,6 +318,8 @@
       </div>
       <div id="metric-history-chart" role="img"></div>
       <ol id="metric-history-days" aria-label="{{i18n:metricHistory.metric-history-days.label}}" data-i18n-aria-label="metricHistory.metric-history-days.label"></ol>
+      <section id="sleep-sessions" class="sleep-sessions" aria-labelledby="sleep-sessions-title" hidden><h3 id="sleep-sessions-title" data-i18n="metricHistory.sleep-sessions-title">{{i18n:metricHistory.sleep-sessions-title}}</h3><p id="sleep-sessions-status" role="status"></p><ol id="sleep-sessions-days"></ol></section>
+      <section id="metric-baseline" class="metric-baseline-detail" aria-labelledby="metric-baseline-title" hidden><h3 id="metric-baseline-title"></h3><div id="metric-baseline-body"></div></section>
     </div>
     <footer class="metric-history-footer">
       <nav id="metric-history-pages" aria-label="{{i18n:metricHistory.metric-history-pages.label}}" data-i18n-aria-label="metricHistory.metric-history-pages.label"></nav>

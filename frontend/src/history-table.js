@@ -37,7 +37,8 @@ function hrvBadge(value, definition) {
 function alternativesText(row) {
   return Object.entries(sourceMetrics)
     .flatMap(([metric, [label, format]]) =>
-      alternativesOf(row, metric).map(alt => `${label}: ${escape(sourceLabel(alt.source, alt.label))} ${format(alt.value)}` +
+      alternativesOf(row, metric).map(alt =>
+        `${escape(label)}: ${escape(sourceLabel(alt.source, alt.label))} <span data-explain="${escape(metric)}">${escape(format(alt.value))}</span>` +
         (metric === 'hrv_ms' ? hrvBadge(alt.value, alt.hrv_definition) : '')),
     )
     .join(' · ');
@@ -84,7 +85,7 @@ export function paintHistory(history, { current = false } = {}) {
   setText($('range-caption'), civilRange(history.start_date, history.end_date));
   $('export-button').removeAttribute('aria-disabled');
   /** @type {HTMLAnchorElement} */ ($('export-button')).href =
-    `/api/dashboard/export.csv?${new URLSearchParams({ days: String(history.days.length), end_date: history.end_date, timezone: history.timezone })}`;
+    `/api/dashboard/export.csv?${new URLSearchParams({ days: String(history.days.length), end_date: history.end_date, timezone: history.timezone, provenance: '1' })}`;
   morphChildren($('history-rows'), historyRowsMarkup(history.days));
 }
 

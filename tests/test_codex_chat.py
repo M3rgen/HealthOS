@@ -107,6 +107,25 @@ def test_archive_query_rejects_unbounded_or_write_requests(arguments):
         ArchiveQuery.model_validate(arguments)
 
 
+@pytest.mark.parametrize(
+    "field", ["key", "session_key", "main_session_key", "key_scope", "input_bytes"]
+)
+def test_selected_sleep_rejects_outgoing_disclosure_fields_as_arguments(field):
+    query = {
+        "action": "sleep",
+        "basis": "selected",
+        "start_date": "2026-09-29",
+        "end_date": "2026-09-29",
+    }
+    assert ArchiveQuery.model_validate(query).selected_sleep
+    label = "sleep." + "a" * 32
+    value = {"input_bytes": 65536, "key_scope": "umay"}.get(field, label)
+    with pytest.raises(ValidationError) as caught:
+        ArchiveQuery.model_validate(query | {field: value})
+    (error,) = caught.value.errors()
+    assert error["loc"] == (field,) and error["type"] == "extra_forbidden"
+
+
 def test_same_origin_protects_local_subscription():
     assert codex.same_origin("http://localhost:8000", "localhost:8000")
     assert not codex.same_origin("https://attacker.example", "localhost:8000")

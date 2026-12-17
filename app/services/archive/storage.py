@@ -18,6 +18,7 @@ from app.core.ingestion_stats import StoreStats as StoreStats
 from app.core.logging import event
 from app.core.provenance import current_source, provenance
 from app.core.records import RecordType
+from app.db.base import Base
 from app.db.dialect import database, dialect_insert
 from app.google_health.capture import CapturedResponse
 from app.google_health.client import Page
@@ -501,9 +502,25 @@ def _raw_row(
     }
 
 
+async def write_normalized(session: AsyncSession, model: type, rows: list[dict]) -> None:
+    """The ingestion path's normalized-only write, for a package rebuild of the same rows."""
+    await _upsert_normalized_many(session, model, rows)
+
+
 async def _upsert_normalized_many(session: AsyncSession, model, rows: list[dict]) -> None:
-    if not rows:
-        return
+    # A many-row statement takes its columns from its first row: a later row supplying other
+    # columns (a FIT row's provider and source key beside a Google row's defaults) would lose
+    # them or lack a value. One statement per supplied column set, each in the given order.
+    groups: dict[tuple[str, ...], list[dict]] = {}
+    for row in rows:
+        groups.setdefault(tuple(sorted(row)), []).append(row)
+    for group in groups.values():
+        await _upsert_normalized_group(session, model, group)
+
+
+async def _upsert_normalized_group(
+    session: AsyncSession, model: type[Base], rows: list[dict]
+) -> None:
     table = model.__table__
     statement = dialect_insert(session, table)
     conflict_columns = ["google_data_point_id"]

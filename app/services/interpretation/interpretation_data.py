@@ -21,9 +21,10 @@ class SeriesRow(TypedDict):
     comparable: bool
     method_details: dict[str, Any]
     evidence: list[EvidenceData]
+    evidence_digest: NotRequired[str]
 
 
-type SeriesKey = tuple[str, str, str, str, str, str]
+type SeriesKey = tuple[str, str, str, str, str, str] | tuple[str, str, str, str, str, str, str, int]
 type DailySeries = dict[SeriesKey, dict[date, SeriesRow]]
 # Canonical day/group dictionaries are validated by CanonicalDay after assembly.
 type Group = dict[str, Any]

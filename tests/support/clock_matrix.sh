@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the unit suite at the clock settings that break date arithmetic: midnights, DST changes,
 # month and year ends, and hosts that are not on UTC. Prints one result line per setting and
-# fails if any setting failed. Set CLOCK_OUT to keep the logs.
+# fails if any setting failed. Set CLOCK_OUT to keep the logs, CLOCK_SETTING=<name> to run only
+# that setting (clock.yml runs one job per setting; an unknown name fails).
 #
 #   clock_matrix.sh --preflight   only prove that the harness works; ci.yml runs this on every
 #                                 change, so a broken harness fails the blocking job within a
@@ -41,6 +42,7 @@ fi
 preflight || exit 2
 
 failed=0
+ran=0
 report() {
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "| $1 | $2 | $3 |" >>"$GITHUB_STEP_SUMMARY"
   return 0
@@ -49,6 +51,8 @@ report Ayar Sonuç 'Son satır'
 report --- --- ---
 while IFS='|' read -r name tz moment; do
   [ -n "$name" ] || continue
+  [ -z "${CLOCK_SETTING:-}" ] || [ "$name" = "$CLOCK_SETTING" ] || continue
+  ran=$((ran + 1))
   log="$out/$name.txt"
   if clocked_pytest "$tz" "$moment" -q -n "${WORKERS:-auto}" -m "not integration" >"$log" 2>&1; then
     echo "ok   $name ($tz $moment): $(tail -1 "$log")"
@@ -72,4 +76,8 @@ kathmandu-plus545|Asia/Kathmandu|2027-07-01T18:14:50+00:00
 honolulu-now|Pacific/Honolulu|
 far-future|UTC|2031-07-15T12:00:00+00:00
 SETTINGS
+if [ "$ran" -eq 0 ]; then
+  echo "::error title=Unknown clock setting::CLOCK_SETTING=${CLOCK_SETTING:-} names no setting"
+  exit 2
+fi
 exit "$failed"

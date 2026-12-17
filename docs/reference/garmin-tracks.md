@@ -2,8 +2,8 @@
 
 Migration `20261115_0039` adds only `garmin_tracks`; `20261115_0040` adds the workout links
 (`garmin_track_sessions`). No existing table is changed. The original FIT is authoritative;
-packages can always be derived again from it. The [track API](#track-api) serves them; the
-interface and maps are outside these changes.
+packages can always be derived again from it. The [track API](#track-api) serves them to the
+[workout detail view](maps.md).
 
 ## Storage / Saklama
 
@@ -228,3 +228,24 @@ package), independent of the sample count; no file body is read. In the workout 
 `tests/test_garmin_track_reads.py`, with or without `max_points`, while decoding its samples
 into Python lists alone exceeds it. Thinning runs in a worker thread. The endpoint writes no
 log line; error messages are fixed and never contain a coordinate, a sample value or a name.
+
+## Umay archive sections / Umay arşiv bölümleri
+
+With Umay on, the bounded archive protocol also reads these packages
+([transfer fields](../UMAY_TRANSFER.md#bounded-archive-pages)). A `records` request names one
+imported FIT file by its keyed `file_id`, or one FIT workout by its archived exercise
+`evidence_id` (`workout_id`), plus `section`: `track_summary`, `samples`, `laps` or `events`.
+The selector's raw rows go through the same membership, ownership and quarantine rules as an
+archive listing; a workout reaches a file only through its `garmin_track_sessions` link and uses
+the newest listed upload with a ready package. Pages are the stored arrays, unthinned and in
+stored order, from `first_index` to `next_index`, with a samples section's `total_rows` equal to `sample_count`; lap
+positions are the unthinned `start_index`/`end_index`. A page is at most 65,536 bytes and 2,000
+rows. A section read costs six queries whatever the track length or the number of files, and it
+loads at most the blobs its section needs. Garmin Connect downloads are not reachable this way
+yet. **The samples include latitude and longitude and the summary includes `bounds`, so the
+route goes to OpenAI when Umay reads them** ([privacy](../PRIVACY.md)).
+
+Umay açıkken sınırlı arşiv okuması bu paketleri de okur: anahtarlı `file_id` ya da FIT antrenman
+kaydının `evidence_id`'si (`workout_id`) ve bir `section` ile. Sayfalar saklanan dizilerin
+seyreltilmemiş hâlidir; örnekler enlem ve boylamı, özet `bounds` alanını taşır. **Umay bu
+bölümleri okursa rota OpenAI'ye gider.**

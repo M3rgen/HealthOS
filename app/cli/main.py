@@ -25,6 +25,7 @@ from app.cli.archive_commands import export_response as export_response
 from app.cli.archive_commands import history as history
 from app.cli.archive_commands import import_versions as import_versions
 from app.cli.archive_commands import responses as responses
+from app.cli.archive_commands import umay_readiness
 from app.cli.archive_commands import verify as verify
 from app.cli.demo_commands import demo
 from app.cli.garmin_commands import KINDS_OPTION as KINDS_OPTION
@@ -38,6 +39,7 @@ from app.cli.identity_commands import identity_backfill as identity_backfill
 from app.cli.identity_commands import identity_decide as identity_decide
 from app.cli.identity_commands import identity_sources as identity_sources
 from app.cli.import_commands import import_fit
+from app.cli.package_commands import export_package, verify_package
 from app.cli.plugin_commands import plugin_app
 from app.cli.plugin_host import bind_commands
 from app.cli.rejection_commands import rejections as rejections
@@ -101,6 +103,9 @@ for _command in (
     google_rebind,
     demo,
     import_fit,
+    export_package,
+    verify_package,
+    umay_readiness,
 ):
     app.command()(_command)
 

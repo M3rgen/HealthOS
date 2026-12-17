@@ -14,11 +14,13 @@ packed: callers keep source-deleted and traced reads on the raw reader.
 from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
     ColumnElement,
     Text,
+    Uuid,
     and_,
     case,
     cast,
@@ -32,10 +34,13 @@ from sqlalchemy import true as sql_true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import QueryableAttribute, aliased
 
+from app.core.daily_operands import exact_json_loads
+from app.core.timeutil import as_utc
 from app.db.dialect import database_operation
 from app.models.state import RawHealthData
 from app.models.step_projection import StepHour, StepProjectionState, packable
 
+from .health_evidence import raw_reference
 from .measurement_windows import LONG_STEPS_VALID, step_is_long
 
 METHOD = "google-steps-raw/1"
@@ -71,12 +76,9 @@ def dirty(packet: type[StepHour]):
     )
 
 
-def _gate(lo: datetime, hi: datetime, start: datetime, stop: datetime):
-    """True when the packets of ``[lo, hi)`` hold every row a read of ``[start, stop)`` needs.
-
-    CASE fixes the order: the probes run only after the cheaper ones passed, and the
-    unpacked-row probe only on a valid long steps' index (its rows' own partial index).
-    """
+def _probes(lo: datetime, hi: datetime, start: datetime, stop: datetime):
+    """The gate's probes: the fill reached ``lo``, a dirty hour of ``[lo, hi)``, an unpacked
+    row (unmeasurable or longer than ``PACKED_SPAN``) reaching ``[start, stop)``."""
     hours, raw = aliased(StepHour), aliased(RawHealthData)
     filled = (
         select(StepProjectionState.id)
@@ -94,6 +96,16 @@ def _gate(lo: datetime, hi: datetime, start: datetime, stop: datetime):
         raw.source_end_time >= start,
         ~packable(raw.source_start_time, raw.source_end_time),
     )
+    return filled, stale, unpacked
+
+
+def _gate(lo: datetime, hi: datetime, start: datetime, stop: datetime):
+    """True when the packets of ``[lo, hi)`` hold every row a read of ``[start, stop)`` needs.
+
+    CASE fixes the order: the probes run only after the cheaper ones passed, and the
+    unpacked-row probe only on a valid long steps' index (its rows' own partial index).
+    """
+    filled, stale, unpacked = _probes(lo, hi, start, stop)
     valid = literal_column(LONG_STEPS_VALID, Boolean)
     return case(
         (~valid, false()),
@@ -104,18 +116,91 @@ def _gate(lo: datetime, hi: datetime, start: datetime, stop: datetime):
     )
 
 
-def statement(lo: datetime, hi: datetime, start: datetime, stop: datetime):
+def raw_by_design(start: datetime, stop: datetime):
+    """One boolean: the packets of ``[start, stop)`` are filled, current and intact, yet an
+    unpacked row reaches the window, so the gate refuses them for good and every read takes
+    the raw reader. A failed, pending or damaged fill is never this."""
+    filled, stale, unpacked = _probes(start, stop, start, stop)
+    hours = aliased(StepHour)
+    damaged = select(hours.bucket).where(
+        hours.bucket >= start, hours.bucket < stop, hours.digest != sha256_hex(hours.samples)
+    )
+    valid = literal_column(LONG_STEPS_VALID, Boolean)
+    return select(
+        case(
+            (~valid, false()),
+            (~filled, false()),
+            (stale.exists(), false()),
+            (damaged.exists(), false()),
+            else_=unpacked.exists(),
+        )
+    )
+
+
+def unpacked_reaching(start: datetime, stop: datetime):
+    """One boolean: an unpacked step row (unmeasurable or longer than ``PACKED_SPAN``) reaches
+    ``[start, stop)``, so the gate refuses the window's packets whatever their state."""
+    _filled, _stale, unpacked = _probes(start, stop, start, stop)
+    return select(unpacked.exists())
+
+
+def unpacked_bounds(start: datetime, stop: datetime):
+    """(start, end) of every unpacked row the gate finds reaching ``[start, stop)``: a read of
+    a window none of them reaches can still be served from the packets."""
+    _filled, _stale, unpacked = _probes(start, stop, start, stop)
+    rows = unpacked.subquery()
+    raw = aliased(RawHealthData)
+    return select(raw.source_start_time, raw.source_end_time).where(raw.id.in_(select(rows.c.id)))
+
+
+async def unpacked_intervals(
+    session: AsyncSession, start: datetime, stop: datetime
+) -> list[tuple[datetime, datetime]]:
+    rows = await session.execute(unpacked_bounds(start, stop))
+    return sorted(
+        (as_utc(left), as_utc(right))
+        for left, right in rows
+        if left is not None and right is not None
+    )
+
+
+async def serves_raw_by_design(session: AsyncSession, start: datetime, stop: datetime) -> bool:
+    return bool(await session.scalar(raw_by_design(start, stop)))
+
+
+def statement(
+    lo: datetime, hi: datetime, start: datetime, stop: datetime, *, with_evidence: bool = False
+):
     """One row per packet of ``[lo, hi)`` in hour order, or one row of NULLs, each with the
     gate's answer; ``intact`` compares the stored digest with the body's."""
     gate = select(_gate(lo, hi, start, stop).label("ok")).subquery("gate")
     packet = aliased(StepHour)
     intact = packet.digest == sha256_hex(packet.samples)
-    return (
-        select(gate.c.ok, packet.bucket, intact.label("intact"), packet.samples)
+    query = (
+        select(
+            gate.c.ok,
+            packet.bucket,
+            intact.label("intact"),
+            cast(packet.samples, Text).label("samples"),
+        )
         .select_from(gate)
         .outerjoin(packet, and_(gate.c.ok, packet.bucket >= lo, packet.bucket < hi))
         .order_by(packet.bucket)
     )
+    if with_evidence:
+        # A JSON round trip can change a number's spelling. Use the archived
+        # payload hash, including when a correction reused the same raw row ID.
+        entries = func.jsonb_array_elements(packet.samples).table_valued("entry").render_derived()
+        raw_id = cast(entries.c.entry.op("->>")(0), Uuid)
+        hashes = (
+            select(func.jsonb_object_agg(cast(RawHealthData.id, Text), RawHealthData.payload_hash))
+            .select_from(entries)
+            .join(RawHealthData, RawHealthData.id == raw_id)
+            .correlate(packet)
+            .scalar_subquery()
+        )
+        query = query.add_columns(case((intact, hashes)).label("hashes"))
+    return query
 
 
 @database_operation
@@ -125,7 +210,9 @@ async def packed_documents(
     start: datetime,
     stop: datetime,
     keep: Callable[[datetime, datetime], bool],
-) -> AsyncGenerator[dict]:
+    *,
+    with_evidence: bool = False,
+) -> AsyncGenerator[Any]:
     """The current raw documents of the packed rows that ``keep(start, end)`` accepts.
 
     ``lo`` (a UTC hour) is the first packet read and ``stop`` ends both the packets and the
@@ -135,24 +222,33 @@ async def packed_documents(
     packet starts in that packet's hour. Raises ``PacketsUnusable`` before the first document or
     part way; consumers discard what they read and use the raw reader.
     """
-    result = await session.stream(
-        statement(lo, stop, start, stop), execution_options={"yield_per": _BATCH}
-    )
+    query = statement(lo, stop, start, stop, with_evidence=with_evidence)
+    result = await session.stream(query, execution_options={"yield_per": _BATCH})
     try:
-        async for ok, bucket, intact, samples in result:
+        async for row in result:
+            ok, bucket, intact, samples = row[:4]
             if not ok or (bucket is not None and not intact):
                 raise PacketsUnusable
             if bucket is None:
                 continue
             try:
                 rows = [
-                    (datetime.fromisoformat(left), datetime.fromisoformat(right), record)
-                    for _raw_id, _key, left, right, record in samples or ()
+                    (datetime.fromisoformat(left), datetime.fromisoformat(right), record, raw_id)
+                    for raw_id, _key, left, right, record in exact_json_loads(samples or "[]")
                 ]
             except (TypeError, ValueError) as exc:
                 raise PacketsUnusable from exc
-            for left, right, record in rows:
+            for left, right, record, raw_id in rows:
                 if bucket == max(utc_hour(left), lo) and keep(left, right):
-                    yield record
+                    if with_evidence:
+                        try:
+                            witness = raw_reference("google", UUID(raw_id), row.hashes.get(raw_id))
+                        except (TypeError, ValueError, AttributeError) as exc:
+                            raise PacketsUnusable from exc
+                        if witness is None:
+                            raise PacketsUnusable
+                        yield record, witness
+                    else:
+                        yield record
     finally:
         await result.close()

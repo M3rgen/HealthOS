@@ -1,4 +1,4 @@
-"""Review 8 of the record identities (lane AD). No value here is real health data.
+"""Review 8 of the record identities. No value here is real health data.
 
 AD1: a sedentary period still growing when its device's old and new names were linked (by the
 owner, or the nightly reconciler) was marked deleted by the next complete fetch, although Google

@@ -2,6 +2,7 @@
 
 import fnmatch
 import shlex
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,3 +64,33 @@ def test_runtime_copy_excludes_maintainer_files():
     assert set(MAINTAINER_PATTERNS) <= set(patterns)
     assert copied("scripts/docker-entrypoint.sh") and not ignored("scripts/docker-entrypoint.sh")
     assert copied("scripts/backup.sh") and not ignored("scripts/backup.sh")
+
+
+def test_wheel_force_includes_are_copied_before_project_install():
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    force_include = config["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    sources: set[Path] = set()
+    for line in (ROOT / "Dockerfile").read_text().replace("\\\n", " ").splitlines():
+        words = shlex.split(line, comments=True)
+        if not words:
+            continue
+        instruction = words[0].upper()
+        if instruction == "FROM":
+            sources.clear()
+        if instruction == "COPY" and not any(word.startswith("--from=") for word in words[1:]):
+            sources.update(Path(word) for word in words[1:-1] if not word.startswith("--"))
+        if (
+            instruction == "RUN"
+            and words[1:3] == ["uv", "sync"]
+            and "--no-install-project" not in words
+        ):
+            break
+    else:
+        raise AssertionError("Dockerfile has no project-installing uv sync")
+
+    missing = sorted(
+        path
+        for path in force_include
+        if not any(Path(path).is_relative_to(source) for source in sources)
+    )
+    assert not missing, f"Wheel force-include sources missing before project install: {missing}"

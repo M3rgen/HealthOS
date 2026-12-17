@@ -50,7 +50,17 @@ def test_publication_hook_installation_is_only_in_maintainer_guide():
     assert "make hooks" not in contributing
     assert "make hooks" in publication
     assert "only for the maintainer clone that publishes `github-main` to GitHub" in publication
-    assert "Pushes to `origin` accept only\n`github-main:main` or a release tag" in publication
+    # The rule is the hook's, not a property of GitHub: the sentence says who applies it.
+    assert (
+        "The hook lets a push to GitHub through only\nfor `github-main:main` or a release tag"
+        in publication
+    )
+    assert "decides by the address Git pushes to" in publication
+    assert "git config --local --add healthos.privatePushUrl <address>" in publication
+    assert (
+        "A push to an unknown target or a listed remote with `remote.<name>.receivepack`"
+        in publication
+    )
 
 
 @pytest.mark.parametrize("name", ["README.md", "docker-compose.garmin.yml"])
@@ -446,3 +456,51 @@ def test_plugin_recovery_documents_worker_failure_marker_directory(tmp_path):
 def test_plugin_runbook_does_not_describe_per_plugin_worker_lock_files():
     runbook = (ROOT / "docs/RUNBOOK.md").read_text(encoding="utf-8")
     assert not re.search(r"\.worker-\S*\.lock\b", runbook)
+
+
+def test_monthly_isolated_restore_explains_literal_cli_and_evidence():
+    runbook = (ROOT / "docs/RUNBOOK.md").read_text()
+    reference = (ROOT / "docs/reference/data-safety.md").read_text()
+    section = runbook.split("### Monthly isolated recovery drill", 1)[1].split(
+        "### Scratch restore for comparison", 1
+    )[0]
+    assert "python3 -m scripts.restore_archive drill" in section
+    assert "-- '/media/example/a $1.dump.age'" in section
+    assert "HEALTHOS_RESTORE_FILE='/media/example/a $1.dump.age'" in section
+    assert "--compare-live" in section and "SELECT-only" in section
+    assert all(f"`{code}`" in section for code in range(4))
+    sentence = (
+        "The inventory proves the backup is complete and consistent with itself, "
+        "not who produced it."
+    )
+    assert all(sentence in " ".join(page.split()) for page in (section, reference))
+
+
+def test_cold_recovery_documents_ownership_evidence_and_writer_order():
+    runbook = (ROOT / "docs/RUNBOOK.md").read_text()
+    reference = (ROOT / "docs/reference/data-safety.md").read_text()
+    section = runbook.split("### Recover onto a new machine", 1)[1].split(
+        "### Scratch restore for comparison", 1
+    )[0]
+    assert "Do not restore archives of unknown origin." in section
+    assert "database owner" in section and "superuser" in section
+    assert "python3 -m scripts.restore_archive into-empty" in section
+    assert "python3 -m scripts.restore_archive check-handoff" in section
+    assert "-- '/media/example/a $1.dump.age'" in section
+    assert all(f"`{code}`" in section for code in range(3))
+    assert "rows committed" in section and "`ready.json`" in section
+    expected = (
+        "The inventory proves the backup is complete and consistent with itself, "
+        "not who produced it."
+    )
+    for page in (section, reference):
+        assert expected in " ".join(page.split())
+        assert page.index("--action start-postgres") < page.index("--action restore-plugins")
+        assert 'plugin_volume_backup.py restore "$dump"' not in page
+        assert "verified core receipt" in page
+    assert section.index("--running") < section.index("--action restore-plugins")
+    assert section.index("--action restore-plugins") < section.index("--action backup")
+    assert section.index("--action backup") < section.index("--action start-writers")
+    assert not re.search(r"^\s*docker compose\s", section, re.MULTILINE)
+    assert "Plaintext dumps need no key" in section
+    assert "Older token formats" in section and "fresh consent" in section

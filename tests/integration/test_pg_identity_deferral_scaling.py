@@ -1,4 +1,4 @@
-"""PostgreSQL side of review 8 (lane AD): deletion marking after a decided chain stays linear in
+"""PostgreSQL side of review 8: deletion marking after a decided chain stays linear in
 the window (AD2), a complete fetch never waits for another one's deferrals (AD3), and resolving
 the deferrals of a window compares no deferral with every row of it (AE). Synthetic data only."""
 

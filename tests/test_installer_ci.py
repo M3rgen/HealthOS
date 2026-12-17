@@ -18,7 +18,7 @@ INSTALLER_JOBS = (
     "installer_windows_ps51",
 )
 # Versions whose action.yml declares `using: node24` (checked when the pins were chosen).
-NODE24 = {"actions/checkout": (7, 0, 1), "astral-sh/setup-uv": (10, 3, 3)}
+NODE24 = {"actions/checkout": (7, 0, 1), "astral-sh/setup-uv": (10, 4, 0)}
 
 
 def jobs() -> dict:

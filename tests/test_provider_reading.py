@@ -8,7 +8,7 @@ from typing import assert_type
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import true
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from test_heart_corrections import heart as heart_record
@@ -16,6 +16,7 @@ from test_heart_corrections import heart_batch as heart_batch
 
 from app.db.contracts import SessionFactory
 from app.google_health.data_types import REGISTRY
+from app.models.state import RawHealthData
 from app.services.archive.storage import store_records
 from app.services.dashboard_views.dashboard import dashboard_data
 from app.services.dashboard_views.dashboard_history import HistoryReading, history_data
@@ -64,7 +65,17 @@ async def test_google_heart_preserves_samples_and_reports_competing_platforms(
         )
     async with sessions() as session:
         read = await google_heart(session, START, STOP, true())
-    assert read.samples == [(START, 60 + index, code) for index, code in enumerate(codes)]
+        stored = await session.execute(
+            select(RawHealthData.id, RawHealthData.google_data_point_id).where(
+                RawHealthData.data_type == "heart-rate"
+            )
+        )
+        # Every sample is at one instant: the defined order (source time, raw id) is the raw
+        # ids' order, not the order of storing.
+        by_id = sorted((raw_id, name) for raw_id, name in stored)
+        order = [int(name.rsplit("/", 1)[1]) for _raw_id, name in by_id]
+    assert sorted(order) == list(range(len(platforms)))
+    assert read.samples == [(START, 60 + index, codes[index]) for index in order]
     assert read.resolve_minutes == (len(set(codes)) > 1)
     assert read.summary_source == (
         codes[0] if len(set(codes)) == 1 else "GOOGLE" if codes else None

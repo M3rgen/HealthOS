@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime
 
 from sqlalchemy import (
+    CHAR,
     JSON,
     BigInteger,
     Boolean,
@@ -163,6 +164,7 @@ class PluginAudit(Base):
     version: Mapped[str | None] = mapped_column(String(MAX_PLUGIN_VERSION_LENGTH))
     archive_sha256: Mapped[str | None] = mapped_column(String(64))
     grant_sha256: Mapped[str | None] = mapped_column(String(64))
+    read_source_host: Mapped[str | None] = mapped_column(String(253))
     old_state: Mapped[str | None] = mapped_column(String(24))
     new_state: Mapped[str | None] = mapped_column(String(24))
     error_code: Mapped[str | None] = mapped_column(String(64))
@@ -309,6 +311,24 @@ class PluginJobRun(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(36))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PluginReadSourceGrant(Base):
+    __tablename__ = "plugin_read_source_grants"
+    __table_args__ = (
+        CheckConstraint("generation >= 0", name="generation"),
+        CheckConstraint(
+            "(approved_release_sha256 IS NULL) = (approved_descriptor_sha256 IS NULL)",
+            name="approval_pair",
+        ),
+    )
+
+    plugin_id: Mapped[str] = mapped_column(ForeignKey("installed_plugins.id"), primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(2048))
+    generation: Mapped[int] = mapped_column(BigInteger)
+    approved_release_sha256: Mapped[str | None] = mapped_column(CHAR(64))
+    approved_descriptor_sha256: Mapped[str | None] = mapped_column(CHAR(64))
+    approved_addresses: Mapped[list[str]] = mapped_column(JSON)
 
 
 class PluginSendGrant(Base):

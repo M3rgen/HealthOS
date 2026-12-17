@@ -306,6 +306,7 @@ def test_health_call_protocol_adds_full_window_reads_and_preserves_legacy_refres
         "self",
         "window",
         "contract_version",
+        "include_roles",
     )
     assert tuple(signature(sdk.Health.coverage).parameters) == (
         "self",

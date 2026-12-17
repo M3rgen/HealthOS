@@ -143,6 +143,40 @@ def test_a_rejected_link_keeps_the_two_forms_apart():
     assert old["status"] == DISCONNECTED and old["data_types"] == ["heart-rate"]
 
 
+GHOST = fitbit("Ghost Band")  # Never sighted in any data type.
+
+
+@pytest.mark.parametrize("case", ["through", "premise", "continued"])
+def test_a_link_to_a_form_with_no_sighting_is_ignored(case):
+    """Owner decision of 13 December 2026 (sheet entry 2): the dashboard reads the chains as
+    Umay does. A link to or from a form with no sighting in any data type joins nothing through
+    it (``through``), a link premised on such a link is not live (``premise``), and such a link
+    never marks a sighted form as continued (``continued``: the old form, re-fetched last,
+    would otherwise name the device again); the unsighted form's fingerprint is never listed."""
+    old, new, ghost = (source_fingerprint(source) for source in (OLD, NEW, GHOST))
+    found = watch_chains()
+    heart = found["heart-rate"]
+    if case == "through":  # Old -> Ghost -> New instead of Old -> New.
+        found["heart-rate"] = Chains({(old, ghost), (ghost, new)}, spans=heart.spans)
+    elif case == "premise":  # Old -> New was decided only because New -> Ghost was live.
+        premises = {(old, new): frozenset({(new, ghost)})}
+        found["heart-rate"] = Chains({(old, new), (new, ghost)}, heart.spans, premises=premises)
+    else:  # Old -> New -> Ghost, and Old re-fetched more recently than New.
+        heart.add(new, ghost)
+        heart.set_span(old, span(OLD, NOW - timedelta(days=400), NOW, NOW - timedelta(minutes=1)))
+    rows = build_devices(found, now=NOW)
+    watches = sorted(
+        (row["name"], row["previous_names"])
+        for row in rows
+        if row["name"] in ("Fitbit Air", "Google Fitbit Air")
+    )
+    if case == "continued":
+        assert watches == [("Fitbit Air", ["Google Fitbit Air"])]
+    else:
+        assert watches == [("Fitbit Air", []), ("Google Fitbit Air", [])]
+    assert all(ghost[:12] not in row["fingerprints"] for row in rows)
+
+
 def test_a_source_without_a_dated_record_is_disconnected_and_last():
     found = {"steps": chains((PHONE, span(PHONE, NOW, NOW, None)), (NEW, span(NEW, NOW, NOW, NOW)))}
     devices = build_devices(found, now=NOW)
@@ -266,6 +300,14 @@ async def test_empty_archive_gives_no_devices(sessions):
     assert report["devices"] == [] and report["google"] == "not_queried"
 
 
+async def test_device_report_refuses_an_option_it_does_not_know(sessions):
+    """P12a round 12: a misspelt option (``garmin_nam``) fails instead of being ignored, before
+    anything is read."""
+    async with sessions() as session:
+        with pytest.raises(TypeError, match="garmin_nam"):
+            await device_report(session, now=NOW, garmin_nam="Forerunner Test")  # type: ignore[call-arg]
+
+
 AUTH = {"Authorization": "Bearer synthetic-devices-test-authentication-token"}
 
 
@@ -386,3 +428,11 @@ async def test_api_devices_adds_groups_and_keeps_the_devices_bytes(sessions, mon
     assert grouped["groups"][0]["members"] == [grouped["devices"][0]["id"]]
     # Umay's devices action keeps its row list and carries no cards.
     assert "groups" not in await read_health(sessions, {"action": "devices"})
+
+
+def test_device_report_is_importable_from_the_package():
+    """Round 8: the package-level import keeps working for existing callers; Umay reaches the
+    same function (with its projection) rather than a second export."""
+    from app.services.dashboard_views import device_report as from_package
+
+    assert from_package is device_report

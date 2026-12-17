@@ -171,8 +171,20 @@ function restorePagerFocus(pager, page) {
 const isUnauthorized = error => error instanceof ApiError && error.kind === 'unauthorized';
 
 /** @param {() => string} getTimezone */
+function sleepLoader(getTimezone) {
+  /** @type {Promise<ReturnType<typeof import('./sleep-sessions.js').setupSleepSessions>> | undefined} */
+  let sleep;
+  /** @param {Metric} metric @param {{end: string, days: number}} range @param {AbortSignal} signal */
+  return (metric, range, signal) => {
+    if (metric === 'sleep') sleep ??= import('./sleep-sessions.js').then(module => module.setupSleepSessions(getTimezone));
+    sleep?.then(view => view.show(metric === 'sleep' ? range : null, signal)).catch(() => { sleep = undefined; });
+  };
+}
+
+/** @param {() => string} getTimezone */
 export function setupMetricHistoryContent(getTimezone) {
   const dialog = $('metric-history-dialog');
+  const showSleep = sleepLoader(getTimezone);
   /** @type {Metric} */
   let currentMetric = 'steps';
   let currentPage = 1, totalPages = 1;
@@ -205,6 +217,7 @@ export function setupMetricHistoryContent(getTimezone) {
       plotted = {metric, days};
       paintResult(metric, days);
       paintPagination(currentPage, totalPages, target => load(currentMetric, target));
+      showSleep(metric, {end: result.end_date, days: days.length}, pending.signal);
       restorePagerFocus(pager, currentPage);
     } catch (error) {
       if (controller !== pending || !dialog.open || pending.signal.aborted || isUnauthorized(error)) return;

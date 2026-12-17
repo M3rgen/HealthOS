@@ -46,7 +46,8 @@ async def test_daily_api_rejects_underflowed_negative_json_numbers(sessions, cli
     response = await http.get("/api/garmin/daily", params={"from": str(DAY), "to": str(DAY)})
     assert response.status_code == 200
     day = response.json()["days"][0]
-    assert day["resting_heart_rate"] is None and day["spo2_average"] is None
+    assert day["resting_heart_rate"] == 60 and type(day["resting_heart_rate"]) is int
+    assert day["spo2_average"] is None
     assert day["stress_average"] == 20 and type(day["stress_average"]) is int
     assert day["steps"] == 10**30 and type(day["steps"]) is int
     assert day["distance_m"] == 12.25 and type(day["distance_m"]) is float
@@ -148,9 +149,12 @@ async def test_daily_api_returns_the_last_observed_content_after_reversion(
 @pytest.mark.parametrize(
     "kind,body,expected",
     [
-        ("heart-rate", {"restingHeartRate": 0}, {"resting_heart_rate": 0}),
+        ("heart-rate", {"restingHeartRate": 52}, {"resting_heart_rate": 52}),
+        # A zero resting heart rate or HRV is not a daily value; a zero stress average is.
+        ("heart-rate", {"restingHeartRate": 0}, {"resting_heart_rate": None}),
         ("stress", {"values": {"overallStressLevel": 0}}, {"stress_average": 0}),
-        ("hrv", {"hrvSummary": {"lastNightAvg": 0}}, {"hrv_last_night_average": 0}),
+        ("hrv", {"hrvSummary": {"lastNightAvg": 41}}, {"hrv_last_night_average": 41}),
+        ("hrv", {"hrvSummary": {"lastNightAvg": 0}}, {"hrv_last_night_average": None}),
         (
             "sleep-summaries",
             sleep(TODAY),
@@ -237,13 +241,14 @@ async def test_daily_scalar_api_reads_archived_values_without_accepting_numeric_
                 )
                 assert response.status_code == 200
                 day = response.json()["days"][0]
-                expected = value if isinstance(value, int | float) and value >= 0 else None
+                # Zero is not a value for these three scalars (daily validity rule).
+                expected = value if isinstance(value, int | float) and value > 0 else None
                 for field in ("resting_heart_rate", "hrv_last_night_average", "spo2_average"):
                     selected = (
                         60
                         if field == "resting_heart_rate"
                         and resting_kind == "daily-summaries"
-                        and isinstance(value, str)
+                        and expected is None
                         else expected
                     )
                     assert day[field] == selected
@@ -261,6 +266,8 @@ async def test_sleep_api_preserves_other_fields_and_never_rescues_negative_prima
     application.state.runtime.garmin.sessions = sessions
     for kind, body in (
         ("sleep-summaries", sleep(TODAY)),
+        ("daily-summaries", {"calendarDate": str(TODAY), "heartRate": {"restingValue": -2}}),
+        ("heart-rate", {"calendarDate": str(TODAY), "restingHeartRate": 58}),
         (
             "sleep",
             {
@@ -278,6 +285,8 @@ async def test_sleep_api_preserves_other_fields_and_never_rescues_negative_prima
     assert response.status_code == 200
     day = response.json()["days"][0]
     assert day["sleep_seconds"] is None
+    assert day["resting_heart_rate"] == 58
+    assert type(day["resting_heart_rate"]) is int
     assert day["sleep_stages_seconds"] == {"deep": None, "light": None, "rem": 0, "awake": None}
     assert type(day["sleep_stages_seconds"]["rem"]) is int
     assert day["sleep_score"] == 80

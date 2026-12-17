@@ -26,7 +26,10 @@ A *conflict* is the same metric from two sources over an overlapping time: the s
 day for a daily value, the same minute for a sample, overlapping start/end for a session
 (`app/services/identities/source_precedence.py`: `resolve`, `resolve_samples`, `resolve_sessions`). The
 observations of a conflict are ordered by the category's list; the first is *selected*, the rest
-are *alternatives*, and all of them are returned:
+are *alternatives*, and all of them are returned. Only eligible readings compete for a daily value
+([which daily values count](data-safety.md#derived-tables)). A rejected reading leaves the next
+eligible source available. A correction replaces its earlier version even when the corrected
+value is unusable.
 
 - `GET /api/dashboard` and Umay's `health_archive daily`: each day's `steps`, `sleep_seconds`,
   `resting_bpm`, `hrv_ms` and `spo2` hold the selected source's value (a day only Garmin
@@ -100,3 +103,34 @@ daily totals when the source reports those two sessions. With a thirty-minute ga
 second day. If Garmin or Fitbit reports these intervals as two sessions, each counts on
 its own ending day.
 [Apple Health](apple.md#apple-health)
+
+### Sleep sessions and the main sleep
+
+The sleep session view groups whole intervals by the local date of their end, including
+daytime sleep and sessions that cross midnight. It uses the dashboard's selected source
+for each wake date. Other sources appear with their own daily values and session counts
+when available. The day's total comes from the selected source's daily reader.
+
+The `main_sleep/1` rule ranks sessions with a known asleep duration first. It then ranks
+by the largest asleep duration (elapsed duration when asleep duration is missing),
+largest elapsed duration, latest end, and smallest session key. The first session is
+main if its ranking duration is at least three hours. All other sessions are additional,
+including every session on a day without a main sleep. Additional sessions that
+overlap the main sleep are marked. A session whose end is not after its start never
+takes part in the rule.
+
+Elapsed duration and overlap use UTC instants, so a daylight-saving change affects
+the displayed local times and offsets without changing how elapsed time is measured.
+
+A user can select a listed session as the main sleep, including sessions shorter than three
+hours, or restore automatic selection. Each change appends a choice event and leaves the
+archive unchanged. A choice names one session by provider, source, method (`method_version`)
+and UTC bounds. For each wake date, only the latest event for the selected source whose session
+ends on that date decides: `main` makes its session the main sleep and `auto` applies the rule.
+When the latest event is `main` and its session is no longer listed exactly once (its times
+changed, or another session of the day now has the same key), the rule applies and the day
+reports `choice_stale: true`. An earlier event never takes its place. A session cannot be
+chosen when its end is not after its start, when another listed session of the day has the
+same key (two Apple devices can report identical bounds), or when its source name is longer
+than 128 characters; the view lists it with `choosable: false` and `unchoosable_reason`.
+A day with a stale choice and no choosable session keeps its stale mark until a session can be chosen again.

@@ -20,19 +20,21 @@ defaults:
 
 jobs:
   verify:
+    # Everything but the test suites, once per Python entry. The suites run in shards below
+    # (scripts/ci_shards.py), so that each job ends well inside a hosted runner's limits.
     name: verify (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 30
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Exact patch for a repeatable run, matching the shipped image.
-          # uv 0.13.9 supports installing this patch on every CI job.
+          # Exact patches, each from the pinned build in .github/python-builds.json; 3.12.16
+          # matches the shipped image.
           - python: "3.12.16"
             experimental: false
-          - python: "3.13"
+          - python: "3.13.16"
             experimental: true
     services:
       postgres:
@@ -57,69 +59,35 @@ jobs:
       RECONCILIATION_ENABLED: "false"
       WATCHDOG_ENABLED: "false"
       UV_PYTHON: ${{ matrix.python }}
+      # The Python builds by SHA-256 (docs/DEVELOPMENT.md, Known limit of the test engine): uv
+      # installs only these, and only a managed one is used.
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
+          # Only uv's package cache; the interpreter always comes from the pinned download.
+          cache-python: false
       - name: Validate lock and install frozen dependencies
+        # --reinstall: an interpreter already on the runner is replaced by the pinned build.
         run: |
-          uv python install "${{ matrix.python }}"
+          uv python install --reinstall "${{ matrix.python }}"
           uv lock --check
           uv sync --frozen --extra dev
+      - name: Test engine SQLite
+        # Fails at once, with the reason and the way out, on a SQLite the suite cannot run on.
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
       - name: Clock harness (clock.yml runs weekly; this fails the moment it breaks)
         run: make test-clock-preflight
       - name: Lint and format
         run: |
           uv run --frozen --extra dev ruff check .
           uv run --frozen --extra dev ruff format --check .
-      - name: Unit tests and coverage floors
-        # 56 minutes on a hosted runner with Python 3.12 at 0.2.3, 38 with 3.13 (16 at 0.2.2.1).
-        timeout-minutes: 90
-        env:
-          # The per-test hang guard is 60 s for an uninstrumented local run. Under coverage on a
-          # hosted runner the memory-bound tests take four to five times their local time.
-          PYTEST_TIMEOUT: "300"
-        # Fails below fail_under (pyproject.toml) or the security-module floor (Makefile).
-        run: |
-          make coverage-security
-          mkdir -p .test-tmp-ci-coverage
-          cp .coverage .test-tmp-ci-coverage/.coverage.sqlite
-      - name: PostgreSQL 17 client tools
-        # Ubuntu 24.04 ships client 16, which cannot dump the 17 server above. The signing key is
-        # checked against its published fingerprint before apt trusts it.
-        run: |
-          key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-          sudo install -d -m 0755 "$(dirname "$key")"
-          sudo curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-            -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          gpg --show-keys --with-colons "$key" | grep -q '^fpr:*B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:'
-          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/pgdg.list \
-            -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-          sudo apt-get install --yes --no-install-recommends postgresql-client-17
-      - name: PostgreSQL integration and unit suites
-        # 34 minutes on a hosted runner at 0.2.2.1; the unit suite has more than doubled since.
-        timeout-minutes: 180
-        # tests/integration, then the unit suite against a migrated database (see Makefile).
-        # The target sets HEALTHOS_REQUIRE_POSTGRES, so a lost server fails instead of skipping.
-        # The same for the backup round trip and its client tools.
-        env:
-          HEALTHOS_PG_BIN: /usr/lib/postgresql/17/bin
-          HEALTHOS_REQUIRE_PG_CLIENT: "1"
-          # Keep the SQLite baseline while both PostgreSQL suites append their measurements.
-          # Every run still enforces the unchanged project floor.
-          PYTEST_ADDOPTS: --cov=app --cov-append --cov-report=term
-          PYTEST_TIMEOUT: "300"
-        run: |
-          make test-postgres
-          cp .coverage .test-tmp-ci-coverage/.coverage.postgres
-      - name: Combined SQLite and PostgreSQL coverage floors
-        run: make ci-coverage-report
       - name: PostgreSQL migration integration
         run: |
           uv run --frozen --extra dev alembic upgrade head
@@ -142,6 +110,341 @@ jobs:
             docker compose --env-file .env.example -f docker-compose.yml -f "docker-compose.$override.yml" config --quiet
           done
 
+  unit:
+    # The unit suite on SQLite with coverage, one shard per job. The job keeps the PostgreSQL
+    # service and DATABASE_URL the suite always ran with; the floors are judged in `coverage`.
+    name: unit (Python ${{ matrix.python }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12.16", "3.13.16"]
+        shard: [1, 2, 3, 4]
+        include:
+          # Exact patches, each from the pinned build in .github/python-builds.json; 3.12.16
+          # matches the shipped image.
+          - python: "3.12.16"
+            experimental: false
+          - python: "3.13.16"
+            experimental: true
+    services:
+      postgres:
+        image: postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+        env:
+          POSTGRES_DB: health_test
+          POSTGRES_USER: health_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U health_test -d health_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://health_test:ci-only-password@127.0.0.1:5432/health_test
+      POSTGRES_PASSWORD: ci-only-password
+      # Fake, CI-only value: compose requires APP_UI_TOKEN; tests/conftest.py clears it.
+      APP_UI_TOKEN: ci-only-ui-token-not-a-secret-0123456789
+      RECONCILIATION_ENABLED: "false"
+      WATCHDOG_ENABLED: "false"
+      UV_PYTHON: ${{ matrix.python }}
+      # The Python builds by SHA-256 (docs/DEVELOPMENT.md, Known limit of the test engine): uv
+      # installs only these, and only a managed one is used.
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: true
+          # Only uv's package cache; the interpreter always comes from the pinned download.
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        # --reinstall: an interpreter already on the runner is replaced by the pinned build.
+        run: |
+          uv python install --reinstall "${{ matrix.python }}"
+          uv sync --frozen --extra dev
+      - name: Test engine SQLite
+        # Fails at once, with the reason and the way out, on a SQLite the suite cannot run on.
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
+      - name: Unit tests on SQLite, one shard
+        timeout-minutes: 75
+        env:
+          # The per-test hang guard is 60 s for an uninstrumented local run. Under coverage on a
+          # hosted runner the memory-bound tests take four to five times their local time.
+          PYTEST_TIMEOUT: "300"
+          HEALTHOS_TEST_SHARD: sqlite:${{ matrix.shard }}
+          HEALTHOS_TEST_SHARD_DIR: ${{ runner.temp }}/shard
+        run: |
+          make coverage-shard
+          cp .coverage "$HEALTHOS_TEST_SHARD_DIR/coverage.data"
+      - name: Keep the shard's coverage data and manifest for the coverage job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-${{ matrix.python }}-sqlite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard
+          if-no-files-found: error
+          retention-days: 7
+
+  postgres_integration:
+    # tests/integration against the PostgreSQL 17 service, one shard per job.
+    # HEALTHOS_REQUIRE_POSTGRES (Makefile) makes a lost server fail instead of skipping; the same
+    # for the backup round trip and its client tools.
+    name: postgres integration (Python ${{ matrix.python }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12.16", "3.13.16"]
+        shard: [1, 2, 3, 4]
+        include:
+          # Exact patches, each from the pinned build in .github/python-builds.json; 3.12.16
+          # matches the shipped image.
+          - python: "3.12.16"
+            experimental: false
+          - python: "3.13.16"
+            experimental: true
+    services:
+      postgres:
+        image: postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+        env:
+          POSTGRES_DB: health_test
+          POSTGRES_USER: health_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U health_test -d health_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://health_test:ci-only-password@127.0.0.1:5432/health_test
+      POSTGRES_PASSWORD: ci-only-password
+      # Fake, CI-only value: compose requires APP_UI_TOKEN; tests/conftest.py clears it.
+      APP_UI_TOKEN: ci-only-ui-token-not-a-secret-0123456789
+      RECONCILIATION_ENABLED: "false"
+      WATCHDOG_ENABLED: "false"
+      UV_PYTHON: ${{ matrix.python }}
+      # The Python builds by SHA-256 (docs/DEVELOPMENT.md, Known limit of the test engine): uv
+      # installs only these, and only a managed one is used.
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: true
+          # Only uv's package cache; the interpreter always comes from the pinned download.
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        # --reinstall: an interpreter already on the runner is replaced by the pinned build.
+        run: |
+          uv python install --reinstall "${{ matrix.python }}"
+          uv sync --frozen --extra dev
+      - name: PostgreSQL 17 client tools
+        # Ubuntu 24.04 ships client 16, which cannot dump the 17 server above. The signing key is
+        # checked against its published fingerprint before apt trusts it.
+        run: |
+          key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          sudo install -d -m 0755 "$(dirname "$key")"
+          sudo curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+            -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # Not a pipe: grep -q may exit before gpg has written, and pipefail would fail the step.
+          grep -q '^fpr:*B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:' <<<"$(gpg --show-keys --with-colons "$key")"
+          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/pgdg.list \
+            -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install --yes --no-install-recommends postgresql-client-17
+      - name: age for the encrypted backup round trips
+        # The suite fails, it does not skip, without age when PostgreSQL is required.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends age
+      - name: Test engine SQLite
+        # Fails at once, with the reason and the way out, on a SQLite the suite cannot run on.
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
+      - name: PostgreSQL integration suite, one shard
+        timeout-minutes: 75
+        env:
+          HEALTHOS_PG_BIN: /usr/lib/postgresql/17/bin
+          HEALTHOS_REQUIRE_PG_CLIENT: "1"
+          # The shard measures; the coverage job judges the floors on all shards together.
+          PYTEST_ADDOPTS: --cov=app --cov-report= --cov-fail-under=0
+          PYTEST_TIMEOUT: "300"
+          HEALTHOS_TEST_SHARD: postgres-integration:${{ matrix.shard }}
+          HEALTHOS_TEST_SHARD_DIR: ${{ runner.temp }}/shard
+        run: |
+          make test-postgres-integration
+          cp .coverage "$HEALTHOS_TEST_SHARD_DIR/coverage.data"
+      - name: Keep the shard's coverage data and manifest for the coverage job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-${{ matrix.python }}-postgres-integration-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard
+          if-no-files-found: error
+          retention-days: 7
+
+  postgres_unit:
+    # The whole unit suite against a migrated PostgreSQL 17 (see Makefile), one shard per job.
+    name: postgres unit (Python ${{ matrix.python }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12.16", "3.13.16"]
+        shard: [1, 2, 3, 4, 5, 6]
+        include:
+          # Exact patches, each from the pinned build in .github/python-builds.json; 3.12.16
+          # matches the shipped image.
+          - python: "3.12.16"
+            experimental: false
+          - python: "3.13.16"
+            experimental: true
+    services:
+      postgres:
+        image: postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+        env:
+          POSTGRES_DB: health_test
+          POSTGRES_USER: health_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U health_test -d health_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://health_test:ci-only-password@127.0.0.1:5432/health_test
+      POSTGRES_PASSWORD: ci-only-password
+      # Fake, CI-only value: compose requires APP_UI_TOKEN; tests/conftest.py clears it.
+      APP_UI_TOKEN: ci-only-ui-token-not-a-secret-0123456789
+      RECONCILIATION_ENABLED: "false"
+      WATCHDOG_ENABLED: "false"
+      UV_PYTHON: ${{ matrix.python }}
+      # The Python builds by SHA-256 (docs/DEVELOPMENT.md, Known limit of the test engine): uv
+      # installs only these, and only a managed one is used.
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: true
+          # Only uv's package cache; the interpreter always comes from the pinned download.
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        # --reinstall: an interpreter already on the runner is replaced by the pinned build.
+        run: |
+          uv python install --reinstall "${{ matrix.python }}"
+          uv sync --frozen --extra dev
+      - name: PostgreSQL 17 client tools
+        # Ubuntu 24.04 ships client 16, which cannot dump the 17 server above. The signing key is
+        # checked against its published fingerprint before apt trusts it.
+        run: |
+          key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          sudo install -d -m 0755 "$(dirname "$key")"
+          sudo curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+            -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # Not a pipe: grep -q may exit before gpg has written, and pipefail would fail the step.
+          grep -q '^fpr:*B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:' <<<"$(gpg --show-keys --with-colons "$key")"
+          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/pgdg.list \
+            -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install --yes --no-install-recommends postgresql-client-17
+      - name: Test engine SQLite
+        # Fails at once, with the reason and the way out, on a SQLite the suite cannot run on.
+        run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
+      - name: Unit suite on PostgreSQL, one shard
+        timeout-minutes: 75
+        env:
+          HEALTHOS_PG_BIN: /usr/lib/postgresql/17/bin
+          HEALTHOS_REQUIRE_PG_CLIENT: "1"
+          # The shard measures; the coverage job judges the floors on all shards together.
+          PYTEST_ADDOPTS: --cov=app --cov-report= --cov-fail-under=0
+          PYTEST_TIMEOUT: "300"
+          HEALTHOS_TEST_SHARD: postgres-unit:${{ matrix.shard }}
+          HEALTHOS_TEST_SHARD_DIR: ${{ runner.temp }}/shard
+        run: |
+          make test-postgres-unit
+          cp .coverage "$HEALTHOS_TEST_SHARD_DIR/coverage.data"
+      - name: Keep the shard's coverage data and manifest for the coverage job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-${{ matrix.python }}-postgres-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard
+          if-no-files-found: error
+          retention-days: 7
+
+  coverage:
+    # Runs once every blocking shard passed; a failed 3.13 shard is informational and does not
+    # hold it back. It refuses unless the shards of each suite are complete and disjoint
+    # (scripts/ci_shards.py), then judges the SQLite floor, the security-module floor and both
+    # again on SQLite and PostgreSQL combined.
+    name: coverage (Python ${{ matrix.python }})
+    needs: [unit, postgres_integration, postgres_unit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Exact patches, each from the pinned build in .github/python-builds.json; 3.12.16
+          # matches the shipped image.
+          - python: "3.12.16"
+            experimental: false
+          - python: "3.13.16"
+            experimental: true
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: true
+          # Only uv's package cache; the interpreter always comes from the pinned download.
+          cache-python: false
+      - name: Install the pinned Python and frozen dependencies
+        # --reinstall: an interpreter already on the runner is replaced by the pinned build.
+        run: |
+          uv python install --reinstall "${{ matrix.python }}"
+          uv sync --frozen --extra dev
+      - name: Every shard's coverage data and manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shard-${{ matrix.python }}-*
+          path: .test-tmp-ci-coverage
+      - name: Complete shards, then the SQLite, security-module and combined floors
+        run: make ci-coverage-report
+
   bridge_boundary:
     # Exercises real subprocess/stdio boundaries with tests/support/probe_cli.py.
     # This synthetic peer cannot prove the real CLI's OS sandbox; those tests remain opt-in.
@@ -149,17 +452,21 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12.16"
+      # The pinned build: the tests refuse an unsupported SQLite (docs/DEVELOPMENT.md).
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
+          cache-python: false
       - name: Install frozen dependencies
         run: |
-          uv python install 3.12.16
+          uv python install --reinstall 3.12.16
           uv sync --frozen --extra dev
       - name: Bridge boundary against a synthetic CLI (no account or model)
         run: uv run --frozen --extra dev pytest -q tests/test_codex_probe_decisions.py tests/test_codex_runtime_rpc.py
@@ -167,17 +474,23 @@ jobs:
   installer:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12.16"
+      # The pinned build: the tests refuse an unsupported SQLite (docs/DEVELOPMENT.md).
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
+          cache-python: false
       - name: Install and check the packaged entry point
         run: |
-          uv python install 3.12.16
+          uv python install --reinstall 3.12.16
           uv sync --frozen --extra dev
           uv run --frozen --extra dev pytest -q tests/test_installer*.py
 
@@ -198,7 +511,7 @@ jobs:
           node-version: "26.13.1"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.6"
       - name: Install the dashboard runtime for the browser policy check
@@ -249,9 +562,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -278,9 +591,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -411,12 +724,12 @@ jobs:
       - name: Not run under act
         if: ${{ env.ACT }}
         run: echo "::warning::CodeQL did not run under act (no Linux arm64 build); only a hosted run proves it"
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: ${{ !env.ACT }}
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: ${{ !env.ACT }}
         id: analyze
         with:
@@ -442,9 +755,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
       - name: Not run under act
         if: ${{ env.ACT }}
@@ -536,6 +849,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, windows-2025]
+    env:
+      UV_PYTHON: "3.12.16"
+      # The pinned build: the tests refuse an unsupported SQLite (docs/DEVELOPMENT.md).
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.github/python-builds.json
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - name: Not run under act
         if: ${{ env.ACT }}
@@ -544,11 +862,16 @@ jobs:
         if: ${{ !env.ACT }}
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         if: ${{ !env.ACT }}
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           enable-cache: true
+          cache-python: false
+      - name: Install the pinned Python
+        if: ${{ !env.ACT }}
+        shell: bash
+        run: uv python install --reinstall 3.12.16
       - name: Installer tests
         if: ${{ !env.ACT }}
         # The thread timer: the project default (signal) needs SIGALRM, which Windows lacks.
@@ -661,6 +984,10 @@ jobs:
     if: ${{ always() }}
     needs:
       - verify
+      - unit
+      - postgres_integration
+      - postgres_unit
+      - coverage
       - bridge_boundary
       - installer
       - installer_lint
@@ -680,6 +1007,10 @@ jobs:
       - name: CI results
         env:
           VERIFY: ${{ needs.verify.result }}
+          UNIT: ${{ needs.unit.result }}
+          POSTGRES_INTEGRATION: ${{ needs.postgres_integration.result }}
+          POSTGRES_UNIT: ${{ needs.postgres_unit.result }}
+          COVERAGE: ${{ needs.coverage.result }}
           BRIDGE_BOUNDARY: ${{ needs.bridge_boundary.result }}
           INSTALLER: ${{ needs.installer.result }}
           INSTALLER_LINT: ${{ needs.installer_lint.result }}
@@ -697,7 +1028,11 @@ jobs:
           {
             echo '| Kontrol | Sonuç | Coverage |'
             echo '| --- | --- | --- |'
-            echo "| Python 3.12 (kapı); 3.13 (bilgi amaçlı) | $VERIFY | Satır+dal ve güvenlik tabanları zorunlu |"
+            echo "| Python 3.12 (kapı); 3.13 (bilgi amaçlı): kilit, biçim, göç, tip, Compose | $VERIFY | — |"
+            echo "| Birim testleri, SQLite (parçalar) | $UNIT | Parça ölçer, taban coverage işinde |"
+            echo "| PostgreSQL bütünleşme testleri (parçalar) | $POSTGRES_INTEGRATION | Parça ölçer, taban coverage işinde |"
+            echo "| Birim testleri, PostgreSQL (parçalar) | $POSTGRES_UNIT | Parça ölçer, taban coverage işinde |"
+            echo "| Parçalar eksiksiz ve ayrık; coverage tabanları | $COVERAGE | Satır+dal ve güvenlik tabanları zorunlu |"
             echo "| Köprü sınırı (sahte CLI) | $BRIDGE_BOUNDARY | JSON-RPC ve ret kararları; gerçek CLI ayrıca doğrulanır |"
             echo "| Kurulum | $INSTALLER | — |"
             echo "| Kurulum: shellcheck ve PSScriptAnalyzer | $INSTALLER_LINT | — |"
@@ -712,6 +1047,6 @@ jobs:
             echo "| CodeQL | $CODEQL | — |"
             echo "| Compose ve yedek/geri yükleme | $SMOKE | — |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$VERIFY" "$BRIDGE_BOUNDARY" "$INSTALLER" "$INSTALLER_LINT" "$INSTALLER_HOSTS" "$INSTALLER_LINUX_DOCKER" "$INSTALLER_WINDOWS_PS51" "$BROWSER" "$E2E" "$SECURITY" "$WORKFLOWS" "$SECRETS" "$CODEQL" "$SMOKE"; do
+          for result in "$VERIFY" "$UNIT" "$POSTGRES_INTEGRATION" "$POSTGRES_UNIT" "$COVERAGE" "$BRIDGE_BOUNDARY" "$INSTALLER" "$INSTALLER_LINT" "$INSTALLER_HOSTS" "$INSTALLER_LINUX_DOCKER" "$INSTALLER_WINDOWS_PS51" "$BROWSER" "$E2E" "$SECURITY" "$WORKFLOWS" "$SECRETS" "$CODEQL" "$SMOKE"; do
             test "$result" = success || exit 1
           done

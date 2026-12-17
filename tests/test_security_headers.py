@@ -150,7 +150,7 @@ async def test_interactive_docs_get_their_cdn_exception_only(application):
 @pytest.mark.parametrize(
     "name, cached",
     [
-        ("body-male.6d3e3553.glb", True),
+        ("body-male.c32cbaac.glb", True),
         ("body-0123456789abcdef.glb", True),
         ("body.glb", False),
         ("body.compressed.glb", False),

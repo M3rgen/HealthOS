@@ -1,9 +1,14 @@
 """Resolve immutable daily inputs through indexed projection and legacy lookups."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
+from uuid import UUID
 
-from sqlalchemy import BigInteger, Select, case, func, select
+from sqlalchemy import Select, SQLColumnExpression, String, case, cast, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.util import AliasedClass
+from sqlalchemy.sql.selectable import Subquery
 
 from app.models.garmin import GarminDailyProjection, GarminRawRecord
 from app.models.health import (
@@ -13,12 +18,100 @@ from app.models.health import (
     SleepSession,
     Steps,
 )
+from app.services import readers as boundary
+from app.services.readers import DailyInputBudget, InputEvidence, daily_input_row, raw_reference
 
 from .garmin_current import current_record_ids
+from .garmin_daily_state import decode_publication_ids, published_input_id
 
 type _DailyModel = type[
     Steps | RestingHeartRate | HeartRateVariability | OxygenSaturation | SleepSession
 ]
+
+
+def binding_day(key: str | None, kind: str) -> date | None:
+    if not isinstance(key, str):
+        return None
+    prefix, _, spelling = key.partition(":")
+    if prefix != kind or len(spelling) != 10:
+        return None
+    try:
+        day = date.fromisoformat(spelling)
+    except ValueError:
+        return None
+    return day if day.isoformat() == spelling else None
+
+
+type _DailyBinding = tuple[str, float, InputEvidence | None]
+
+
+@dataclass
+class DailyBindings:
+    """Hold one eligible row until its entire ordered civil key is checked."""
+
+    evidence: dict[str, InputEvidence] | None
+    unique: bool
+    pending: _DailyBinding | None = None
+
+    def add(self, binding: _DailyBinding) -> tuple[str, float] | None:
+        if not self.unique:
+            return self._publish(binding)
+        if self.pending is not None and binding[0] == self.pending[0]:
+            raise ValueError("Ambiguous Garmin daily binding")
+        previous, self.pending = self.pending, binding
+        return self._publish(previous)
+
+    def finish(self) -> tuple[str, float] | None:
+        return self._publish(self.pending)
+
+    def _publish(self, binding: _DailyBinding | None) -> tuple[str, float] | None:
+        if binding is None:
+            return None
+        key, value, origin = binding
+        if self.evidence is not None and origin is not None:
+            self.evidence[key] = origin
+        return key, value
+
+
+def native_origin(
+    table: str,
+    identifier: UUID,
+    record: str,
+    witness: str,
+    raw: tuple[int | None, str | None],
+) -> boundary.Origin:
+    raw_id, sha = raw
+    if raw_id is not None and sha is not None and raw_reference("garmin", raw_id, sha) == witness:
+        return boundary.Origin(GarminRawRecord.__tablename__, str(raw_id), sha, record, witness)
+    return boundary.Origin(table, str(identifier), witness, record, witness)
+
+
+def daily_input_publication(model: _DailyModel):
+    state = GarminDailyProjection
+    return (
+        select(cast(state.raw_record_ids, String))
+        .where(state.source_record_id == model.source_record_id)
+        .order_by(state.id.desc())
+        .limit(1)
+        .correlate(model)
+        .scalar_subquery()
+    )
+
+
+def daily_raw_identity(
+    raw: type[GarminRawRecord] | AliasedClass[GarminRawRecord],
+    raw_kind: str,
+    prefix: str,
+    source_record_id: SQLColumnExpression[str | None],
+):
+    return (raw.kind == raw_kind) & (raw.key == func.substr(source_record_id, len(prefix) + 2))
+
+
+def publication_resolves(publication: str, resolved: Mapping[str, int | None]) -> bool:
+    requested = decode_publication_ids(publication)
+    return bool(requested) and requested == {
+        kind: identifier for kind, identifier in resolved.items() if identifier is not None
+    }
 
 
 def daily_input_id(
@@ -49,9 +142,7 @@ def daily_input_id(
         .limit(1)
         .correlate(model)
     )
-    published = completed.with_only_columns(
-        state.raw_record_ids[raw_kind].as_string().cast(BigInteger)
-    )
+    published = completed.with_only_columns(published_input_id(raw_kind))
     criteria = [raw.kind == raw_kind]
     if first is not None:
         criteria.append(raw.key >= str(first))
@@ -101,3 +192,21 @@ def daily_input_rows(
         .prefix_with("MATERIALIZED", dialect="postgresql")
     )
     return select(resolved).subquery(model.__tablename__)
+
+
+async def preflight_daily_inputs(
+    session: AsyncSession,
+    budget: DailyInputBudget,
+    normalized: Select | None,
+    inputs: Subquery | None,
+) -> None:
+    if normalized is not None:
+        await budget.preflight(session, normalized)
+    if inputs is None:
+        return
+    raw = GarminRawRecord
+    probe = daily_input_row(session, raw.__tablename__, raw.id, raw.body)
+    # One physical raw version can be read by several metrics; the window ledger deduplicates it.
+    for column in inputs.c:
+        if column.key.startswith("input_"):
+            await budget.preflight(session, probe.join(inputs, raw.id == column))

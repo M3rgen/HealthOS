@@ -124,7 +124,7 @@ async def prepare(sessions, day, zone, reverse):
                 normalized.is_quarantined = True
 
 
-# SHA-256 of the complete JSON output before streaming (6e6e203).
+# SHA-256 of the complete JSON output before streaming.
 # Normalize the manual UUID and method tag; these fixtures contain no negative summaries.
 GOLDEN = {
     ("2026-09-29", "initial"): "c9655e07f5b5361b44637d702574e28a8136d44cb4995198b4f1380c900366c2",
@@ -137,6 +137,98 @@ GOLDEN = {
     ("2026-10-25", "invalid"): "26781b5aaa987993a2a15b9d1accb67b3434ff8a363cde9437b94762bf9aac2e",
     ("2026-10-25", "recovered"): "b53e5ec9441457139dd77b73023e4ac945fbe7fb12f19013093c4c2a4e009c62",
 }
+
+
+def _restore_historical_rejected_sleep(result, phase):
+    raw_only = next(
+        item["sleep"]
+        for item in result["streams"]
+        if item["metric"] == "sleep_seconds"
+        and [row["record"] for row in item["observations"]] == ["synthetic/sleep/raw-only"]
+    )
+    [reported] = raw_only["sessions"]
+    # C1 row 8 preserves the rejected interval as evidence outside the admitted sweep.
+    assert (reported["interval_seconds"], raw_only["session_total_seconds"]) == (7200, 7200)
+    assert (
+        raw_only["episodes"],
+        raw_only["covered_session_seconds"],
+        raw_only["unknown_seconds"],
+    ) == ([], 0, 0)
+    raw_only.update(
+        episodes=[{"start": reported["start"], "end": reported["end"]}],
+        covered_session_seconds=7200.0,
+        unknown_seconds=7200.0,
+    )
+    stream = next(
+        item
+        for item in result["streams"]
+        if item["metric"] == "sleep_seconds"
+        and any(row["record"].endswith("/fix") for row in item["observations"])
+    )
+    if phase == "invalid":
+        assert (stream["value"], stream["state"]) == (12600, "estimated")
+        fixing = next(row for row in stream["observations"] if row["record"].endswith("/fix"))
+        assert fixing["value"] is None
+        assert stream["sleep"]["estimated_asleep_seconds"] == 12600
+        assert stream["sleep"]["estimate_minus_timed_asleep_seconds"] == 5400
+        stream.update(value=None, state="no_value")
+        timeline = stream["sleep"]
+        assert (
+            timeline["covered_session_seconds"],
+            timeline["unknown_seconds"],
+            timeline["session_overlap_seconds"],
+        ) == (18000, 10800, 10800)
+        first, *rest = timeline["timeline"]
+        assert [row["session_count"] for row in [first, *rest]] == [1, 2, 2, 2]
+        [episode] = timeline["episodes"]
+        assert first["start"] == episode["start"] and rest[-1]["end"] == episode["end"]
+        assert first["start"] < fixing["start"] < first["end"]
+        assert rest[-1]["end"] < fixing["end"]
+        timeline.update(
+            estimated_asleep_seconds=None,
+            estimate_minus_timed_asleep_seconds=None,
+            covered_session_seconds=21600.0,
+            unknown_seconds=14400.0,
+            session_overlap_seconds=14400.0,
+            episodes=[episode | {"end": fixing["end"]}],
+            timeline=[
+                first | {"end": fixing["start"]},
+                first | {"start": fixing["start"], "session_count": 2},
+                *(row | {"session_count": 3} for row in rest),
+                first | {"start": rest[-1]["end"], "end": fixing["end"]},
+            ],
+        )
+
+
+def _restore_historical_fixture_zeros(result, phase):
+    # Prove the intended availability changes before comparing the historical bytes.
+    zeros = {
+        "synthetic/daily-resting-heart-rate/zero": ("resting_bpm", []),
+        "synthetic/daily-heart-rate-variability/unknown": ("hrv_ms", ["source_unknown"]),
+    }
+    if phase == "initial":
+        zeros["synthetic/daily-oxygen-saturation/one"] = ("spo2", [])
+    found = set()
+    for stream in result["streams"]:
+        observations = stream["observations"]
+        if len(observations) != 1 or observations[0]["record"] not in zeros:
+            continue
+        [observation] = observations
+        name = observation["record"]
+        metric, old_codes = zeros[name]
+        assert stream["metric"] == metric
+        assert stream["value"] is observation["value"] is None
+        assert stream["state"] == "no_value"
+        # A1 records why an archived scalar zero stopped contributing.
+        reason = f"zero_measurement:{observation['field']}"
+        assert stream["uncertainties"] == ["missing_observations", "no_value", *old_codes, reason]
+        assert observation.pop("assumptions") == [reason]
+        found.add(name)
+        stream.update(value=0.0, state="measured", uncertainties=old_codes)
+        observation["value"] = 0.0
+    assert found == set(zeros)
+    assert result["missing_metrics"] == (["hrv_ms"] if phase == "recovered" else ["hrv_ms", "spo2"])
+    result["missing_metrics"] = ["spo2"] if phase == "invalid" else []
 
 
 @pytest.mark.parametrize("batch,reverse", [(1, False), (3, True), (100, False)])
@@ -182,12 +274,30 @@ async def test_complete_evidence_matches_before_streaming(
             result = await reader.canonical_day(session, day, zone)
             assert await snapshot(session) == before
             assert result["day_seconds"] == (stop - first).total_seconds()
-            assert result["method_version"] == "source-daily/12"
+            assert result["method_version"] == "source-daily/14"
             for profile in result["manual_profile"]:
                 for observation in profile["observations"]:
                     observation["record"] = "synthetic-manual"
+            _restore_historical_fixture_zeros(result, phase)
+            _restore_historical_rejected_sleep(result, phase)
+            if phase == "invalid":
+                [stream] = [
+                    item
+                    for item in result["streams"]
+                    if item["metric"] == "steps" and len(item["observations"]) == 2
+                ]
+                assert (stream["value"], stream["state"]) == (300.0, "estimated")
+                assert [
+                    (obs["record"].rsplit("/", 1)[-1], obs["value"])
+                    for obs in stream["observations"]
+                ] == [
+                    ("fix", None),
+                    ("later", 300.0),
+                ]
+                # The retained digest still covers every other byte of the invalid case.
+                stream.update(value=None, state="no_value")
             serialized = json.dumps(result, sort_keys=True, ensure_ascii=False).replace(
-                '"source-daily/12"', '"source-daily/8"'
+                '"source-daily/14"', '"source-daily/8"'
             )
             digest = hashlib.sha256(serialized.encode()).hexdigest()
             assert digest == GOLDEN[str(day), phase], serialized
@@ -227,15 +337,19 @@ async def test_cursor_closes_without_taking_session_or_transaction(
             assert kwargs["execution_options"] == {"yield_per": 1}
             expected = {
                 "google_data_point_id",
-                "raw_json",
                 "source_start_time",
                 "source_end_time",
                 "source_timezone",
             }
             if kind == "manual" or len(opened) >= 3:
                 expected = {"id", "value", "measured_at"}
-            elif not opened:
-                expected.add("data_type")
+            else:
+                documents = (
+                    {"summary_json", "data_type"},
+                    {"step_json"},
+                    {"sleep_json"},
+                )
+                expected.update(documents[len(opened)] | {"id", "payload_hash"})
             assert set(statement.selected_columns.keys()) == expected
             result = await stream(statement, **kwargs)
             opened.append(result)
@@ -354,8 +468,11 @@ async def test_peak_memory_is_batches_plus_complete_evidence(
                 assert len(group["sleep"]["sessions"]) == count
                 assert len(group["sleep"]["timeline"]) == count * 2 - 1
                 assert group["value"] == count + 3599
-            else:
+            elif kind == "steps":
                 assert group["value"] == 0
+            else:
+                assert group["state"] == "no_value" and group["value"] is None
+                assert all(observation["value"] is None for observation in group["observations"])
             assert not session.identity_map and not session.new and not session.dirty
         # Output grows with every observation/session/cell. Budget it separately
         # from transient decoded JSON (two driver batches) and compact sweep state.

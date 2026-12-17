@@ -31,12 +31,18 @@ of two fingerprints that newly are (app/services/identities/identity_backfill.py
 ``_settle_changed``).
 A decision records only itself: a chain the rule would decide because of it is left to the
 next reconciler run (``left_to_reconciler`` in the outcome), never recorded inside it. The latest
-decision per question wins, so every decision is undone by the opposite one, in
-what readers count too: supersessions are in force only while their two fingerprints are one
-device (app/models/identity.py, ``in_force``), and links are only ever added. There is no
+decision per question wins, so every decision is undone by the opposite one (unless the
+opposite one would itself be refused, below), in what readers count too: supersessions are in
+force only while their two fingerprints are one device (app/models/identity.py, ``in_force``),
+and links are only ever added. There is no
 decision that forgets an earlier one: ``distinct`` undoes ``not-distinct`` (and the reverse),
 ``reject`` undoes ``link`` and ``confirm``, ``confirm`` undoes ``reject``. A decision that
-would make two live chains fork or cycle is refused (reject the other chain first).
+would make two live chains fork or cycle is refused (reject the other chain first). Read across
+the live chains of all data types, so is one that joins into one device a pair the owner decided
+distinct that was not joined before, or makes live a chain that closes a cycle
+(``_check_components``); a ``reject``, or a ``distinct`` after which its two forms are two
+devices, is never refused by these two rules (a ``distinct`` whose forms stay joined through
+other chains is, and the refusal names one such path).
 ``--dry-run`` writes nothing, takes no lock that writers wait for, and reports what the
 decision would change. Fingerprints are given by their first characters as the report prints
 them (``fingerprints``; 12 are shown, any unique prefix of at least 6 is accepted). ``verify``
@@ -50,6 +56,7 @@ outcome's ``deletions`` says so.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,7 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.logging import event
 from app.models.identity_constants import CHAIN_DECISIONS, DECISIONS
-from app.models.identity_tables import RawHealthDataSupersession
+from app.models.identity_tables import RawHealthDataSupersession, RawSourceSighting
 
 from . import source_chain_repository
 from .identity_backfill import analyze_identity_tables, relink_data_type
@@ -72,7 +79,7 @@ from .identity_options import (
 )
 from .source_chain_evidence import MAX_CHAIN, established, ordered_pair
 from .source_chain_locks import backfill_lock
-from .source_chain_model import Chains
+from .source_chain_model import Chains, closing_edges, joined_distinct, live_edges
 from .source_chain_repository import insert_chain, load_chains, record_decision
 from .source_chain_rules import decide_chains, describe
 
@@ -107,8 +114,17 @@ def match(chains: Chains, prefix: str, data_type: str = "") -> str:
     return found[0]
 
 
-def check(chains: Chains, decision: str, first: str, second: str) -> None:
-    """Refuse a decision that does not apply to the chains as they are."""
+def check(
+    chains: Chains,
+    decision: str,
+    first: str,
+    second: str,
+    others: Mapping[str, Chains] | None = None,
+    data_type: str = "this data type",
+) -> None:
+    """Refuse a decision that does not apply to the chains as they are (``data_type``'s).
+    ``others``: the chains of every other data type by name, read with these (one device spans
+    data types)."""
     if decision not in DECISIONS:
         raise DecisionRefused(f"unknown decision {decision!r} (one of {', '.join(DECISIONS)})")
     if first == second:
@@ -161,6 +177,95 @@ def check(chains: Chains, decision: str, first: str, second: str) -> None:
         if problems:
             reason = _chain_problem(chains, first, second, problems)
             raise DecisionRefused(f"the chains would no longer be chains: {reason}")
+    pair = (first, second) if decision == "distinct" else None
+    _check_components(chains, planned, {data_type: planned, **(others or {})}, pair)
+
+
+def _check_components(
+    chains: Chains,
+    planned: Chains,
+    everyone: Mapping[str, Chains],
+    distinct: tuple[str, str] | None,
+) -> None:
+    """Refuse a decision only if it makes the devices, read across every data type, worse:
+
+    * it joins into one device a pair the owner decided distinct that was not joined before
+      (the whole planned component counts, not the one link: a revival or a link elsewhere can
+      join them through a third form, and a ``distinct`` whose two forms stay one device through
+      another data type's links adds such a pair); or
+    * it makes a link live (directly, or by changing a premise) that closes a directed cycle of
+      the live links of all data types together: ``u -> v`` newly live while ``v`` reaches ``u``.
+
+    Invariant: a decision that only removes live links (a ``reject``, or a ``distinct`` after
+    which its two forms are no longer one device) is never refused here, whatever the chains
+    already hold. So a history an older version stored with a cycle or a joined distinct pair
+    can be repaired by rejecting its links one by one, as long as each stored link's two forms
+    are sighted in its own data type: a link to a form with no sighting there cannot be named
+    by a decision (``healthos verify`` reports such a chain as having no sightings for both
+    sources). ``everyone``: the planned chains of this data type and the current chains of every
+    other, by name; ``distinct``: the pair of a ``distinct`` decision."""
+    others = tuple(item for item in everyone.values() if item is not planned)
+    before = live_edges((chains, *others))
+    after = live_edges((planned, *others))
+    new = joined_distinct((planned, *others), after) - joined_distinct((chains, *others), before)
+    if distinct is not None and frozenset(distinct) in new:
+        raise DecisionRefused(_still_joined(everyone, *distinct))
+    for pair in sorted(new, key=sorted):
+        named = " and ".join(sorted(name[:12] for name in pair))
+        raise DecisionRefused(
+            f"this would make {named} one device (through live chains of this or another "
+            "data type), and you decided they are distinct devices: reject the chain that "
+            "joins them first, or decide not-distinct for them"
+        )
+    for old, new_form in closing_edges(after, after - before):
+        raise DecisionRefused(
+            f"the chain {old[:12]} -> {new_form[:12]} would close a cycle of live chains of all "
+            f"data types together ({new_form[:12]} already leads back to {old[:12]}): reject one "
+            "of those chains first"
+        )
+
+
+def _still_joined(everyone: Mapping[str, Chains], first: str, second: str) -> str:
+    """Why a ``distinct`` was refused: one path of live chains, with their data types, that
+    still joins its two forms. Local to the owner (the CLI); nothing of it is sent anywhere."""
+    edges = sorted(
+        (old, new, data_type)
+        for data_type, chains in everyone.items()
+        for old, new in chains.links
+        if old != new and chains.live(old, new)
+    )
+    known = {name for chains in everyone.values() for name in chains.spans} | {
+        name for old, new, _ in edges for name in (old, new)
+    }
+    paths: dict[str, list[tuple[str, str, str]]] = {first: []}
+    frontier = [first]
+    while frontier and second not in paths:
+        current = frontier.pop(0)
+        for old, new, data_type in edges:
+            for here, there in ((old, new), (new, old)):
+                if here == current and there not in paths:
+                    paths[there] = [*paths[current], (old, new, data_type)]
+                    frontier.append(there)
+    path = ", ".join(
+        f"{_unique(old, known)} -> {_unique(new, known)} ({data_type})"
+        for old, new, data_type in paths.get(second, [])
+    )
+    return (
+        f"distinct was not saved: {_unique(first, known)} and {_unique(second, known)} would "
+        f"still be one device, joined by live chains: {path}. That is one path; others may also "
+        "join them. If they are two devices, reject the wrong chain in its data type "
+        "(healthos identity-decide reject --data-type <type> --from <from> --to <to>), then "
+        "decide distinct again."
+    )
+
+
+def _unique(name: str, known: set[str]) -> str:
+    """The shortest prefix of ``name``, at least 12 characters, that no other known fingerprint
+    shares (a decision accepts any unique prefix)."""
+    for length in range(12, len(name)):
+        if not any(other != name and other.startswith(name[:length]) for other in known):
+            return name[:length]
+    return name
 
 
 def _chain_problem(chains: Chains, first: str, second: str, problems: list[str]) -> str:
@@ -333,6 +438,17 @@ async def _links_between(session: AsyncSession, data_type: str, first: str, seco
     )
 
 
+async def _other_chains(session: AsyncSession, data_type: str) -> dict[str, Chains]:
+    """The chains of every other data type that has a sighting, by name (read only)."""
+    others = await session.scalars(
+        select(RawSourceSighting.data_type)
+        .where(RawSourceSighting.data_type != data_type)
+        .distinct()
+        .order_by(RawSourceSighting.data_type)
+    )
+    return {other: await load_chains(session, other) for other in others.all()}
+
+
 async def decide_sources(
     sessions: async_sessionmaker,
     data_type: str,
@@ -345,9 +461,10 @@ async def decide_sources(
     ``DecisionRefused`` (nothing written) or ``BackfillRunning``."""
     async with sessions() as session:
         chains = await load_chains(session, data_type)
+        others = await _other_chains(session, data_type)
     first = match(chains, request.first, data_type)
     second = match(chains, request.second, data_type)
-    check(chains, request.decision, first, second)
+    check(chains, request.decision, first, second, others, data_type)
     outcome = Outcome(
         request.decision,
         data_type,
@@ -360,7 +477,8 @@ async def decide_sources(
 
     async def apply(session: AsyncSession, current: Chains) -> None:
         # Under the exclusive lock: the chains may have changed since they were read.
-        check(current, request.decision, first, second)
+        others = await _other_chains(session, data_type)
+        check(current, request.decision, first, second, others, data_type)
         if options.dry_run:
             current.decide(request.decision, first, second)
             if request.decision == "link" and (first, second) not in current.links:

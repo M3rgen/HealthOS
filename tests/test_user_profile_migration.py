@@ -11,15 +11,25 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from support.migration_chain import (
     APPLE_CORE,
+    APPLE_PACKAGES,
+    CONTEXT_JOURNAL,
     COVERAGE_CELLS,
     HEAD,
     MANAGED_WORK,
     METRIC_HISTORY,
+    NO_REPLACE,
+    PACKAGE_IMPORTS,
+    PENDING_MISSES,
     PLUGIN_BASE,
+    PLUGIN_NO_REPLACE,
     PLUGIN_SENDING,
     PROJECTION_WIDTH,
     RAW_SEEN,
+    READ_SOURCE,
     RECEIVER_GRANTS,
+    SELECTED_DIRTY,
+    SELECTED_INPUTS,
+    SLEEP_CHOICES,
     STEP_PROJECTION,
 )
 
@@ -40,7 +50,17 @@ def test_additive_dialect_neutral_and_single_head():
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
     assert graph.get_revision(REVISION).down_revision == PREVIOUS
     assert graph.get_revision(PLUGIN_BASE).down_revision == REVISION
-    assert graph.get_revision(HEAD).down_revision == COVERAGE_CELLS
+    assert graph.get_revision(HEAD).down_revision == PLUGIN_NO_REPLACE
+    assert graph.get_revision(PLUGIN_NO_REPLACE).down_revision == PACKAGE_IMPORTS
+    assert graph.get_revision(PACKAGE_IMPORTS).down_revision == NO_REPLACE
+    assert graph.get_revision(NO_REPLACE).down_revision == SELECTED_INPUTS
+    assert graph.get_revision(SELECTED_INPUTS).down_revision == SELECTED_DIRTY
+    assert graph.get_revision(SELECTED_DIRTY).down_revision == READ_SOURCE
+    assert graph.get_revision(READ_SOURCE).down_revision == CONTEXT_JOURNAL
+    assert graph.get_revision(CONTEXT_JOURNAL).down_revision == APPLE_PACKAGES
+    assert graph.get_revision(APPLE_PACKAGES).down_revision == SLEEP_CHOICES
+    assert graph.get_revision(SLEEP_CHOICES).down_revision == PENDING_MISSES
+    assert graph.get_revision(PENDING_MISSES).down_revision == COVERAGE_CELLS
     assert graph.get_revision(COVERAGE_CELLS).down_revision == RAW_SEEN
     assert graph.get_revision(RAW_SEEN).down_revision == STEP_PROJECTION
     assert graph.get_revision(STEP_PROJECTION).down_revision == METRIC_HISTORY

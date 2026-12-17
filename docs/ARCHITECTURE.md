@@ -104,7 +104,12 @@ guards below cover specific prohibitions rather than every possible edge:
   only `app/db/dialect.py`. SQLite trigger DDL and metadata listeners live in
   `tests/support/`; the test-only ownership path uses a local file lock. These are not PostgreSQL
   runtime support for SQLite, and the SQLite suite does not prove PostgreSQL lock/trigger
-  semantics: `make test-postgres` is the separate gate. `tests/test_import_cycles.py` guards
+  semantics: `make test-postgres` is the separate gate. The test engine's JSON columns keep the
+  NUMERIC affinity the SQLite migrations give them, so some plugin bodies that are a top-level
+  number (`1.0`, `-0.0`, `1e16`, an integer past 64 bits) read back respelled there and the
+  evidence verifier reports a body mismatch on SQLite only; others, such as `1.5` or `1`, keep
+  their text, and PostgreSQL `json` keeps the writer's text for every body.
+  `tests/test_import_cycles.py` guards
   the import graph and `tests/test_private_imports.py` bounds imports of other modules' private names.
 
 The enforced import restrictions include `api|cli → models`, `parsers → models`,
@@ -217,9 +222,9 @@ only columns there (no table rebuild, every trigger and view kept) are in the
 ## Why the identity and source-chain layer is this large
 
 The identity layer (`app/parsers/identity.py`, `app/models/identity*.py`,
-`app/services/identities/identity*.py`, `app/services/identities/source_chain*.py`) is about thirty modules and a
-quarter of the backend's code. That is deliberate; the maintainer chose this design and it is
-not a candidate for simplification. It answers one question that the archive cannot avoid:
+`app/services/identities/identity*.py`, `app/services/identities/source_chain*.py`) is one of
+the largest parts of the backend. That is deliberate; the maintainer chose this design and it
+is not a candidate for simplification. It answers one question that the archive cannot avoid:
 **is this record one I already have?**
 
 - **Most Google records have no id.** Heart-rate samples, steps, zones, intervals and daily
@@ -285,19 +290,25 @@ its data tools cannot modify the archive. Other desktop Codex chats are separate
 ### Source-separated daily foundation
 
 `health_archive daily` returns dashboard days/profile/charts and a separate `derived` card
-with schema 1 and method `source-daily/12`. Umay's `inventory` and `records` query the Google
-raw archive. The canonical summary and interval streams used by `derived` also read Google
-raw evidence, alongside separately read manual profile observations. These evidence paths
-deliberately retain their current scope, so a day can show a direct Apple or Garmin value in
-the dashboard and Umay's top-level daily fields while the corresponding evidence is absent
-from the analytics views and Umay's inventory, records and derived streams.
+with method `source-daily/15`. The full daily response can send selected values and alternatives,
+separate streams with evidence for Google, Garmin, enabled Apple and demo, and manual profile
+observations. The per-metric selection summary can send the evidence digest and count. Umay's
+`inventory` and `records` cover the Google raw archive and supported FIT imports. The analytics
+views use the Google archive. [Umay transfer receipts](UMAY_TRANSFER.md)
+The local canonical daily builder uses method `source-daily/14`; selected days are cached under
+`source-daily/15:` and the 16 hexadecimal digits of the selection key. Cached rows of the earlier
+methods `source-daily/12` and `source-daily/13:` stay in the database and are neither read nor
+rebuilt ([migration 0063](MIGRATIONS.md#daily-validity-method-generation--20261213_0063_daily_validity)).
 
 Use the derived streams for source-aware interpretation. The entire
 `dataSource` identifies a stream; no phone/band preference or cross-source sum is produced.
 HRV average, RMSSD and deep-sleep RMSSD remain different definitions. Conflicting values
 retain their observations and uncertainty; arrival/last-seen time never ranks them.
-A negative or nonfinite field is not replaced by a later alias of its definition in the same
-record; only a missing or non-numeric field falls through to the alias.
+A daily value must be valid before it competes: steps and measured asleep time may be zero,
+resting heart rate, HRV and SpO₂ must be above zero, and a negative or nonfinite reading never
+counts (`app/core/daily_validity.py`). A rejected sign or disallowed zero lets the next equivalent
+field of the same record compete. A later invalid Google point leaves an earlier eligible current
+point available. Scientific streams retain distinct definitions and conflicts.
 Google daily SpO₂ uses one `daily_average` definition, selecting
 `averagePercentage` → `percentage` → `average`, shared with the dashboard,
 coverage, Umay evidence and normalization (`app/parsers/google_daily.py`).
@@ -560,16 +571,29 @@ of waking. Asleep time is read from each session's raw payload: Google's
 `summary.minutesAsleep` when present, otherwise the session period less AWAKE
 and RESTLESS stages; a session without summary or stages counts its whole period
 as an upper bound. Sessions ending at or before their start are skipped, so a day
-of only such sessions has no value, not zero. Overlapping sessions count once;
+of only such sessions has no value, not zero. A session whose asleep time works out negative
+(more awake time than its duration) is excluded as well; a measured zero asleep over a positive
+interval counts as zero. Overlapping sessions count once;
 where only stage totals exist, overlapping asleep duration is a conservative
 estimate. Each day lists what its sleep value assumes in `sleep_assumptions`:
 `invalid_sessions_skipped`, `from_normalized_columns` (no readable raw payload:
 normalized duration less awake), `duration_from_payload` (a top-level `duration`,
 not in the Google schema), `awake_unknown` and `overlap_estimated`.
+The sleep session view lists the selected source's intervals and applies the
+[main sleep rule](reference/source-precedence.md#sleep-sessions-and-the-main-sleep).
 HRV, oxygen saturation, and resting heart rate use daily source summaries, not
 averages mixed with intraday samples. Missing data remains blank, not zero.
 Step intervals crossing hours/days are distributed proportionally by duration;
 hourly heart-rate charts show measured sample averages and preserve gaps.
+
+**Known limitation: a repeated local midnight.** A day's window ends at the first following
+local midnight. Where a clock change goes back across midnight, so that a local hour after
+midnight is repeated on the previous date (for example `America/Goose_Bay` on 1 November 2009),
+a single-day read of the earlier date misses that repeated hour, while a read of a range of
+several days assigns it correctly. Zones that change their clocks at 02:00 or 03:00 local time
+never repeat a midnight and are not affected. The test
+`test_known_limitation_midnight_rollback_day_window` in `tests/test_daily_admission_members.py`
+is a strict expected failure that fails once the window is fixed.
 
 For native development, build the UI before starting FastAPI:
 

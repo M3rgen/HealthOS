@@ -21,12 +21,14 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.providers import DEMO, DEMO_KEY_PREFIX
+from app.core.timeutil import as_utc
 from app.db.dialect import dialect_insert
 from app.models.garmin import GarminRawRecord
 from app.models.health import Steps
@@ -86,6 +88,26 @@ async def sample_status(session: AsyncSession) -> SampleStatus:
     }
 
 
+def sample_identity(key: str, clock: datetime) -> UUID:
+    """Bind the normalized identity to the exact clock recorded when the sample is loaded."""
+    anchor = as_utc(clock).isoformat(timespec="microseconds")
+    return uuid5(NAMESPACE_URL, f"healthos:demo/1:{key}:{anchor}")
+
+
+def sample_row(row: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """A generated row as the loader writes it: its identity bound to the load clock."""
+    return row | {"id": sample_identity(row["google_data_point_id"], now), "created_at": now}
+
+
+def insert_rows(session: AsyncSession, model: Any, rows: list[dict[str, Any]]):
+    """The loader's statement: a row whose record key is already present is left alone."""
+    return (
+        dialect_insert(session, model.__table__)
+        .values(rows)
+        .on_conflict_do_nothing(index_elements=["google_data_point_id"])
+    )
+
+
 async def load_sample(session: AsyncSession, zone: ZoneInfo, now: datetime) -> dict[str, int]:
     """Write the sample for the days up to ``now``'s day in ``zone``; per table the rows added."""
     if await _device_data(session):
@@ -93,16 +115,12 @@ async def load_sample(session: AsyncSession, zone: ZoneInfo, now: datetime) -> d
     sample = generate(now.astimezone(zone).date(), zone, now)
     added: dict[str, int] = {}
     for model in TABLES:
-        rows = sample.rows.get(model, [])
-        table = model.__table__
+        rows = [sample_row(row, now) for row in sample.rows.get(model, [])]
         count = 0
         for offset in range(0, len(rows), CHUNK):
-            statement = (
-                dialect_insert(session, table)
-                .values(rows[offset : offset + CHUNK])
-                .on_conflict_do_nothing(index_elements=["google_data_point_id"])
+            result = await session.execute(
+                insert_rows(session, model, rows[offset : offset + CHUNK])
             )
-            result = await session.execute(statement)
             count += max(getattr(result, "rowcount", 0) or 0, 0)
         added[model.__tablename__] = count
     return added

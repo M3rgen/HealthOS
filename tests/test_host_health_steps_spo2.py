@@ -101,6 +101,9 @@ async def assert_board(sessions, metric, row, *, policy=None, apple=True, day=DA
     assert row.value == selected[metric]
     source = selected["sources"][metric]
     code = source["source"]
+    if row.selected is None:
+        assert code is None
+        return
     provider = code if code in (GARMIN, DEMO) else GOOGLE
     assert (row.selected.source, row.selected.provider) == (code, source.get("provider", provider))
 
@@ -196,7 +199,10 @@ async def test_apple_steps_include_losing_devices_and_channels(sessions):
     await assert_board(sessions, "steps", row)
 
 
-async def test_spo2_definitions_and_witnesses_follow_selected_archive(sessions):
+@pytest.mark.parametrize("apple_value,apple_expected", [(0, None), (0.97, 97)])
+async def test_spo2_definitions_and_witnesses_follow_selected_archive(
+    sessions, apple_value, apple_expected
+):
     await store(
         sessions,
         OXYGEN,
@@ -210,7 +216,7 @@ async def test_spo2_definitions_and_witnesses_follow_selected_archive(sessions):
         quantity("OxygenSaturation", 97, "%", at(7), source=PHONE),
         quantity("OxygenSaturation", 41, "%", at(8)),
         quantity("OxygenSaturation", 59, "%", at(9)),
-        quantity("OxygenSaturation", 0, "%", at(7) + timedelta(days=1)),
+        quantity("OxygenSaturation", apple_value, "%", at(7) + timedelta(days=1)),
     )
     reply, read = await issued(
         sessions, "spo2", until=DAY_AFTER + timedelta(days=1), cutoff=at(0) + timedelta(days=1)
@@ -222,13 +228,17 @@ async def test_spo2_definitions_and_witnesses_follow_selected_archive(sessions):
         GOOGLE,
     )
     assert google.method_version == "google/spo2/averagePercentage/1"
-    assert (apple.value, apple.definition, apple.selected.provider) == (
-        0,
-        "mean_distinct_timestamps",
-        APPLE,
-    )
-    assert reply.coverage.partial_today and reply.coverage.today_with_value
-    assert all(len(ids) == 1 for ids in read.evidence_ids)
+    if apple_expected is None:
+        assert apple.value is apple.definition is apple.selected is None
+    else:
+        assert (apple.value, apple.definition, apple.selected.provider) == (
+            apple_expected,
+            "mean_distinct_timestamps",
+            APPLE,
+        )
+    assert reply.coverage.partial_today
+    assert reply.coverage.today_with_value is (apple_expected is not None)
+    assert tuple(len(ids) for ids in read.evidence_ids) == (1, int(apple_expected is not None))
     await assert_board(sessions, "spo2", google)
     await assert_board(sessions, "spo2", apple, day=DAY_AFTER)
 
@@ -343,8 +353,9 @@ async def test_garmin_new_published_sign_replaces_old_winner(
         )
     reply, read = await issued(sessions, metric)
     [row] = reply.rows
-    assert row.value == (0 if end == "zero" else None)
-    assert read.evidence_ids == ((zero_id,) if end == "zero" else (),)
+    measured = end == "zero" and metric == "steps"
+    assert row.value == (0 if measured else None)
+    assert read.evidence_ids == ((zero_id,) if measured else (),)
 
 
 @pytest.mark.parametrize("iana", [None, "UTC"])
@@ -513,7 +524,7 @@ async def test_apple_ambiguous_raw_versions_keep_a_projection_witness(sessions, 
 
 
 @pytest.mark.parametrize("field", ["averagePercentage", "percentage", "average"])
-async def test_google_spo2_uses_first_numeric_daily_alias_and_ignores_samples(sessions, field):
+async def test_google_spo2_uses_first_eligible_daily_alias_and_ignores_samples(sessions, field):
     await store(
         sessions,
         OXYGEN,
@@ -538,7 +549,8 @@ async def test_google_spo2_uses_first_numeric_daily_alias_and_ignores_samples(se
         summary(OXYGEN, "first", DAY, averagePercentage=-1, percentage=11, average=13),
     )
     after, _ = await issued(sessions, "spo2", apple=False)
-    assert after.rows[0].value is None
+    assert after.rows[0].value == 11
+    assert after.rows[0].method_version == "google/spo2/percentage/1"
 
 
 async def test_apple_spo2_averages_only_first_finite_value_at_each_instant(sessions):
@@ -572,11 +584,14 @@ async def test_apple_step_disjoint_devices_keep_every_candidate_even_on_ties(ses
     await ingest(sessions, *intervals)
     reply, read = await issued(sessions, "steps")
     [row] = reply.rows
-    assert row.value == 13
+    assert row.value == 20
     await assert_board(sessions, "steps", row)
     async with sessions() as session:
         origins = (await session.scalars(select(AppleRawRecord))).all()
-    assert set(read.evidence_ids[0]) == {apple_raw_id(raw) for raw in origins}
+    admitted = {record.key for record in intervals[:3]}
+    assert set(read.evidence_ids[0]) == {
+        apple_raw_id(raw) for raw in origins if raw.key in admitted
+    }
     assert len(origins) == 4
 
 

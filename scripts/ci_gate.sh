@@ -13,9 +13,18 @@
 # the same way (no macOS or Windows runner under act; their labels map to the Linux image only so
 # that each can announce its skip).
 # The workflows job runs on both architectures (verified actionlint and ShellCheck archives).
-# Only the blocking Python entry of the matrix runs here: act starts matrix entries together and
-# they would fight over PostgreSQL's published port on one Docker host. Python 3.13 is
-# informational on GitHub too; check it alone with: act push -j verify --matrix python:3.13
+# Only the blocking Python entry of each matrix runs here, and one job at a time: every test
+# shard has its own PostgreSQL service on the same published port of one Docker host. Python 3.13
+# is informational on GitHub too; check it alone with --matrix python:3.13.16.
+# act differs from GitHub in two ways the shards meet; the gate adapts only the schedule and the
+# transport, never what runs. act starts a job's matrix entries side by side (up to
+# strategy.max-parallel, 4 by default; --concurrent-jobs limits separate jobs only), so act runs a
+# copy of ci.yml with `max-parallel: 1` added to every strategy, and the gate refuses if the copy
+# differs in anything else. act's artifact server cannot take upload-artifact v7 or
+# download-artifact v8 (an unknown request field, then a refused signature; nektos/act#6022 and
+# #6114), so exactly the refs ci.yml pins are replaced by two small local actions that keep each
+# artifact in one directory every job container of the run shares: the coverage job reads what
+# each shard left, as on GitHub.
 # The action cache starts empty on every run: a cache from another run restores tools, such as
 # Trivy, into a workspace path that no longer exists, and the job fails for that reason alone.
 #
@@ -58,14 +67,97 @@ git -C "$work/tree" symbolic-ref HEAD refs/heads/main
 git -C "$work/tree" reset -q --hard main
 git -C "$work/tree" remote add origin "$remote_url"
 
+workflow="$work/tree/.github/workflows/ci.yml"
+sequential="$work/ci-sequential.yml"
+awk '{ print } /^    strategy:$/ { print "      max-parallel: 1" }' "$workflow" > "$sequential"
+strategies="$(grep -c '^    strategy:$' "$workflow" || :)"
+if grep -q 'max-parallel' "$workflow" ||
+  [ "$(grep -c '^      max-parallel: 1$' "$sequential" || :)" != "$strategies" ] ||
+  ! grep -v '^      max-parallel: 1$' "$sequential" | cmp -s - "$workflow"; then
+  die "could not make the sequential copy of ci.yml"
+fi
+
+# The artifact actions' stand-ins: the same inputs as far as ci.yml uses them, and the same
+# refusals (a missing upload with if-no-files-found: error, an artifact name used twice).
+mkdir -p "$work/artifacts" "$work/act-actions/upload" "$work/act-actions/download"
+cat > "$work/act-actions/upload/action.yml" <<'ACTION'
+name: upload-artifact under make ci-gate
+description: Keeps the artifact in the directory every job container of the gate shares.
+inputs:
+  name:
+    required: true
+  path:
+    required: true
+  if-no-files-found:
+    default: warn
+  retention-days:
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        SOURCE: ${{ inputs.path }}
+        MISSING: ${{ inputs.if-no-files-found }}
+      run: |
+        target="/healthos-gate-artifacts/$NAME"
+        if [ -e "$target" ]; then echo "::error::artifact $NAME exists already"; exit 1; fi
+        if [ -z "$(find "$SOURCE" -type f 2>/dev/null | head -n 1)" ]; then
+          if [ "$MISSING" = error ]; then echo "::error::no files found at $SOURCE"; exit 1; fi
+          echo "::warning::no files found at $SOURCE"
+          exit 0
+        fi
+        mkdir -p "$target"
+        if [ -d "$SOURCE" ]; then cp -R "$SOURCE"/. "$target"/; else cp "$SOURCE" "$target"/; fi
+        echo "kept artifact $NAME: $(find "$target" -type f | wc -l) files"
+ACTION
+cat > "$work/act-actions/download/action.yml" <<'ACTION'
+name: download-artifact under make ci-gate
+description: Copies the matching artifacts, one directory each, as download-artifact does.
+inputs:
+  pattern:
+    default: "*"
+  path:
+    default: .
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PATTERN: ${{ inputs.pattern }}
+        DEST: ${{ inputs.path }}
+      run: |
+        mkdir -p "$DEST"
+        found=0
+        for dir in /healthos-gate-artifacts/*/; do
+          [ -d "$dir" ] || continue
+          name="$(basename "$dir")"
+          case "$name" in $PATTERN) ;; *) continue ;; esac
+          mkdir -p "$DEST/$name"
+          cp -R "$dir". "$DEST/$name"/
+          found=$((found + 1))
+        done
+        echo "downloaded $found artifacts matching $PATTERN"
+ACTION
+replace=()
+while read -r ref; do
+  case "$ref" in
+    actions/upload-artifact@*) replace+=(--local-repository "$ref=$work/act-actions/upload") ;;
+    actions/download-artifact@*) replace+=(--local-repository "$ref=$work/act-actions/download") ;;
+  esac
+done < <(grep -Eo 'actions/(upload|download)-artifact@[0-9a-f]{40}' "$workflow" | sort -u)
+
 echo "ci_gate: running ci.yml for $commit"
 status=0
 (
   cd "$work/tree"
-  act push -W .github/workflows/ci.yml --concurrent-jobs 1 --matrix python:3.12.16 \
+  act push -W "$sequential" --concurrent-jobs 1 --matrix python:3.12.16 \
     -P "ubuntu-24.04=$RUNNER_IMAGE" -P "macos-15=$RUNNER_IMAGE" -P "windows-2025=$RUNNER_IMAGE" \
     --container-architecture "$architecture" \
     --container-daemon-socket /var/run/docker.sock \
+    --container-options "-v $work/artifacts:/healthos-gate-artifacts" \
+    ${replace[@]+"${replace[@]}"} \
     --cache-server-path "$work/actcache" \
     --rm
 ) || status=$?

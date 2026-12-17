@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from support import sqlite_guards
-from support.migration_chain import without_raw_seen_views
+from support.migration_chain import assert_schema_preserved
 
 from app.core.config import get_settings
 from app.models import garmin
@@ -87,7 +87,7 @@ def test_upgrade_adds_only_new_tables_and_keeps_every_existing_row(database):
     with engine.connect() as connection:
         after = set(connection.execute(SCHEMA))
         assert connection.execute(text("SELECT * FROM webhook_events")).all() == rows
-    assert without_raw_seen_views(schema) <= after
+    assert_schema_preserved(schema, after)
     added = {name for _, name, _ in after - schema}
     assert {
         name
@@ -197,7 +197,7 @@ def test_observation_upgrade_preserves_archive_bytes_and_infers_no_history(datab
         }
     command.upgrade(config, OBSERVATION_REVISION)
     with engine.connect() as connection:
-        assert without_raw_seen_views(schema) <= set(connection.execute(SCHEMA))
+        assert_schema_preserved(schema, connection.execute(SCHEMA).all())
         assert connection.scalar(text(f"SELECT count(*) FROM {garmin.OBSERVATIONS}")) == 0
         for table, rows in before.items():
             assert connection.execute(text(f"SELECT * FROM {table}")).all() == rows
@@ -297,7 +297,7 @@ def test_heart_set_migration_is_additive_guarded_and_infers_no_membership(databa
         records = connection.execute(text("SELECT * FROM garmin_raw_records")).all()
     command.upgrade(config, HEART_REVISION)
     with engine.connect() as connection:
-        assert without_raw_seen_views(before) <= set(connection.execute(SCHEMA))
+        assert_schema_preserved(before, connection.execute(SCHEMA).all())
         assert connection.execute(text("SELECT * FROM garmin_raw_records")).all() == records
         for table in HEART_TABLES:
             assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
@@ -367,7 +367,7 @@ def test_normalization_state_upgrade_preserves_archive_and_pull_checkpoints(data
     command.upgrade(config, "head")
     command.check(config)
     with engine.connect() as connection:
-        assert without_raw_seen_views(before) <= set(connection.execute(SCHEMA))
+        assert_schema_preserved(before, connection.execute(SCHEMA).all(), at_head=True)
         assert connection.execute(text("SELECT * FROM garmin_raw_records")).all() == raw
         assert connection.execute(text("SELECT * FROM garmin_pull_state")).all() == states
         assert connection.scalar(text("SELECT count(*) FROM garmin_normalization_state")) == 0

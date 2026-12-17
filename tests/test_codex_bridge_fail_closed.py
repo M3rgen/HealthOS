@@ -9,6 +9,7 @@ every thread repeats all limits. Real-CLI counterparts: tests/test_codex_bridge_
 import json
 import sys
 import tomllib
+from pathlib import Path
 
 import pytest
 from support.codex_bridge import ScriptedBridge, bridge_replies, verified_bridge_config
@@ -140,6 +141,32 @@ def test_policy_fingerprint_covers_catalog_tools_and_probe(monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(policy, name, value)
             assert policy.policy_fingerprint() != base, name
+
+
+async def test_catalog_from_before_a_tool_description_change_is_refused(monkeypatch):
+    current = policy.policy_fingerprint()
+    read = Path.read_bytes
+
+    def earlier_description(path):
+        original = read(path)
+        if path.name == "codex_chat_thread.py":
+            return original.replace(
+                b"Sleep choice keys are installation-keyed labels", b"Earlier disclosure"
+            )
+        return original
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", earlier_description)
+        prior_catalog = verified_bridge_config()
+        assert policy.policy_fingerprint() != current
+
+    outdated = ScriptedBridge(bridge_replies(config_read=prior_catalog))
+    with pytest.raises(BridgeUnverified, match="not verified under the current policy"):
+        await CodexRPC(outdated).start()
+    assert "thread/start" not in outdated.methods()
+    matches = ScriptedBridge(bridge_replies())
+    assert await CodexRPC(matches).start() == ("t", policy.MODEL)
+    assert matches.methods()[-1] == "thread/start"
 
 
 @pytest.fixture

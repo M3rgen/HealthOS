@@ -1,7 +1,6 @@
 """Idempotent Garmin projection writes; raw records and older versions stay intact."""
 
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import Select, Table, bindparam, select, tuple_, update
@@ -43,8 +42,6 @@ def _lookup_keys(table: Table, rows: list[dict[str, Any]]) -> list[tuple[str, ..
 def _comparable(value: Any) -> Any:
     if isinstance(value, datetime):
         return as_utc(value)
-    if isinstance(value, Decimal):
-        return value.normalize()
     return value
 
 

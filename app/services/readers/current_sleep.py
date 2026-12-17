@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import SQLColumnExpression
+from sqlalchemy import SQLColumnExpression, and_, or_
 
 from app.core.records import RecordType
 from app.parsers.common import payload_for, temporal
@@ -19,6 +19,13 @@ def sleep_wake_window(
     for dashboard, source presence and HTTP read limits before loading payloads.
     """
     return end_column >= start, end_column < stop
+
+
+def sleep_wake_filter(
+    end: SQLColumnExpression[datetime | None],
+    ranges: tuple[tuple[datetime, datetime], ...],
+):
+    return or_(*(and_(*sleep_wake_window(end, start, stop)) for start, stop in ranges))
 
 
 def read_current_sleep(record: dict) -> tuple[datetime, datetime, dict] | None:

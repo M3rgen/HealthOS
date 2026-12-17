@@ -17,7 +17,9 @@ from support.migration_chain import (
     APPLE_TABLES,
     HEAD,
     RECEIVER_GRANTS,
+    daily_validity_core_triggers,
     raw_seen_foreign_key_triggers,
+    selected_replaced_core_triggers,
     step_packet_triggers,
 )
 from test_plugin_migration import (
@@ -525,8 +527,9 @@ def current_core_triggers(connection):
 
 
 def core_triggers_besides_step_packets(connection, before):
-    """The core triggers at head, once 0050's step packet triggers and the foreign key
-    triggers of 0051's raw_health_data_seen and 0053's pending misses are found and set apart.
+    """The core triggers at head, once 0050's step packet triggers, the foreign key triggers
+    of 0051's raw_health_data_seen and 0053's pending misses, and 0063's civil-day index
+    triggers (two sync triggers and its foreign key's two) are found and set apart.
 
     0050 adds disposable step packet triggers to ``raw_health_data``; every earlier core
     trigger must come through the plugin chain, 0050 and 0051 unchanged (same oid and
@@ -536,8 +539,22 @@ def core_triggers_besides_step_packets(connection, before):
     added = {row.tgname for row in found} - {row.tgname for row in before}
     assert added == step_packet_triggers(
         {"raw_health_data", "raw_health_data_versions"}
-    ) | raw_seen_foreign_key_triggers(connection)
-    return [row for row in found if row.tgname not in added]
+    ) | raw_seen_foreign_key_triggers(connection) | daily_validity_core_triggers(connection)
+    return same_objects_at_head(
+        connection, [row for row in found if row.tgname not in added], before
+    )
+
+
+def same_objects_at_head(connection, found, before):
+    """``found`` with each trigger 0059 replaces in place checked against its 0059 definition
+    and its earlier object (same oid, function and enabled state), then shown as before."""
+    kept, replaced = selected_replaced_core_triggers(connection, found)
+    earlier = {row.tgname: row for row in before}
+    for oid, name, enabled, function in replaced:
+        row = earlier[name]
+        assert (row.oid, row.tgname, row.tgenabled, row.tgfoid) == (oid, name, enabled, function)
+    shown = {name for _, name, _, _ in replaced}
+    return sorted([*kept, *(row for row in before if row.tgname in shown)], key=lambda row: row.oid)
 
 
 def test_populated_core_upgrade_and_empty_plugin_downgrade(engine, alembic_config):
@@ -554,14 +571,13 @@ def test_populated_core_upgrade_and_empty_plugin_downgrade(engine, alembic_confi
     with engine.begin() as connection:
         assert core_evidence(connection) == before
         assert current_core_triggers(connection) == triggers
-        # At 0044 the registration tables match the current model except for the
-        # delivery lookup index introduced at 0046.
-        [(action, missing_index)] = plugin_schema_diff(connection)
-        assert (action, missing_index.table.name, missing_index.name) == (
-            "add_index",
-            "plugin_event_deliveries",
-            "ix_plugin_event_delivery_queue",
-        )
+        # The delivery lookup index arrived at 0046 and the read source audit column at 0057.
+        differences = plugin_schema_diff(connection)
+        assert len(differences) == 2
+        assert {(change[0], change[-1].table.name, change[-1].name) for change in differences} == {
+            ("add_index", "plugin_event_deliveries", "ix_plugin_event_delivery_queue"),
+            ("add_column", "plugin_audit", "read_source_host"),
+        }
         assert (
             next(c for c in inspect(connection).get_columns("steps") if c["name"] == "provider")[
                 "type"
@@ -663,8 +679,11 @@ def test_legacy_placeholder_without_apple_archive_preserves_core_evidence(engine
         assert MigrationContext.configure(connection).get_current_heads() == (HEAD,)
         assert APPLE_TABLES <= set(inspect(connection).get_table_names())
         assert core_evidence(connection) == before
-        # Later core revisions add triggers; every earlier one keeps its object and definition.
-        assert set(triggers) <= set(current_core_triggers(connection))
+        # Later core revisions add triggers; every earlier one keeps its object and definition
+        # (0059 replaces one in place with its own definition).
+        assert set(triggers) <= set(
+            same_objects_at_head(connection, current_core_triggers(connection), triggers)
+        )
         check_core_guards(connection)
 
 

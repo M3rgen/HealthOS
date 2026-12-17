@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from logging import getLogger
 from logging.config import fileConfig
 
@@ -22,8 +24,11 @@ from migrations.versions.plugin_v1_tables import configure_sqlite
 config = context.config
 if config.config_file_name:
     fileConfig(config.config_file_name)
+# The option goes through ConfigParser interpolation: a literal % (a percent-encoded socket
+# path, an IPv6 address or a password) must be doubled to arrive unchanged.
 config.set_main_option(
-    "sqlalchemy.url", get_settings().database_url.replace("+asyncpg", "+psycopg")
+    "sqlalchemy.url",
+    get_settings().database_url.replace("+asyncpg", "+psycopg").replace("%", "%%"),
 )
 target_metadata = Base.metadata
 POSTGRESQL_WRITERS = {"upgrade", "downgrade", "stamp", "ensure_version"}
@@ -108,14 +113,42 @@ def run_online_steps(connection: Connection, *, atomic_sqlite_upgrade: bool = Fa
             context.run_migrations()
 
 
+CANDIDATE_IDENTITY = "HEALTHOS_CANDIDATE_IDENTITY"
+CANDIDATE_OPTIONS = "HEALTHOS_CANDIDATE_OPTIONS"
+CANDIDATE_MISMATCH = 3
+EMPTY_IDENTITY = (
+    f"{CANDIDATE_IDENTITY} is set but empty: unset it for an ordinary migration / "
+    f"{CANDIDATE_IDENTITY} tanımlı ama boş: sıradan bir göç için tanımını kaldırın"
+)
+
+
+def _identity(connection: Connection) -> str:
+    if connection.dialect.name != "postgresql":
+        return ""
+    row = connection.exec_driver_sql(
+        "SELECT system_identifier::text || ':' || current_database() || ':' || d.oid::text "
+        "FROM pg_catalog.pg_control_system(), pg_catalog.pg_database d "
+        "WHERE d.datname = current_database()"
+    ).scalar()
+    connection.rollback()
+    return row or ""
+
+
 def run_migrations_online() -> None:
     url = make_url(config.get_main_option("sqlalchemy.url", ""))
     # Shipped revisions use unqualified core objects. Resolve them in public.
-    connect_args = (
-        {"options": "-csearch_path=public,pg_temp"}
-        if url.get_backend_name() == "postgresql"
-        else {}
-    )
+    # A package import's private candidate: its lifecycle supplies fixed private logging options
+    # and the identity this connection must prove before any statement of the migration.
+    candidate = os.environ.get(CANDIDATE_IDENTITY)
+    if candidate is not None and not candidate:
+        # Set but empty is a broken lifecycle, never "no candidate". The lifecycle discards
+        # this output; a direct caller learns what to change.
+        sys.stderr.write(EMPTY_IDENTITY + "\n")
+        raise SystemExit(CANDIDATE_MISMATCH)
+    options = "-csearch_path=public,pg_temp"
+    if candidate:
+        options += " " + os.environ.get(CANDIDATE_OPTIONS, "")
+    connect_args = {"options": options} if url.get_backend_name() == "postgresql" else {}
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -127,6 +160,9 @@ def run_migrations_online() -> None:
     ):
         event.listen(connectable, "engine_connect", configure_sqlite)
     with connectable.connect() as connection:
+        if candidate and _identity(connection) != candidate:
+            # Not the candidate the lifecycle recorded: no migration statement is sent.
+            raise SystemExit(CANDIDATE_MISMATCH)
         context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
         operation = alembic_command_name(context.get_context().opts.get("fn"))
         dialect = connection.dialect.name

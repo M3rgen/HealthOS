@@ -5,8 +5,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import CTE
 
 from app.models.manual import ManualMeasurement
 from app.schemas.dashboard import Measurement, MeasurementFlag
@@ -21,7 +22,9 @@ class MeasurementNotFound(LookupError):
     """No manual measurement has the requested id."""
 
 
-def latest_measurements(metric: str, stop: datetime) -> Select[ManualMeasurement]:
+def latest_measurements(
+    metric: str, stop: datetime | ColumnElement[datetime], *, days: CTE | None = None
+) -> Select[ManualMeasurement]:
     """Eligible rows at the latest measurement time strictly before ``stop``.
 
     Entry time never makes a backdated measurement newer. Test flags are excluded before
@@ -33,12 +36,15 @@ def latest_measurements(metric: str, stop: datetime) -> Select[ManualMeasurement
         ManualMeasurement.measured_at < stop,
         ManualMeasurement.id.not_in(excluded_measurements()),
     )
-    latest = select(func.max(ManualMeasurement.measured_at)).where(*valid).scalar_subquery()
-    return (
+    latest = select(func.max(ManualMeasurement.measured_at)).where(*valid)
+    if days is not None:
+        latest = latest.correlate(days)
+    query = (
         select(ManualMeasurement)
-        .where(*valid, ManualMeasurement.measured_at == latest)
+        .where(*valid, ManualMeasurement.measured_at == latest.scalar_subquery())
         .order_by(ManualMeasurement.created_at.desc())
     )
+    return query if days is None else query.correlate(days)
 
 
 async def latest_measurement_value(

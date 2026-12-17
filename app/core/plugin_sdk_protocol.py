@@ -8,7 +8,12 @@ from app.core import plugin_evidence_codec as evidence
 from app.core import plugin_health_contract as health
 from app.core import plugin_metric_contract as metrics
 from app.core import plugin_sdk_values as values
-from app.core.plugin_sdk_schema import PARSE_STATUS_FIELDS, SDK_REQUEST_SCHEMA, Op
+from app.core.plugin_sdk_schema import (
+    PARSE_STATUS_FIELDS,
+    SDK_OPTIONAL_REQUEST_SCHEMA,
+    SDK_REQUEST_SCHEMA,
+    Op,
+)
 from app.core.plugin_sdk_transfer import is_transfer
 from app.core.plugin_sql_result import SQL_BYTES, sql_from_wire, sql_to_wire
 from app.core.plugin_types import DEFAULT_BUDGETS, OperationId, ProjectionKind
@@ -140,17 +145,26 @@ _WRITE_REQUESTS = {
 
 
 def request_out(op: Op, args: Mapping[str, Any]) -> Payload:
-    if args.keys() != SDK_REQUEST_SCHEMA[op].keys():
+    optional = SDK_OPTIONAL_REQUEST_SCHEMA.get(op, {})
+    required = SDK_REQUEST_SCHEMA[op]
+    if args.keys() - optional.keys() != required.keys():
         raise WireError()
+    schema = required | optional
     return {
-        key: _WRITE_REQUESTS.get((op, key), _CODECS[SDK_REQUEST_SCHEMA[op][key]])(value)
+        key: _WRITE_REQUESTS.get((op, key), _CODECS[schema[key]])(value)
         for key, value in args.items()
     }
 
 
 def request_in(op: Op, raw: object) -> dict[str, Any]:
-    data = values.fields(raw, tuple(SDK_REQUEST_SCHEMA[op]))
-    return {key: _CODECS[codec](data[key]) for key, codec in SDK_REQUEST_SCHEMA[op].items()}
+    optional = SDK_OPTIONAL_REQUEST_SCHEMA.get(op, {})
+    required = SDK_REQUEST_SCHEMA[op]
+    data = values.fields(raw, tuple(required), tuple(optional))
+    return {
+        key: _CODECS[codec](data[key])
+        for key, codec in (required | optional).items()
+        if key in data
+    }
 
 
 def _health_write(value: health.HealthResponse) -> Json:

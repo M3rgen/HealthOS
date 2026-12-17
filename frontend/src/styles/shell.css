@@ -43,25 +43,55 @@ main > .notice {
 }
 main > .notice:not([hidden]) {
   display: flex;
-  align-items: stretch;
   gap: 8px;
 }
+/* On a viewport at most 10 root em wide and at least 10 root em tall (320 px or more at a 200 %
+   browser font) a notice with a retry button puts the words on a full row and the button and the
+   close button on a row below; elsewhere the button sits beside the words as before. Tighter
+   padding, gap and button (still 44 px, layer `overrides`) keep the notice within the side-by-side
+   notice's height cap; the words scroll inside their row. Smaller fonts and wider windows keep the
+   row, which there leaves the words more room; under 10 em of height the stacked notice cannot fit
+   without hiding a control of the page. */
+@media (max-width: bp(w160)) and (min-height: 10em) {
+  .notice:has(.notice-action:not([hidden])) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding-block: 2px;
+    row-gap: 4px;
+  }
+  .notice .notice-action {
+    padding-block: 2px;
+    margin-block: 0;
+  }
+}
+/* Up to 14 em of height the usual 22dvh cap would leave less than one line of words: the cap
+   grows to one line, and Overview's cards scroll below their whole tab row instead of squeezing
+   the tabs or covering History. */
+@media (max-width: bp(w160)) and (min-height: 10em) and (max-height: 14em) {
+  .notice:has(.notice-action:not([hidden])) {
+    max-height: max(22dvh, 3rem);
+  }
+  main:has(.notice-action:not([hidden])) #overview .overview-grid[data-tabbed] {
+    grid-template-rows: max-content minmax(70px, 1fr);
+    overflow: auto;
+  }
+}
 .notice-text {
+  grid-column: 1 / -1;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  align-self: stretch;
 }
 .notice-action {
   flex: none;
-  align-self: flex-start;
+  align-self: start;
+  justify-self: start;
   margin-block: -4px;
 }
 .notice-close {
   flex: none;
-  align-self: flex-start;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -97,7 +127,6 @@ main > .notice:not([hidden]) {
   display: block;
   flex: none;
   background: currentColor;
-  -webkit-mask: var(--art) center/contain no-repeat;
   mask: var(--art) center/contain no-repeat;
   width: 132px;
   height: 99px;

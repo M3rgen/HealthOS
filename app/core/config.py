@@ -14,6 +14,7 @@ from cryptography.fernet import Fernet
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.fit import RESERVED_TYPE_MESSAGE, reserved_extras
 from app.core.receiver_endpoints import APPLE_RECEIVER_PATH, canonical_receiver_endpoint
 from app.core.secret_strength import legacy_strong_secret, strong_secret
 from app.core.sources import (
@@ -117,6 +118,9 @@ class Settings(BaseSettings):
     healthos_plugin_code_dir: Path = Path("/var/lib/healthos/plugins/code")
     healthos_plugin_state_dir: Path = Path("/var/lib/healthos/plugins/state")
     healthos_plugin_secrets_dir: Path = Path("/var/lib/healthos/plugins/secrets")
+    healthos_plugin_read_source_inventory: Path | None = None
+    # One extra CA file for approved plugin read sources only; no other connection uses it.
+    healthos_plugin_read_source_ca_file: Path | None = None
     healthos_plugin_migration_socket: Path = Path("/run/healthos-plugins/migrate.sock")
     healthos_plugin_helper_uid: int = Field(default=10002, gt=0)
     healthos_plugin_dev_dir: Path | None = None
@@ -285,7 +289,9 @@ class Settings(BaseSettings):
     def normalize_sources(cls, value: str | list[str]) -> list[str]:
         return selected_sources(value)
 
-    @field_validator("healthos_plugin_dev_dir", mode="before")
+    @field_validator(
+        "healthos_plugin_dev_dir", "healthos_plugin_read_source_ca_file", mode="before"
+    )
     @classmethod
     def optional_plugin_directory(cls, value: object) -> object:
         return None if value == "" else value
@@ -482,6 +488,13 @@ class Settings(BaseSettings):
     def parse_csv(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("extra_data_types")
+    @classmethod
+    def refuse_reserved_extras(cls, value: list[str]) -> list[str]:
+        for name in reserved_extras(value):
+            raise ValueError(RESERVED_TYPE_MESSAGE.format(name=name))
         return value
 
     @field_validator("google_health_webhook_public_key_url")

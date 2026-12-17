@@ -89,8 +89,12 @@ class ArchiveSelection:
         finally:
             _health_scope.reset(token)
 
-    async def prefetch(self, *queries: tuple[ReaderSlot, sdk.ReadWindow]) -> ArchiveSelection:
-        plugins = await self.snapshot.plugins.prefetch(*queries)
+    async def prefetch(
+        self, *queries: tuple[ReaderSlot, sdk.ReadWindow], capture_daily_completion: bool = False
+    ) -> ArchiveSelection:
+        plugins = await self.snapshot.plugins.prefetch(
+            *queries, capture_daily_completion=capture_daily_completion
+        )
         return replace(self, snapshot=replace(self.snapshot, plugins=plugins))
 
 

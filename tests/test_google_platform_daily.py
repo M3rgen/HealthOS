@@ -279,9 +279,12 @@ async def test_missing_platform_value_and_measured_zero(
     assert candidates(day, metric) == {"HEALTH_KIT": 4800 if kind == "sleep" else 80}
     await store(sessions, kind, measurement(kind, field, "band", BAND, 0))
     day, chart = await project(sessions, monkeypatch)
+    if kind in ("steps", "sleep"):
+        assert day[metric] == 0 and day["sources"][metric]["source"] == "FITBIT"
+    else:
+        assert candidates(day, metric) == {"HEALTH_KIT": 80}
     if kind == "steps":
         assert chart == [0.0] + [None] * 23
-    assert day[metric] == 0 and day["sources"][metric]["source"] == "FITBIT"
     if kind == "sleep":
         assert day["sleep_assumptions"] == []
 

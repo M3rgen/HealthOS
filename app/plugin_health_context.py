@@ -18,6 +18,7 @@ from app.core import plugin_metric_contract as metrics
 from app.core.config import Settings
 from app.core.plugin_evidence_codec import read_schema, wire_data
 from app.core.plugin_paths import LOCAL_ID
+from app.core.plugin_result_evidence import IssuedEvidence
 from app.db.dialect import database
 from app.services.dashboard_views import active_readers, host_health_read
 from app.services.identities import Policy
@@ -169,6 +170,8 @@ class BoundHealth:
     access: ReadAccess
     ledger: health.ReceiptLedger
     budget: MetricArchive | None
+    # A Umay read tool's call: what each read issued, checked against its result (tur 3, B1).
+    issued: IssuedEvidence | None = None
 
     async def daily(
         self, metric: health.DailyMetric, *, window: health.CivilWindow, contract_version: int = 1
@@ -179,10 +182,15 @@ class BoundHealth:
         return cast(health.Page[health.Day], await self._read(metric, window, contract_version))
 
     async def sleep_sessions(
-        self, *, window: health.CivilWindow, contract_version: int = 1
+        self, *, window: health.CivilWindow, contract_version: int = 1, include_roles: bool = False
     ) -> health.Page[health.Sleep]:
+        if type(include_roles) is not bool:
+            raise health.HealthReadError("unsupported_contract")
         return cast(
-            health.Page[health.Sleep], await self._read("sleep_sessions", window, contract_version)
+            health.Page[health.Sleep],
+            await self._read(
+                "sleep_sessions", window, contract_version, include_roles=include_roles
+            ),
         )
 
     async def coverage(
@@ -199,6 +207,7 @@ class BoundHealth:
         contract_version: int,
         *,
         coverage: bool = False,
+        include_roles: bool = False,
     ) -> health.HealthResponse:
         self.access.check(health.HealthReadError)
         if self.reads is None:
@@ -214,12 +223,16 @@ class BoundHealth:
         }
         if coverage:
             request["operation"] = "coverage"
+        if include_roles:
+            request["include_roles"] = True
         trace = host_health_read.HealthTrace()
         try:
             data = await self.reads.load(request, trace)
             self.access.check(health.HealthReadError)
             result = _issue(self.ledger, data, trace)
             _charge(self.budget, result, len(result.rows) if isinstance(result, health.Page) else 0)
+            if self.issued is not None:
+                self.issued.add(result)
             return result
         except DBAPIError:
             raise health.HealthReadError("read_context_unavailable") from None
@@ -304,6 +317,6 @@ class BoundHealthMetrics:
 
 
 def observer_ledger(
-    owner: str, generation: int, context: Literal["job", "route"]
+    owner: str, generation: int, context: Literal["job", "route", "read_tool"]
 ) -> health.ReceiptLedger:
     return health.ReceiptLedger(health.Invocation(owner, generation, uuid4().hex, context))

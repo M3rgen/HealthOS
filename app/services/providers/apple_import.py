@@ -27,7 +27,7 @@ from app.db.ownership import run_ownership
 from app.db.postgres import APPLE_NAMESPACE
 from app.models.apple import AppleImport
 from app.schemas.apple import AppleImportRow
-from app.services.providers import apple_archive, apple_normalize
+from app.services.providers import apple_archive, apple_normalize, apple_packages
 from app.services.providers.apple_import_status import (
     CLI,
     IMPORT_ERRORS,
@@ -199,8 +199,14 @@ async def _read_export(
 async def _finish(
     owner: TransactionSessions, progress: Progress, source: ExportUpload, error: str | None = None
 ) -> AppleImportRow:
-    async def attempt() -> AppleImportRow:
+    package = await anyio.to_thread.run_sync(source.package_summary)
+
+    async def attempt() -> tuple[AppleImportRow, bool]:
         async with owner.begin() as session:
+            row = await session.get_one(AppleImport, progress.import_id)
+            if row.status != apple_archive.RUNNING:
+                views = await apple_packages.package_views(session, [row.id])
+                return import_row(row, views.get(row.id)), False
             await apple_archive.finish_import(
                 session,
                 progress.import_id,
@@ -216,10 +222,25 @@ async def _finish(
                     "normalize": progress.normalize.as_dict(),
                 },
             )
-            row = await session.get_one(AppleImport, progress.import_id)
-            return import_row(row)
+            package_view = None
+            package_failed = False
+            if package is not None:
+                try:
+                    async with session.begin_nested():
+                        await apple_packages.record_package(
+                            session, progress.import_id, package, source.skipped
+                        )
+                        views = await apple_packages.package_views(session, [progress.import_id])
+                        package_view = views[progress.import_id]
+                except Exception:  # noqa: BLE001 - optional metadata must not strand the receipt
+                    package_view = None
+                    package_failed = True
+            await session.refresh(row)
+            return import_row(row, package_view), package_failed
 
-    result = await retry_database_conflicts(attempt)
+    result, package_failed = await retry_database_conflicts(attempt)
+    if package_failed:
+        event(logger, "APPLE_PACKAGE_NOT_RECORDED", import_id=progress.import_id)
     if error is not None:
         event(logger, "APPLE_IMPORT_FAILED", import_id=progress.import_id, reason=error)
     return result

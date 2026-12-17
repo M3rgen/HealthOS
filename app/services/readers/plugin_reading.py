@@ -13,7 +13,12 @@ from functools import partial
 from math import isfinite
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
-from app.core.plugin_dispatch_errors import WorkerUnavailable
+from app.core.plugin_dispatch_errors import (
+    CallbackFailed,
+    OutcomeUnknown,
+    WorkerCapacity,
+    WorkerUnavailable,
+)
 from app.core.plugin_dispatch_port import (
     Dispatch,
     InProcessDispatch,
@@ -38,9 +43,10 @@ from app.core.plugin_types import (
     SourceSelection,
     WorkoutRecord,
 )
-from app.core.plugin_wire import WorkerCode
+from app.core.plugin_wire import ReplyCode, WorkerCode
 from app.core.providers import APPLE, GOOGLE, HEALTH_KIT
 from app.schemas.reader_coverage import ReaderFailure, UnavailableReader
+from app.services.archive import PluginArchiveError
 from app.services.identities import (
     Observation,
     Policy,
@@ -213,9 +219,12 @@ type BoundDailyRead = tuple[BoundReader, DailyRead]
 type ReadQuery = tuple[ReaderSlot, ReadWindow]
 type Prefetched = dict[ReadQuery, dict[int, ReaderResult]]
 type PlannedRead = tuple[ReadQuery, BoundReader, ReaderOperation[ReaderResult]]
+type DailyCompletions = dict[tuple[ReadWindow, int], Sequence[DailyRead]]
 
 
-async def prefetch_owner(plan: Sequence[PlannedRead]) -> Prefetched | ReadSkipped:
+async def prefetch_owner(
+    plan: Sequence[PlannedRead], *, daily_completions: DailyCompletions | None = None
+) -> Prefetched | ReadSkipped:
     async def run(*, deadline: float) -> Prefetched:
         values: Prefetched = defaultdict(dict)
         loop = asyncio.get_running_loop()
@@ -226,7 +235,11 @@ async def prefetch_owner(plan: Sequence[PlannedRead]) -> Prefetched | ReadSkippe
                 raise WorkerUnavailable(WorkerCode.TIMEOUT)
             if index and reader.admission is not None:
                 await reader.admission.recheck(deadline)
-            values[query][id(reader)] = await operation(deadline=deadline)
+            result = await operation(deadline=deadline)
+            values[query][id(reader)] = result
+            if daily_completions is not None and query[0] == "daily":
+                # Defer inspecting this slot until admission and its remaining calls have ended.
+                daily_completions[query[1], id(reader)] = cast(Sequence[DailyRead], result)
         return values
 
     return await plan[0][1]._invoke(run)
@@ -236,32 +249,58 @@ class PluginReaders:
     """Consume a loader-ordered snapshot. Each method invokes only its own callbacks."""
 
     def __init__(
-        self, readers: Sequence[BoundReader], prefetched: Prefetched | None = None
+        self,
+        readers: Sequence[BoundReader],
+        prefetched: Prefetched | None = None,
+        *,
+        daily_completions: DailyCompletions | None = None,
     ) -> None:
         self.readers = tuple(readers)
         self._prefetched = prefetched or {}
+        self._daily_completions = daily_completions
 
     @property
     def remote(self) -> bool:
         return any(reader.remote for reader in self.readers)
 
-    async def prefetch(self, *queries: ReadQuery) -> PluginReaders:
+    async def prefetch(
+        self, *queries: ReadQuery, capture_daily_completion: bool = False
+    ) -> PluginReaders:
         """Run each owner's slots in one admission, in parallel across owners."""
         if not self.remote:
             return self
         plans: dict[str, list[PlannedRead]] = defaultdict(list)
         staged: Prefetched = {}
+        completed: DailyCompletions | None = {} if capture_daily_completion else None
         for query in dict.fromkeys(queries):
             slot, window = query
             staged[query] = {}
             for reader in self.for_window(window):
                 if reader.remote and (operation := reader.read_operation(slot, window)) is not None:
                     plans[reader.binding.plugin_id].append((query, reader, operation))
-        for values in await gather_reads(prefetch_owner(plan) for plan in plans.values()):
+        for values in await gather_reads(
+            prefetch_owner(plan, daily_completions=completed) for plan in plans.values()
+        ):
             if values is not ReadSkipped.CALL:
                 for query, results in values.items():
                     staged[query].update(results)
-        return PluginReaders(self.readers, staged)
+        return PluginReaders(self.readers, staged, daily_completions=completed)
+
+    def prefetched_daily_cells(
+        self, window: ReadWindow, reader: BoundReader
+    ) -> frozenset[tuple[date, str]] | None:
+        """None means no completion; an empty set means a completed callback without values."""
+        completed = self._daily_completions
+        reads = completed.get((window, id(reader))) if completed is not None else None
+        if reads is None:
+            return None
+        return frozenset(
+            (day, metric)
+            for read in reads
+            for day, cells in read.days.items()
+            for metric, cell in cells.items()
+            if cell.value is not None
+        )
 
     def unavailable_readers(
         self, *slots: ReaderSlot | Literal["merge_devices"]
@@ -323,7 +362,12 @@ class PluginReaders:
         ]
 
     async def read[T](
-        self, window: ReadWindow, slot: ReaderSlot, result_type: type[T]
+        self,
+        window: ReadWindow,
+        slot: ReaderSlot,
+        result_type: type[T],
+        *,
+        load: Callable[[BoundReader], Awaitable[ReaderResult | ReadSkipped]] | None = None,
     ) -> list[tuple[BoundReader, T]]:
         staged = self._prefetched.get((slot, window))
 
@@ -331,7 +375,7 @@ class PluginReaders:
             value = (
                 staged.get(id(reader), ReadSkipped.CALL)
                 if reader.remote and staged is not None
-                else await reader.read(slot, window)
+                else await (load(reader) if load is not None else reader.read(slot, window))
             )
             if value is ReadSkipped.CALL:
                 return value
@@ -342,6 +386,33 @@ class PluginReaders:
 
         return await self.collect(window, invoke)
 
+    async def qualification_daily(
+        self, window: ReadWindow, *, deadline: float
+    ) -> list[tuple[BoundReader, Sequence[DailyRead]]]:
+        request_deadline = deadline
+        request_task = asyncio.current_task()
+
+        async def load(reader: BoundReader) -> ReaderResult | ReadSkipped:
+            operation = reader.read_operation("daily", window)
+            if operation is None or asyncio.get_running_loop().time() >= request_deadline:
+                return ReadSkipped.CALL
+
+            # Each admission checks the release again. Workers enforce and reap their own timers.
+            async def run(*, deadline: float) -> ReaderResult | ReadSkipped:
+                return await _optional_daily(
+                    operation, min(deadline, request_deadline), remote=reader.remote
+                )
+
+            try:
+                return await reader._invoke(run)
+            except asyncio.CancelledError:
+                # Draining a plugin can cancel its reader task without cancelling the request.
+                if request_task is None or request_task.cancelling():
+                    raise
+                return ReadSkipped.CALL
+
+        return await self.read(window, "daily", Sequence[DailyRead], load=load)
+
     async def daily(
         self, window: ReadWindow, *, require_all: bool = False, caller: str | None = None
     ) -> list[DailyRead]:
@@ -349,7 +420,12 @@ class PluginReaders:
         return [row for _, row in observations]
 
     async def daily_observations(
-        self, window: ReadWindow, *, require_all: bool = False, caller: str | None = None
+        self,
+        window: ReadWindow,
+        *,
+        require_all: bool = False,
+        caller: str | None = None,
+        completed: set[int] | None = None,
     ) -> list[BoundDailyRead]:
         required = ()
         if require_all:
@@ -364,6 +440,8 @@ class PluginReaders:
         observed = await readers.read(window, "daily", Sequence[DailyRead])
         if require_all and len(observed) != len(required):
             raise HealthReadError("read_context_unavailable")
+        if completed is not None:
+            completed.update(id(reader) for reader, _ in observed)
         return [(reader, row) for reader, rows in observed for row in rows]
 
     async def heart(self, window: ReadWindow) -> list[HeartRead]:
@@ -455,6 +533,39 @@ class PluginReaders:
                 continue
             results.append(item)
         return results
+
+
+async def _optional_daily(
+    operation: ReaderOperation[ReaderResult], deadline: float, *, remote: bool
+) -> ReaderResult | ReadSkipped:
+    timer = asyncio.timeout_at(None if remote else deadline)
+    if asyncio.get_running_loop().time() >= deadline:
+        return ReadSkipped.CALL
+    try:
+        async with timer:
+            result = await operation(deadline=deadline)
+        if asyncio.get_running_loop().time() < deadline:
+            return result
+    except PluginArchiveError as error:
+        if error.args not in (
+            (ReplyCode.ARCHIVE_QUERY_WINDOW.value,),
+            (ReplyCode.ARCHIVE_READER_UNAVAILABLE.value,),
+            (ReplyCode.ARCHIVE_PROJECTION_UNAVAILABLE.value,),
+        ):
+            raise
+    except CallbackFailed as error:
+        if error.code is not ReplyCode.CALLBACK_TIMEOUT:
+            raise
+    except WorkerCapacity as error:
+        if error.code is not ReplyCode.RUNTIME_CAPACITY:
+            raise
+    except WorkerUnavailable as error:
+        if isinstance(error, OutcomeUnknown):
+            raise
+    except TimeoutError:
+        if not timer.expired():
+            raise
+    return ReadSkipped.CALL
 
 
 def validate_reader(reader: BoundReader, slot: ReaderSlot, value: ReaderResult) -> None:

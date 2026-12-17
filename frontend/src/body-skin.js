@@ -1,6 +1,6 @@
 import { Color, MeshPhysicalMaterial, MeshStandardMaterial, ShaderChunk, Vector3 } from 'three';
 
-// Tileable skin micro-detail (lane C, public/assets/skin/, see ASSETS.md): OpenGL +Y normal,
+// Tileable skin micro-detail (public/assets/skin/, see ASSETS.md): OpenGL +Y normal,
 // roughness 0.5 = neutral. One tile ≈ 6–7 cm on the body at 28 repeats per UV unit.
 // Missing files simply leave the detail off.
 export const SKIN_DETAIL = {

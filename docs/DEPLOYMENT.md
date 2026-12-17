@@ -538,14 +538,22 @@ persona or filter ([runbook](RUNBOOK.md#update-the-application)). An older front
 forwarding unfiltered until it is restarted, although the chat refuses to talk to it.
 
 **Plugin tool catalogs.** Leave `HEALTHOS_UMAY_PLUGIN_CATALOG` unset for a core-only
-installation. In a plugin-enabled host, obtain the descriptor document from the trusted
-application’s active `PluginTools` instance with `snapshot = tools.snapshot()`. Review
-`snapshot.document()` for the installed IDs and versions, qualified tool names, schemas,
-effects and source definitions. Provision `snapshot.encoded` as the exact bytes of a
-catalog file readable by the bridge service. Set `HEALTHOS_UMAY_PLUGIN_CATALOG` in the
-launcher’s environment to its absolute path. On POSIX, use an owner of root or the bridge
-user and mode `0600` or `0644`. Set `HEALTHOS_UMAY_PLUGIN_CATALOG_SHA256` to
-`snapshot.digest` to pin those bytes. The pin is required on platforms without POSIX
+installation. In a plugin-enabled host, print the catalog the application builds from its
+active plugin releases (it starts their workers briefly, as `plugin replay` does, and refuses
+in safe mode):
+
+```sh
+docker compose exec -T app healthos plugin umay-catalog > umay-catalog.json
+```
+
+Standard output is the exact catalog bytes; standard error is one `sha256=<hex>` line. Review
+the document (for example with `python3 -m json.tool umay-catalog.json`) for the installed IDs
+and versions, qualified tool names, schemas, effects and source definitions. Keep the file
+unchanged as the catalog file readable by the bridge service. Set
+`HEALTHOS_UMAY_PLUGIN_CATALOG` in the launcher’s environment to its absolute path. On POSIX,
+use an owner of root or the bridge user and mode `0600` or `0644`. Set
+`HEALTHOS_UMAY_PLUGIN_CATALOG_SHA256` to the printed digest (`sha256sum umay-catalog.json`
+shows the same value) to pin those bytes. The pin is required on platforms without POSIX
 file ownership checks. A source-only plugin can change the definition of `health_archive`
 without adding a tool. Provision the reviewed snapshot again and restart the bridge after
 activation, update or removal. The app checks the exact definition before opening a new
@@ -575,9 +583,11 @@ If start fails, inspect `sudo journalctl -u healthos-bridge`.
 - `https://webhook.example.com/` and `/health` return 404. The default ingress forwards only the Google webhook.
 - `http://healthos.localhost:8000` through the SSH tunnel asks for the token.
 - `systemctl list-timers healthos-backup.timer` shows the next run; `sudo cat backup-status/status.json`
-  reports a recent `last_attempt.result` of `success`, `/health` has no `backup_*` reason, and one
-  restore drill passed. If either is stale or reports failure, inspect `sudo journalctl -u
-  healthos-backup.service -n 20`; detailed `last-backup-status.json` may retain an old success.
+  reports a recent `last_attempt.result` of `success` and authenticated `/health` has no
+  `backup_*` reason. Check the latest restore drill in authenticated `/health` or
+  `backup-status/recovery-drill.json`. Use interactive recovery CLI output for drill diagnostics
+  and `sudo journalctl -u healthos-backup.service -n 20` for producer diagnostics. The detailed
+  `last-backup-status.json` may retain an old success.
 - Exactly one app instance runs the scheduler. If you start a second copy (for example during a
   migration), set `RECONCILIATION_ENABLED=false` and `WATCHDOG_ENABLED=false` there.
 

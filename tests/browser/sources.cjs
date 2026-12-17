@@ -32,6 +32,7 @@ run(async () => {
           json: { devices: [], google: 'not_queried', thresholds: { connected_hours: 48, delayed_days: 7 } },
         }));
         await page.route('**/api/apple/status', route => route.fulfill({ json: { running: null, imports: [] } }));
+        await page.route(url => /^\/api\/apple\/imports\/[1-9]\d*\/package$/.test(url.pathname), route => route.request().method() === 'GET' && sources.includes('apple') ? route.fulfill({ status: 404, json: { detail: 'No fixture package' } }) : route.fallback());
         await page.route('**/api/garmin/status', route => route.fulfill({ json: fx.garminStatus }));
         await page.goto(BASE);
         await page.locator('[data-page="system"]').click();

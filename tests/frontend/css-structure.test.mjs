@@ -16,7 +16,13 @@ const DEFERRED = {
   'plan.js': 'plan.css',
   'workout-detail.js': 'workout-detail.css',
   'apple-import.js': 'styles/apple-import.css',
+  'identity-rules.js': 'styles/identity-rules.css',
+  'sleep-sessions.js': 'styles/sleep-sessions.css',
   'devices.js': 'styles/device-rows.css',
+  'baseline.js': 'styles/baseline.css',
+  'explanation-entry.js': 'styles/dashboard-explanation.css',
+  'context-journal.js': 'styles/context-journal.css',
+  'system-page.js': 'styles/about.css',
 };
 
 test('style.css declares the layer order before any rule and imports every sheet into a layer', () => {

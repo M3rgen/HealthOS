@@ -102,7 +102,7 @@ async def four_names(sessions, clock):
 
 async def test_reject_leaves_one_count_per_device_for_same_source_duplicates(sessions, clock):
     """r5a: two archived rows of the old name (before and after civil times), the new name:
-    linked root to root, so after ``reject`` each name counts the record once (217257c: three
+    linked root to root, so after ``reject`` each name counts the record once (before the fix: three
     rows, the old name's two duplicates counting again), and ``confirm`` restores exactly."""
     await legacy(sessions, HEART, heart(60, name=A1), T0 + 10 * MINUTE)
     await legacy(sessions, HEART, heart(60, name=A1, civil=True), T0 + 20 * MINUTE)
@@ -197,7 +197,7 @@ def name_of_json(payload: dict) -> str | None:
 
 
 async def test_verify_flags_a_payload_of_another_source_in_a_rows_history(sessions) -> None:
-    """A payload written onto another source's row (what 217257c's write path did) is an
+    """A payload written onto another source's row (what the old write path did) is an
     error of verify."""
     raw_id = await legacy(sessions, HEART, heart(60, name=A1), T0)
     assert (await problems(sessions))[0] == []
@@ -227,7 +227,7 @@ async def test_verify_notes_a_record_counted_twice_within_one_device(sessions) -
 
 
 async def test_a_row_hidden_behind_a_stale_holder_is_never_written_to(sessions, clock) -> None:
-    """D -> R (live) -> H (deleted): 217257c followed the links to H, found it deleted and
+    """D -> R (live) -> H (deleted): the old code followed the links to H, found it deleted and
     wrote Google's new value onto D, which readers still hid behind R's old value. The write
     path asks what readers ask (a link in force to a counted row) and keeps the value counted."""
     for step, name in enumerate((A1, A2, B1)):
@@ -275,7 +275,7 @@ async def test_a_row_hidden_behind_a_stale_holder_is_never_written_to(sessions, 
 async def test_reprocessed_records_under_a_new_name_mark_nothing_and_are_listed(sessions, clock):
     """reproc_far: at a rename Google returned three old-name records with other values, and
     again 27 h later for newer records, while thousands came back with equal values under the
-    new name. 217257c ruled two devices (the spans overlap by more than a day, so not even
+    new name. The old code ruled two devices (the spans overlap by more than a day, so not even
     review_distinct) and marked every old-name row. Equal readings dominate: a rename with
     reprocessing, never marked, listed for review."""
     keys = [T0 + index * MINUTE for index in range(12)]
@@ -428,7 +428,7 @@ async def test_a_quarantined_holder_hides_nothing(sessions) -> None:
 async def test_with_deletions_included_a_live_row_is_never_hidden_behind_a_deleted_one(
     sessions, clock
 ) -> None:
-    """include_source_deleted: 217257c hid every superseded row, so a live row whose holder
+    """include_source_deleted: the old code hid every superseded row, so a live row whose holder
     was marked deleted disappeared and the deleted holder's old value was shown instead."""
     await legacy(sessions, HEART, heart(60, name=A1), T0, last=T0 + HOUR)
     await legacy(sessions, HEART, heart(60, name=A2), T0 + 5 * HOUR)

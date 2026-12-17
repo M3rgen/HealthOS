@@ -20,7 +20,7 @@ do not reach it. Restoring a backup remains the way to go back on a live archive
   `alembic downgrade base` changes nothing. Tested on PostgreSQL in
   `tests/integration/test_pg_downgrade_refusal.py`.
 - Dropped even with rows, because they are rebuilt or are bookkeeping: `derived_days`,
-  `reliability_state`, `garmin_pull_state`, `display_preferences`, `google_heart_hours`, `google_heart_projection_state`, `google_step_hours`, `google_step_projection_state`, `coverage_hours`, `coverage_sources`, `coverage_dirty`, `coverage_projection_state`, `garmin_tracks`, `garmin_track_sessions` and `raw_health_data_seen` (its downgrade first copies the sightings back onto the raw rows).
+  `reliability_state`, `garmin_pull_state`, `display_preferences`, `google_heart_hours`, `google_heart_projection_state`, `google_step_hours`, `google_step_projection_state`, `coverage_hours`, `coverage_sources`, `coverage_dirty`, `coverage_projection_state`, `garmin_tracks`, `garmin_track_sessions`, `google_summary_discordant_days` (an index the next upgrade rebuilds from the raw archive), `raw_health_data_pending_misses` (first misses of records not yet marked deleted; the previous revision marks on the first complete miss) and `raw_health_data_seen` (its downgrade first copies the sightings back onto the raw rows).
 - The older per-revision consent flags still work, for their own tables only, and should follow a
   backup: `-x allow-version-loss=1` (`raw_api_responses`, `raw_health_data_events`,
   `raw_health_data_versions`), `-x allow-identity-loss=1` (the identity tables of `20261021_0012`) and
@@ -538,7 +538,7 @@ fails with nothing changed. Duration does not depend on the size of the archive.
 A merge revision with parents `20261108_0028` (installs of `main`) and `20261109_p001` (the bridge for
 v0.2.2 stamps). Its own identity is unchanged. It runs no SQL in either direction.
 `alembic upgrade head` from either line passes through it, and
-`alembic current` then prints `20261128_0053_pending_misses (head)` ([Pending source misses](#pending-source-misses--20261128_0053_pending_misses)). [Coverage hour cells](#coverage-hour-cells--20261128_0052_coverage_cells) were added in `0052`. [Raw record sightings](#raw-record-sightings--20261128_0051_raw_seen) were added in `0051`. [Google step packets](#google-step-packets--20261128_0050_step_projection) were added in `0050`. [Plugin metric history](#plugin-metric-history--20261126_0049_metric_history) was added in `0049`. [Apple archive](#apple-archive--20261125_0048_apple_core) was added in `0048`. [Plugin sending](#plugin-sending--20261122_0047) was added in `0047`. [Managed plugin work](#managed-plugin-work--20261122_0046) was added in `0046`. Earlier revisions widen [projection providers](#plugin-provider-width--20261121_0045) and record [receiver grant evidence](#receiver-grant-evidence--20261121_0044). Earlier revisions add [plugin state and archive](#plugin-state-and-archive--20261121_0043) and the [user profile](#user-profile--20261120_0042); [reader indexes](#reader-indexes--20261116_0041) documents `20261116_0041`; [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
+`alembic current` then prints `20261211_0062_plugin_no_replace (head)` ([Plugin append-only insert guards](#plugin-append-only-insert-guards--20261211_0062_plugin_no_replace)). [Package import receipts](#package-import-receipts--20261208_0061_package_imports) were added in `0061`. [Context journal](#context-journal--20261203_0056_context_journal) was added in `0056`. [Apple file packages](#apple-file-packages--20261203_0055_apple_packages) were added in `0055`. [Main sleep choices](#main-sleep-choices--20261203_0054_sleep_main_choices) were added in `0054`. [Pending source misses](#pending-source-misses--20261128_0053_pending_misses) were added in `0053`. [Coverage hour cells](#coverage-hour-cells--20261128_0052_coverage_cells) were added in `0052`. [Raw record sightings](#raw-record-sightings--20261128_0051_raw_seen) were added in `0051`. [Google step packets](#google-step-packets--20261128_0050_step_projection) were added in `0050`. [Plugin metric history](#plugin-metric-history--20261126_0049_metric_history) was added in `0049`. [Apple archive](#apple-archive--20261125_0048_apple_core) was added in `0048`. [Plugin sending](#plugin-sending--20261122_0047) was added in `0047`. [Managed plugin work](#managed-plugin-work--20261122_0046) was added in `0046`. Earlier revisions widen [projection providers](#plugin-provider-width--20261121_0045) and record [receiver grant evidence](#receiver-grant-evidence--20261121_0044). Earlier revisions add [plugin state and archive](#plugin-state-and-archive--20261121_0043) and the [user profile](#user-profile--20261120_0042); [reader indexes](#reader-indexes--20261116_0041) documents `20261116_0041`; [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
 
 
 ## Garmin record observations — 20261111_0030
@@ -845,10 +845,10 @@ Revision `0049` follows `20261125_0048_apple_core`. It creates an empty
 an owner/metric history index and append-only guards. It does not scan or rewrite existing
 health records. The previous in-memory metric cache supplies no historical rows.
 
-The current head creates 107 tables, including Alembic's version table. The new table adds
+Revision `0049` creates 107 tables, including Alembic's version table. The new table adds
 two PostgreSQL ALWAYS triggers (row UPDATE/DELETE and statement TRUNCATE) and three
 SQLite triggers (UPDATE, DELETE and replacement through INSERT), for 130 SQLite triggers
-at the current head.
+at `0049`.
 
 Online downgrade to `0048` takes a write lock and drops the table only when empty.
 With rows present, the downgrade refuses before changing the table or revision stamp.
@@ -1009,5 +1009,383 @@ again. Its duration does not depend on the archive size.
 disposable), with the same five-second lock limit. No raw row changes; the previous revision
 marks on the first complete miss again.
 
-The current head creates 116 tables on PostgreSQL, including Alembic's version table, and adds
-no SQLite trigger (130 at the current head).
+At `0053` the schema has 116 tables on PostgreSQL, including Alembic's version table, and 130
+SQLite triggers; `0053` adds no SQLite trigger.
+
+## Main sleep choices — 20261203_0054_sleep_main_choices
+
+Revision `0054` follows `20261128_0053_pending_misses`. It creates
+`sleep_main_choice_events` for the user's `main` and `auto` decisions. The table stores
+provider, source, the session's method (`method_version`) and its UTC bounds. Sessions are read
+from the archive and the table has no foreign key. The index `ix_sleep_main_choice_events_end` covers
+`(end_time, id)`. The table is empty after upgrade and the upgrade locks no existing tables.
+
+PostgreSQL uses `ENABLE ALWAYS` triggers for `UPDATE`, `DELETE` and `TRUNCATE`.
+SQLite refuses `UPDATE` and `DELETE` through two triggers. The schema at `0054` has 117
+PostgreSQL tables including Alembic's version table, and 132 SQLite triggers.
+
+**Downgrade.** Drops the table, its index and guards when it is empty. The downgrade is
+refused while choice events exist. Restore a backup to return to a revision before choices
+were stored.
+
+## Apple file packages — 20261203_0055_apple_packages
+
+Revision `0055` follows `20261203_0054_sleep_main_choices`. It creates two empty tables
+for [Apple export file packages](reference/apple.md#file-digest-and-member-list).
+`apple_import_packages` links a file digest and summary to one import receipt and indexes
+`(sha256, import_id)` for repeat detection. `apple_import_package_members` retains ZIP
+directory metadata for the package. Existing import receipts stay intact.
+
+PostgreSQL uses `ENABLE ALWAYS` triggers for `UPDATE`, `DELETE` and `TRUNCATE`. SQLite
+refuses `UPDATE` and `DELETE`. At `0055` the schema has 119 PostgreSQL tables including
+Alembic's version table, and 136 SQLite triggers.
+
+**Locks and downgrade.** The foreign key takes `SHARE ROW EXCLUSIVE` on `apple_imports`.
+PostgreSQL sets `lock_timeout = '5s'` for both migration directions. Downgrade requires
+`READ COMMITTED` on PostgreSQL and locks both package tables before checking them. The
+online downgrade checks both tables before dropping either. If either holds rows, both
+tables and the revision stamp stay in place. When both are empty it drops the member table
+first, then the package table. Restore a compatible backup to return to a revision before
+packages were recorded.
+
+## Context journal — 20261203_0056_context_journal
+
+Revision `0056` follows `20261203_0055_apple_packages`. It creates
+`context_journal_entries` and `context_journal_labels` for the
+[context journal](reference/context-journal.md). Both tables start empty. They have
+no foreign keys and the upgrade locks no existing tables.
+
+PostgreSQL uses `ENABLE ALWAYS` triggers. Both engines check journal references on
+insert and refuse `UPDATE` and `DELETE`. PostgreSQL also refuses `TRUNCATE`, and
+SQLite refuses conflicting inserts that could replace rows. The schema has 121
+PostgreSQL tables including Alembic's version table, and 143 SQLite triggers.
+
+**Downgrade.** PostgreSQL requires `READ COMMITTED` and locks both journal tables
+before checking them. The revision sets no lock timeout. The online downgrade checks
+both tables before dropping either and refuses if either holds rows. When both are
+empty, it drops entries first and labels second.
+If a multistep downgrade removes the empty journal at `0056` and is then refused because Apple packages exist, the database remains at `0055`.
+
+## Plugin read source grants — 20261203_0057_plugin_read_src
+
+Revision `0057` follows `20261203_0056_context_journal`. It creates an empty
+`plugin_read_source_grants` configuration table and adds the nullable
+`plugin_audit.read_source_host` column. Existing audit rows and triggers stay in place.
+PostgreSQL sets a five-second local lock timeout in both directions. An online downgrade
+counts grants and non-null audit hosts before changing the schema, and refuses while
+either count is positive.
+
+## Selected-day invalidation — 20261204_0058_selected_dirty
+
+Revision 0058 follows 0057 and adds seven invalidation triggers. It extends the
+existing normalized-row triggers for `source-daily/13:` keys. These keys follow
+direct archives, sleep choices, and Google sightings that can reorder competing
+summaries. The migration changes no archive rows or table definitions.
+
+PostgreSQL acquires table locks in fixed order, retrying short attempts for up
+to 30 seconds. Writers retain the shared build fence and defer one ordered
+revision bump per day, timezone, and method to commit. Apple raw inserts resolve
+matching projections once per PostgreSQL statement. SQLite bumps revisions in
+the writing transaction. Each upgrade expires every selected-day cache key.
+Online downgrade takes access-exclusive locks on PostgreSQL within the same
+deadline, checks the pending table before any trigger change, and restores the
+former definitions when it is empty.
+
+## Selected-day input dependencies — 20261204_0059_selected_inputs
+
+Revision 0059 follows 0058 and expires each `source-daily/13:` key once. Apple
+invalidation follows the step reader's two-day margin for daily buckets and
+the sleep reader's previous-day reach, one-hour lookahead, and expanded
+attempts. It follows the raw versions each reader charges, including versions
+linked to quarantined projections. Garmin invalidation follows civil keys for
+scalars, wake windows for sleep, and published and legacy input versions for
+all candidates. Google projection changes also follow the linked raw windows.
+Corrections can invalidate evidence even without changing the displayed value.
+This includes a late historical Apple night version changing witness uniqueness and
+a Google daily sighting being removed or moved backward.
+Manual measurements and flags expire the days whose latest eligible group or
+input budget can change.
+
+PostgreSQL retains the shared build fence and ordered bumps at commit. Apple raw matching
+uses the incoming statement, and Garmin outcome invalidation compares the final projection
+with the latest projection preceding the whole statement. A raw-row update that really moves
+a Google daily summary's effective rank (its latest sighting) waits for a running day build
+on the shared fence, as the ordinary sync's sighting write does: a rival made eligible by a
+still-uncommitted write is invisible to its rival check, so the check runs under the fence
+and only a move past a visible rival expires the day. Downgrade checks the pending table
+and restores 0058's trigger definitions. No archive rows or table definitions change.
+
+Both directions take SHARE ROW EXCLUSIVE on the tables whose triggers they
+replace (including `raw_health_data`) with NOWAIT, retrying for at most the
+`-x lock-timeout` value (30 s by default). Every trigger and function change
+runs under a lock taken in that one attempt, so the migration either holds every
+table lock it needs or gives up with nothing changed. A NOWAIT attempt never
+queues: neither readers nor writers wait behind a migration that is still
+retrying, and an open sync transaction makes it give up, so run it again once
+the sync is done. The upgrade never blocks a reader. Its final expiry of the
+`source-daily/13:` keys updates `derived_days` rows and can wait for a builder
+that is writing one of them (one day's build); writers of the locked tables
+stay held meanwhile, readers do not.
+
+The downgrade drops the sightings delete trigger, which needs ACCESS EXCLUSIVE
+on `raw_health_data_seen`; it takes that lock (NOWAIT) in the same attempt, so a
+transaction that has read the sightings table and is still open also makes the
+attempt fail and retry. Once the attempt succeeds, readers of
+`raw_health_data_seen` (only that table) wait until the downgrade commits: the
+pending-table check and the trigger replacements that follow (about 30 ms
+locally; catalog work only, independent of the archive size), never the retry
+time. Readers of every other table are never blocked.
+
+## Append-only insert guards — 20261208_0060_no_replace
+
+Revision 0060 refuses conflicting inserts on older append-only tables in the
+SQLite test engine. Its downgrade drops the added triggers and preserves the
+rows. PostgreSQL changes only the Alembic revision.
+
+## Package import receipts — 20261208_0061_package_imports
+
+Run `alembic upgrade head` from `20261208_0060_no_replace`. The migration creates the empty
+`package_imports` table, its primary key and owned PostgreSQL sequence, append-only guards and
+the revision stamp. It reads no archive rows and adds no foreign key to existing tables.
+Once the migration has started, PostgreSQL limits each lock wait to 2 s. The read of the
+revision stamp that precedes it has no such limit: it waits for as long as another session
+holds an exclusive lock on `alembic_version`. Before scheduling a live upgrade, rehearse on an
+authorized, matched-size private copy and record revision, hardware, archive size, lock wait,
+execution after lock acquisition and total duration. Check that the migration scans, rewrites and
+holds locks on zero raw relations, and finishes within 5 s after acquisition. Exercise contention
+and verify the schema and stamp after timeout. A per-lock limit does not predict total downtime.
+Give the owner the measured duration, expected live duration and maintenance window before any
+live run. An unknown duration or missed threshold stops rollout.
+
+For an empty receipt table, run `alembic downgrade 20261208_0060_no_replace` online.
+The migration counts the receipt rows under write exclusion. PostgreSQL uses READ COMMITTED and
+a 2 s local lock timeout. If any row exists, the command refuses and preserves the stamp, rows,
+sequence and guards. Offline downgrade is refused. Later exports include receipt provenance
+even when the table is empty. Stage II import and restore are pending.
+
+### Türkçe · Paket içe aktarma makbuzları
+
+`20261208_0060_no_replace` üzerinden `alembic upgrade head` çalıştırın. Göç boş makbuz
+tablosunu, birincil anahtarını, tabloya ait PostgreSQL dizisini, yalnız eklemeye izin veren
+korumaları ve revizyon kaydını oluşturur. Ham arşivi okumaz ve mevcut tablolara yabancı anahtar
+eklemez. Göç başladıktan sonra PostgreSQL her kilit için en fazla 2 saniye bekler. Ondan önce
+gelen revizyon kaydı okumasında bu sınır yoktur: başka bir oturum `alembic_version` tablosunda
+dışlayıcı kilit tuttuğu sürece bekler. Canlıya geçmeden önce izinli,
+benzer boyuttaki özel bir kopyada revizyonu, donanımı, arşiv boyutunu, kilit bekleme süresini,
+kilit alındıktan sonraki yürütmeyi ve toplam süreyi kaydedin. Ham tablolarda tarama, yeniden
+yazma ve kilit olmadığını, yürütmenin kilit alındıktan sonra 5 saniyede bittiğini doğrulayın.
+Kilit çakışmasını sınayın ve zaman aşımından sonra şemayı ve revizyon kaydını inceleyin.
+Kilit başına bekleme sınırı toplam kesinti süresini göstermez. Ölçülen süreyi, canlıda beklenen
+süreyi ve bakım penceresini uygulamadan önce sahibine iletin. Süre bilinmiyorsa veya eşik
+aşılırsa canlıya geçişi durdurun.
+
+Tablo boşsa çevrimiçi olarak `alembic downgrade 20261208_0060_no_replace` çalıştırılabilir.
+Göç, yazmaları engelleyen kilit altında makbuzları sayar. PostgreSQL, READ COMMITTED ve
+2 saniyelik kilit bekleme sınırı kullanır. Bir makbuz varsa komut durur ve revizyonu,
+satırları, diziyi ve korumaları muhafaza eder. Çevrimdışı geri alma reddedilir. Tablo boşken
+bile sonraki paketler makbuz tablosunu taşır. Aşama II içe aktarma ve geri yükleme beklemededir.
+
+## Plugin append-only insert guards — 20261211_0062_plugin_no_replace
+
+Revision 0062 gives five plugin evidence tables the same conflicting-insert guard that 0060
+gave the older append-only tables, in the SQLite test engine only: `plugin_applied_revisions`,
+`plugin_audit`, `plugin_event_outbox`, `plugin_payload_chunks` and `plugin_versions`. An
+`INSERT OR REPLACE` that conflicts on a stored row's declared primary key is now refused before
+it can delete the row, also from a connection with recursive triggers off. The guard does not
+cover a conflict through the implicit `rowid` alone (the statement names the row's `rowid` with
+new key values): there only the DELETE guard stops the replacement, and SQLite fires DELETE
+triggers for a REPLACE only with recursive triggers on. The application's connections turn them
+on; an independent connection (the `sqlite3` shell, another tool) has them off by default and
+can replace such a row. PostgreSQL changes only the Alembic revision: it
+already refuses the update and delete a replacement would need. The downgrade drops only the
+five added triggers and keeps every row. A SQLite downgrade runs one revision at a time: if a
+later step refuses (0061 with receipt rows), the stamp stays at 0061 without these five guards,
+and `alembic upgrade head` restores them.
+
+### Türkçe · Eklenti tablolarında yalnız ekleme korumaları
+
+0062, 0060'ın eski yalnız-eklenir tablolara verdiği çakışan ekleme korumasını yalnız SQLite
+test motorunda beş eklenti kanıt tablosuna da verir: `plugin_applied_revisions`,
+`plugin_audit`, `plugin_event_outbox`, `plugin_payload_chunks` ve `plugin_versions`. Saklı bir
+satırın bildirilmiş birincil anahtarıyla çakışan `INSERT OR REPLACE` artık satırı silemeden
+reddedilir; özyinelemeli tetikleyicileri kapalı bir bağlantıda da. Koruma yalnız örtük `rowid`
+üzerinden gelen bir çakışmayı (deyim satırın `rowid` değerini yeni anahtar değerleriyle verir)
+kapsamaz: orada yerine yazmayı yalnız DELETE koruması durdurur ve SQLite bir REPLACE için DELETE
+tetikleyicilerini yalnız özyinelemeli tetikleyiciler açıkken çalıştırır. Uygulamanın bağlantıları
+onları açar; bağımsız bir bağlantıda (`sqlite3` kabuğu, başka bir araç) varsayılan olarak
+kapalıdır ve böyle bir satır yerine yazılabilir. PostgreSQL'de yalnız Alembic revizyonu
+değişir: yerine yazmanın gerektirdiği güncelleme ve silmeyi zaten reddeder. Geri alma yalnız
+eklenen beş tetikleyiciyi kaldırır, hiçbir satıra dokunmaz. SQLite geri almayı revizyon
+revizyon yürütür: sonraki bir adım reddederse (makbuz satırı olan 0061), revizyon kaydı bu beş
+koruma olmadan 0061'de kalır; `alembic upgrade head` onları geri getirir.
+
+## Daily validity method generation — 20261213_0063_daily_validity
+
+Revision 0063 follows 0062. It moves the cached daily results to a new method generation and
+adds an index of Google daily summaries whose civil date differs from their UTC start date. It
+changes no raw record and no normalized row: rows written by earlier versions stay as they are.
+Before upgrading, follow [Upgrade to 0063 with services stopped](RUNBOOK.md#upgrade-to-0063-with-services-stopped).
+
+**What it changes.**
+
+- Cached canonical days now use the method `source-daily/14`, cached selected days
+  `source-daily/15:` followed by the 16 lowercase hexadecimal digits of the selection key. The
+  invalidation triggers that expire cached days are redefined for the new names: on PostgreSQL
+  their trigger functions, in the SQLite test engine the triggers. They are the triggers 0058 and
+  0059 wrote for the selected method, and the raw-record, supersession and device-decision
+  triggers, which now also expire the civil days of Google daily summaries. Rows of the earlier
+  methods `source-daily/12` and `source-daily/13:` stay in `derived_days`; the application no
+  longer reads or rebuilds them, and none is converted. A day of the new generation is built on
+  its first read.
+- Every redefined PostgreSQL function refuses a transaction that is not READ COMMITTED before it
+  writes anything; READ UNCOMMITTED, which PostgreSQL runs as READ COMMITTED, is accepted ([Writes of daily inputs need READ COMMITTED](RUNBOOK.md#writes-of-daily-inputs-need-read-committed)).
+- New table `google_summary_discordant_days` (`raw_id`, primary key and foreign key to
+  `raw_health_data.id`; `data_type`; `civil_day`) with the index
+  `ix_google_summary_discordant_type_day` (`data_type`, `civil_day`, `raw_id`), on PostgreSQL the
+  function `healthos_google_summary_day(jsonb)` that reads a summary's civil date, and two
+  triggers on `raw_health_data`, `google_summary_discordant_insert` and
+  `google_summary_discordant_update`, that keep the table current. It lists the Google daily
+  summaries of resting heart rate, HRV and oxygen saturation whose payload date differs from the
+  UTC date of their start time, or that have no start time. The migration fills it from the
+  archive, per data type in batches of 10,000 raw rows in id order, and logs one line per batch
+  (in the terminal output of `docker compose run --rm migrate`, which the runbook keeps in a
+  file: `run --rm` removes the container and its log; `docker compose logs migrate` shows only a
+  migration that ran within `docker compose up`):
+  `20261213_0063_daily_validity: <data type>: <n> rows read, <m> discordant, <seconds>s`.
+- Last, it expires every stored day of `source-daily/14` and `source-daily/15:`. A first upgrade
+  finds none; after a downgrade and a second upgrade, days built in between are built again.
+
+**Locks and downtime.** On PostgreSQL the upgrade first takes the Alembic stamp table EXCLUSIVE,
+then, in name order, `derived_days` and `raw_health_data` EXCLUSIVE and `apple_raw_records`,
+`derived_day_pending`, `garmin_daily_projections`, `garmin_raw_records`,
+`garmin_record_observations`, `heart_rate_variability`, `manual_measurement_flag_events`,
+`manual_measurements`, `oxygen_saturation`, `raw_health_data_seen`,
+`raw_health_data_supersessions`, `raw_source_devices`, `resting_heart_rate`,
+`sleep_main_choice_events`, `sleep_sessions` and `steps` SHARE ROW EXCLUSIVE, each with NOWAIT,
+and holds them until it commits, the backfill included. Plain reads continue. Every write to these
+tables and every locking read (`FOR UPDATE`, `FOR SHARE`) of `derived_days` or `raw_health_data`
+waits until the migration commits, and so does a read of a day that has to be built and stored
+first: for ingestion, sync, imports, manual entries and uncached days the upgrade is downtime. On
+the maintainer's development machine the whole upgrade from v0.3.0 took 0.7 to 1.3 s on invented
+archives of one, three and six years and on one with 1.58 million step rows; slower disks were not
+measured. Plan it as downtime with the services stopped.
+
+**A refused upgrade.** A NOWAIT lock request never queues. If any session holds a conflicting
+lock on one of these tables (a running app or sync, an open import, a locking read of a cached
+day or of a raw record, a maintenance command such as `VACUUM` or `ANALYZE`; autovacuum can be one too), the upgrade fails
+at once with SQLSTATE `55P03` (`could not obtain lock on relation "<table>"`). From v0.3.0 such a
+lock is usually met earlier: [0058](#selected-day-invalidation--20261204_0058_selected_dirty) and
+[0059](#selected-day-input-dependencies--20261204_0059_selected_inputs) lock most of these tables
+themselves, try again until their lock timeout runs out, and then stop with
+`<revision> could not lock the invalidation tables within <n>s`. The outcome is the same as for
+0063's own refusal below. Only a lock on a table that 0063 alone takes, such as `derived_days`,
+reaches 0063. Before the locks it
+refuses a migration transaction that is not READ COMMITTED (READ UNCOMMITTED, which PostgreSQL
+runs as READ COMMITTED, is accepted): such a transaction keeps the snapshot it took when the
+stamp was read, before the locks, and its backfill would miss a summary committed in between.
+The message is `20261213_0063_daily_validity runs under read committed only (this transaction:
+<level>): set default_transaction_isolation to read committed for the migrating login (server,
+database or role) and run it again`. After the locks it
+refuses when `derived_day_pending` holds rows: `derived_day_pending holds <n> row(s); stop
+writers, investigate the drain, and reconcile pending keys under maintenance before retrying.`
+These refusals come before the first change of 0063: no new table, function or trigger, the
+previous trigger definitions, and unchanged cached days and pending rows. On an update from 0062
+the database stays at 0062. From v0.3.0 it stays at 0053, because no revision from 0054 to 0063
+commits on its own. On an upgrade across several revisions, a revision that commits on
+its own (such as `20261116_0041_reader_indexes`) may already be committed, and the next run
+continues from there. The `migrate` service exits with an error and the app, which waits for it
+to complete, does not start. Run `docker compose run --rm migrate` again once nothing holds the
+lock; 0063 makes one attempt and does not retry. With `--sql`, the isolation and pending checks
+are written into the script, which refuses when it runs (the isolation check with SQLSTATE
+`25000`). During a cold restore the restored rows are committed
+before the migration runs: a refusal stops the recovery and keeps the staged target and its
+journal, and the same installation refuses a second load
+([Recover onto a new machine](RUNBOOK.md#recover-onto-a-new-machine)).
+
+**Downgrade.** `alembic downgrade 20261211_0062_plugin_no_replace` takes the stamp table
+EXCLUSIVE, `raw_health_data` and `google_summary_discordant_days` ACCESS EXCLUSIVE (so plain reads
+of the raw archive wait while it runs), `derived_days` EXCLUSIVE and the other tables above SHARE
+ROW EXCLUSIVE, each with NOWAIT. It refuses a non-empty pending queue in the same way, restores
+the 0062 trigger definitions, drops the two index triggers and their functions, the index, the
+table (even with rows: the next upgrade rebuilds it) and the civil-date function, and expires
+every `source-daily/12` and `source-daily/13:` day so that the older application builds them
+again on read. Days of `source-daily/14` and `source-daily/15:` stay until a later upgrade
+expires them. As for every revision, the way back on a live archive is the backup taken before
+the upgrade ([Going back to v0.3.0](RUNBOOK.md#going-back-to-v030)).
+
+The SQLite test engine runs the same change in one `BEGIN IMMEDIATE` transaction.
+
+### Türkçe · Günlük geçerlilik yöntem kuşağı
+
+0063, 0062'den sonra gelir. Önbellekteki günlük sonuçları yeni bir yöntem kuşağına taşır ve
+sivil tarihi UTC başlangıç tarihinden farklı olan Google günlük özetleri için bir dizin ekler.
+Hiçbir ham kayda ve normalize satıra dokunmaz: önceki sürümlerin yazdığı satırlar olduğu gibi
+kalır. Yükseltmeden önce [Upgrade to 0063 with services stopped](RUNBOOK.md#upgrade-to-0063-with-services-stopped)
+adımlarını izleyin.
+
+**Neyi değiştirir.** Kanonik günler artık `source-daily/14`, seçili günler `source-daily/15:`
+ve ardından seçim anahtarının 16 küçük onaltılık hanesi yöntemini kullanır. Önbellekteki günleri
+eskiten tetikleyiciler yeni adlarla yeniden tanımlanır (PostgreSQL'de tetikleyici işlevleri,
+SQLite test motorunda tetikleyiciler). `source-daily/12` ve `source-daily/13:` satırları
+`derived_days` tablosunda kalır; uygulama onları artık okumaz ve yeniden kurmaz, hiçbiri
+dönüştürülmez. Yeni kuşağın bir günü ilk okunduğunda kurulur. Yeniden tanımlanan her PostgreSQL
+işlevi, bir şey yazmadan önce READ COMMITTED olmayan bir işlemi reddeder; PostgreSQL'in READ
+COMMITTED olarak çalıştırdığı READ UNCOMMITTED kabul edilir. Yeni
+`google_summary_discordant_days` tablosu, `ix_google_summary_discordant_type_day` dizini,
+PostgreSQL'de `healthos_google_summary_day(jsonb)` işlevi ve `raw_health_data` üzerindeki iki
+tetikleyici (`google_summary_discordant_insert`, `google_summary_discordant_update`), yük tarihi
+başlangıç saatinin UTC tarihinden farklı olan ya da başlangıç saati olmayan dinlenme nabzı, HRV ve
+oksijen doygunluğu özetlerini listeler. Göç tabloyu arşivden, veri türü başına kimlik sırasıyla
+10.000 ham satırlık partilerle doldurur ve her parti için bir satır yazar: `docker compose run
+--rm migrate` komutunun uçbirim çıktısına; runbook bu çıktıyı bir dosyada saklar, çünkü `run
+--rm` kabı günlüğüyle birlikte siler (`docker compose logs migrate` yalnız `docker compose up`
+içinde çalışan bir göçü gösterir). En sonda saklı her `source-daily/14` ve `source-daily/15:` gününü eskitir.
+
+**Kilitler ve kesinti.** PostgreSQL'de yükseltme önce Alembic sürüm tablosunu EXCLUSIVE, sonra ad
+sırasıyla `derived_days` ve `raw_health_data` tablolarını EXCLUSIVE, yukarıda sayılan diğer
+tabloları SHARE ROW EXCLUSIVE kipinde, her birini NOWAIT ile alır ve doldurma dahil işlem bitene
+kadar tutar. Düz okumalar sürer. Bu tablolara her yazma, `derived_days` ya da `raw_health_data`
+üzerindeki her kilitli okuma ve önce kurulup saklanması gereken bir günün okunması göç bitene kadar
+bekler: alım, eşitleme, içe aktarma, elle giriş ve önbellekte olmayan günler için yükseltme bir
+kesintidir. Bakımcının geliştirme makinesinde v0.3.0'dan tüm yükseltme bir, üç ve altı yıllık
+uydurma arşivlerde ve 1,58 milyon adım satırlı bir arşivde 0,7 ile 1,3 sn sürdü; daha yavaş diskler
+ölçülmedi. Hizmetler kapalıyken bir kesinti olarak planlayın.
+
+**Reddedilen yükseltme.** NOWAIT kilit isteği sıraya girmez. Başka bir işlem bu tablolardan
+birinde çakışan bir kilit tutuyorsa (kilitli bir okuma, `VACUUM` ya da `ANALYZE` gibi bir bakım
+komutu; otomatik vacuum da olabilir) yükseltme hemen SQLSTATE `55P03` ile durur. v0.3.0'dan
+güncellemede böyle bir kilide genellikle daha önce rastlanır:
+[0058](#selected-day-invalidation--20261204_0058_selected_dirty) ve
+[0059](#selected-day-input-dependencies--20261204_0059_selected_inputs) bu tabloların çoğunu kendileri
+kilitler, kilit bekleme süreleri dolana kadar yeniden dener ve sonra
+`<revision> could not lock the invalidation tables within <n>s` iletisiyle durur. Sonuç 0063'ün
+aşağıdaki retleriyle aynıdır. Yalnız 0063'ün aldığı bir tablodaki kilit, örneğin `derived_days`,
+0063'e ulaşır. Kilitlerden önce, göçün işlemi READ
+COMMITTED değilse durur (PostgreSQL'in READ COMMITTED olarak çalıştırdığı READ UNCOMMITTED kabul
+edilir): böyle bir işlem sürüm satırını okuduğu andaki, kilitlerden önceki anlık görüntüyü korur
+ve doldurma arada işlenen bir özeti kaçırabilir. İleti
+`20261213_0063_daily_validity runs under read committed only (this transaction: <level>): …`
+biçimindedir; göçü çalıştıran girişin `default_transaction_isolation` ayarını (sunucu, veritabanı
+ya da rol) `read committed` yapıp yeniden çalıştırın. Kilitlerden sonra
+`derived_day_pending` satır taşıyorsa da durur (`derived_day_pending holds <n> row(s); …`). Bu
+retlerin hepsi 0063'ün ilk değişikliğinden önce gelir: yeni tablo, işlev ya da tetikleyici yoktur, önceki
+tetikleyici tanımları, önbellek günleri ve bekleyen satırlar değişmez. 0062'den güncellemede
+veritabanı 0062'de kalır; v0.3.0'dan güncellemede 0053'te kalır, çünkü 0054 ile 0063 arasında
+kendi başına işlenen bir revizyon yoktur. Birkaç revizyonu aşan bir yükseltmede kendi başına işlenen bir revizyon
+(örneğin `20261116_0041_reader_indexes`) işlenmiş olabilir; sonraki koşu oradan sürer. Soğuk
+kurtarmada geri yüklenen satırlar göçten önce işlenir: ret kurtarmayı durdurur, hazırlanan hedefi ve
+günlüğünü saklar, aynı kurulum ikinci yüklemeyi reddeder
+([Recover onto a new machine](RUNBOOK.md#recover-onto-a-new-machine)). `migrate`
+hizmeti hatayla çıkar ve onu bekleyen uygulama başlamaz. Kilidi tutan işi durdurup
+`docker compose run --rm migrate` komutunu yeniden çalıştırın; 0063 tek deneme yapar, kendisi
+yeniden denemez.
+
+**Geri alma.** `alembic downgrade 20261211_0062_plugin_no_replace` sürüm tablosunu EXCLUSIVE,
+`raw_health_data` ve `google_summary_discordant_days` tablolarını ACCESS EXCLUSIVE (çalıştığı
+sürece ham arşivin düz okumaları da bekler), `derived_days` tablosunu EXCLUSIVE, diğerlerini SHARE
+ROW EXCLUSIVE kipinde NOWAIT ile alır. Dolu bekleme kuyruğunu aynı biçimde reddeder, 0062
+tetikleyici tanımlarını geri kurar, dizin tablosunu (satır olsa da; sonraki yükseltme onu yeniden
+kurar) ve ona bağlı nesneleri kaldırır ve eski uygulamanın okurken yeniden kurması için her
+`source-daily/12` ve `source-daily/13:` gününü eskitir. Canlı bir arşivde geri dönüş yolu, her
+revizyonda olduğu gibi, yükseltmeden önce alınan yedektir
+([Going back to v0.3.0](RUNBOOK.md#going-back-to-v030)).

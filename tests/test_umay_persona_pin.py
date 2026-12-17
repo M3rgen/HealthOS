@@ -2,7 +2,7 @@ import hashlib
 
 from app.services.umay import codex_chat_thread
 
-# The persona file of the merged personality v7 (maintainer commit ff36de0). Interpretation work
+# The persona file of the merged personality v7 (the maintainer's commit). Interpretation work
 # must leave it byte for byte as it is (analysis rules go into codex_chat.INSTRUCTIONS and code
 # only). This is a deliberate pin, not a content test: a persona change is the maintainer's, and
 # the maintainer updates this hash knowingly in the same change.

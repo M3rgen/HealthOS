@@ -1,8 +1,11 @@
 """Apple units, timestamps and interval handling for candidate rows."""
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal, DecimalException
+from decimal import Context, Decimal, DecimalException, InvalidOperation, localcontext
+from fractions import Fraction
 from typing import Any
 
 from app.apple.records import (
@@ -15,6 +18,7 @@ from app.apple.records import (
     parse_apple_date,
 )
 from app.core import normalization as numeric
+from app.core.daily_operands import finite_sleep_seconds, sleep_operand
 
 from .apple_normalize_validation import RejectedRow
 
@@ -52,7 +56,15 @@ KCAL = {"kcal": 1, "Cal": 1, "kJ": "0.2390057361376673", "J": "0.000239005736137
 KCAL_EXACT = {"cal": "0.001"}  # a small calorie: only with this exact spelling
 KILOGRAMS = {"kg": 1, "lb": "0.45359237", "lbs": "0.45359237", "g": "0.001"}
 KILOGRAMS |= {"oz": "0.028349523125", "st": "6.35029318"}
-SECONDS = {"s": 1, "sec": 1, "min": 60, "hr": 3600, "h": 3600, "hour": 3600, "hours": 3600}
+SECONDS: dict[str, str | int] = {
+    "s": 1,
+    "sec": 1,
+    "min": 60,
+    "hr": 3600,
+    "h": 3600,
+    "hour": 3600,
+    "hours": 3600,
+}
 SECONDS |= {"ms": "0.001", "d": 86400, "day": 86400}
 MILLISECONDS: dict[str, str | int] = {
     "ms": 1,
@@ -73,7 +85,7 @@ ACTIVITY_UNITS = {
 }
 _OFFSET = re.compile(r"([+-])(\d{2}):?(\d{2})\s*$")
 _HAE_START = ("start", "startDate", "sleepStart", "inBedStart", "date")
-_HAE_END = ("end", "endDate", "sleepEnd", "inBedEnd")
+HAE_END_FIELDS = ("end", "endDate", "sleepEnd", "inBedEnd")
 SLEEP_START = ("sleepStart", "inBedStart")
 SLEEP_END = ("sleepEnd", "inBedEnd")
 
@@ -107,13 +119,14 @@ def _factor(
     if not isinstance(unit, str):
         return None
     text = unit.strip()
+    context = Context(traps=[InvalidOperation])
     if exact and text in exact:
-        return Decimal(str(exact[text]))
+        return Decimal(str(exact[text]), context=context)
     if text in table:
-        return Decimal(str(table[text]))
+        return Decimal(str(table[text]), context=context)
     folded = {name.casefold(): value for name, value in table.items()}
     found = folded.get(text.casefold())
-    return Decimal(str(found)) if found is not None else None
+    return Decimal(str(found), context=context) if found is not None else None
 
 
 def convert(
@@ -130,7 +143,57 @@ def convert(
     factor = _factor(table, unit, KCAL_EXACT if table is KCAL else None)
     if factor is None:
         return None
-    return value if factor == 1 else value * factor
+    with localcontext(Context()):
+        return value if factor == 1 else value * factor
+
+
+def sleep_seconds(value: object, unit: object) -> Decimal | None:
+    quantity = sleep_operand(value)
+    if quantity is None:
+        return None
+    if unit is None or (isinstance(unit, str) and not unit.strip()):
+        unit = "hr"
+    factor = _factor(SECONDS, unit)
+    if factor is None:
+        return None
+    quantity = finite_sleep_seconds(quantity)
+    seconds = numeric.terminating_decimal(Fraction(quantity) * Fraction(factor))
+    return finite_sleep_seconds(seconds)
+
+
+@dataclass(frozen=True)
+class SleepPart:
+    seconds: Decimal | None
+    rejected: bool = False
+
+
+def sleep_part(value: object, unit: object) -> SleepPart:
+    try:
+        return SleepPart(sleep_seconds(value, unit))
+    except DecimalException:
+        return SleepPart(None, rejected=True)
+
+
+def night_total(
+    parts: dict, unit: object, *, stage: Callable[[str], SleepPart] | None = None
+) -> Decimal | None:
+    """Read the explicit total, or sum only the contributing asleep stages."""
+    try:
+        total = sleep_seconds(parts.get("totalSleep"), unit)
+        if total is not None:
+            return total if total >= 0 else None
+        known = []
+        for name in ("asleep", "core", "deep", "rem"):
+            part = stage(name) if stage is not None else sleep_part(parts.get(name), unit)
+            if part.rejected:
+                return None
+            if part.seconds is not None:
+                known.append(part.seconds)
+        if not known or any(value < 0 for value in known):
+            return None
+        return numeric.terminating_decimal(sum(map(Fraction, known), Fraction()))
+    except DecimalException:
+        return None
 
 
 def celsius(value: Decimal | None, unit: object) -> Decimal | None:
@@ -140,15 +203,33 @@ def celsius(value: Decimal | None, unit: object) -> Decimal | None:
     if text in {"degc", "°c", "c", "celsius", ""}:
         return value
     if text in {"degf", "°f", "f", "fahrenheit"}:
-        return (value - 32) * 5 / 9
+        with localcontext(Context()):
+            return (value - 32) * 5 / 9
     return None
 
 
-def percent(value: Decimal | None) -> Decimal | None:
-    """SpO2 as a percent: export.xml stores a fraction (0.97), HAE a percent (97)."""
-    if value is None:
+def millisecond_exponent(unit: object) -> int | None:
+    """Resolve the unit as a power of ten without applying it to a value."""
+    factor = _factor(MILLISECONDS, unit)
+    return factor.adjusted() if factor is not None else None
+
+
+def shift_quantity(value: Decimal, places: int) -> Decimal | None:
+    if not places:
+        return value
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        return value
+    try:
+        return Decimal((sign, digits, exponent + places), context=Context(traps=[InvalidOperation]))
+    except (DecimalException, OverflowError):
         return None
-    return value * 100 if value <= 1 else value
+
+
+def percent(value: Decimal | None) -> Decimal | None:
+    """Convert fractions to percent exactly, before storage rounding."""
+    with localcontext(Context()):
+        return shift_quantity(value, 2) if value is not None and value <= 1 else value
 
 
 def offset_of(text: object) -> str | None:
@@ -223,7 +304,7 @@ def interval(
     if record.kind == HAE_METRIC:
         point = point_of(record)
         start = start or parse_apple_date(_first_timestamp(point, _HAE_START))
-        end = end or parse_apple_date(_first_timestamp(point, _HAE_END))
+        end = end or parse_apple_date(_first_timestamp(point, HAE_END_FIELDS))
         validate_interval(start, end)
         if infer_bucket and start is not None and end is None:
             bucket = _hae_bucket(record.body.get("aggregation"))

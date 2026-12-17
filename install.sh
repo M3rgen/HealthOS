@@ -2,7 +2,7 @@
 # HealthOS installer for Linux servers (default), Raspberry Pi, NAS, cloud VPS and macOS.
 # Windows: use install.ps1. English / Türkçe. Run `bash install.sh --help` for every option.
 #
-#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
 #   (a release: clones its own tag, v$HEALTHOS_INSTALLER_VERSION; the development version is
 #   .../main/install.sh | bash -s -- --ref main)
 #   bash install.sh                       # inside a checkout: guided setup
@@ -20,7 +20,7 @@
 #
 # Runs on bash 3.2 (macOS) and newer with POSIX tools, curl or wget, git (to clone), and
 # openssl or /dev/urandom for secrets. No Python is needed for the installer itself.
-HEALTHOS_INSTALLER_VERSION="0.3.0"
+HEALTHOS_INSTALLER_VERSION="0.3.1"
 
 set -u
 set -o pipefail
@@ -630,6 +630,44 @@ resolve_dir() {
     die 2 "$DIR exists but is not a HealthOS checkout and not empty. Choose another --dir; nothing was changed." \
       "$DIR var ama bir HealthOS kopyası değil ve boş değil. Başka bir --dir seçin; hiçbir şey değiştirilmedi."
   fi
+}
+
+checkout_version() {
+  # The [project] version in the checkout's pyproject.toml; empty when it cannot be read.
+  [ -f "$1/pyproject.toml" ] || return 0
+  awk '
+    { sub(/\r$/, "") }
+    /^\[/ { project = ($0 ~ /^\[project\][ \t]*$/); next }
+    project && /^version[ \t]*=[ \t]*"[^"]*"/ { sub(/^version[ \t]*=[ \t]*"/, ""); sub(/".*$/, ""); print; exit }
+  ' "$1/pyproject.toml" 2>/dev/null
+}
+
+version_older() {
+  # version_older A B: true when A is an older release than B (numeric parts, X.Y.Z[.N]).
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na = split(a, x, "."); nb = split(b, y, ".")
+    for (i = 1; i <= (na > nb ? na : nb); i++) {
+      if (x[i] + 0 < y[i] + 0) exit 0
+      if (x[i] + 0 > y[i] + 0) exit 1
+    }
+    exit 1
+  }'
+}
+
+note_checkout_version() {
+  # An existing checkout is built as it is: running another release's installer changes no code.
+  local found="$1" msg_en msg_tr
+  case "$found" in '' | *[!0-9.]*) return 0 ;; esac
+  [ "$found" != "$HEALTHOS_INSTALLER_VERSION" ] || return 0
+  if version_older "$found" "$HEALTHOS_INSTALLER_VERSION"; then
+    msg_en="This checkout holds HealthOS $found; this installer is $HEALTHOS_INSTALLER_VERSION. It builds and starts the checked-out $found and does not change your code. To move to $HEALTHOS_INSTALLER_VERSION: take a backup, read its release notes (some releases need extra steps), then in $DIR run git fetch --tags && git checkout v$HEALTHOS_INSTALLER_VERSION and run ./install.sh from there."
+    msg_tr="Bu kopyada HealthOS $found var; bu kurulum aracı $HEALTHOS_INSTALLER_VERSION. Kopyadaki $found derlenip başlatılır, kodunuz değiştirilmez. $HEALTHOS_INSTALLER_VERSION sürümüne geçmek için: yedek alın, sürüm notlarını okuyun (bazı sürümler ek adım ister), sonra $DIR içinde git fetch --tags && git checkout v$HEALTHOS_INSTALLER_VERSION çalıştırıp ./install.sh'i oradan çalıştırın."
+  else
+    msg_en="This checkout holds HealthOS $found, newer than this installer ($HEALTHOS_INSTALLER_VERSION). It builds and starts $found. Do not check out an older release over a newer database; use the installer in the checkout ($DIR/install.sh)."
+    msg_tr="Bu kopyada bu kurulum aracından ($HEALTHOS_INSTALLER_VERSION) daha yeni olan HealthOS $found var. $found derlenip başlatılır. Daha yeni bir veritabanının üzerine eski bir sürüm geçirmeyin; kopyadaki kurulum aracını kullanın ($DIR/install.sh)."
+  fi
+  warn "$msg_en" "$msg_tr"
+  note "$msg_en" "$msg_tr"
 }
 
 # ---- secrets (openssl, else /dev/urandom) --------------------------------------------
@@ -2456,8 +2494,8 @@ start_stack() {
   fi
   check_compose_ports
   printf '  $ docker compose up -d --build\n'
-  compose up -d --build || die 1 "docker compose up failed. See the output above; check: docker compose logs --tail=80 app" \
-    "docker compose up başarısız. Yukarıdaki çıktıya bakın; kontrol: docker compose logs --tail=80 app"
+  compose up -d --build || die 1 "docker compose up failed. See the output above; check: docker compose logs --tail=80 migrate (the database migration runs before the app), then docker compose logs --tail=80 app" \
+    "docker compose up başarısız. Yukarıdaki çıktıya bakın; kontrol: docker compose logs --tail=80 migrate (veritabanı göçü uygulamadan önce çalışır), sonra docker compose logs --tail=80 app"
   if ! have curl && ! have wget; then
     warn "No curl/wget: skipped the health check. Check: docker compose ps" "curl/wget yok: sağlık kontrolü atlandı. Kontrol: docker compose ps"
     STARTED=1
@@ -2753,8 +2791,24 @@ codex_hint() {
   fi
 }
 
+bridge_active() {
+  if [ "$UNIT_MODE" = user ]; then
+    systemctl --user is-active --quiet healthos-bridge.service </dev/null
+  else
+    systemctl is-active --quiet healthos-bridge.service </dev/null
+  fi
+}
+
+bridge_restart_command() {
+  if [ "$UNIT_MODE" = user ]; then
+    printf 'systemctl --user restart healthos-bridge'
+  else
+    printf 'sudo systemctl restart healthos-bridge'
+  fi
+}
+
 linux_umay() {
-  local unit dest token envfile
+  local unit dest token envfile unit_changed running
   [ "$UMAY" = yes ] || return 0
   step "Umay bridge" "Umay köprüsü"
   say "  Privacy: your questions and the records Umay requests are sent to OpenAI." \
@@ -2790,9 +2844,20 @@ linux_umay() {
     dest="$HOME/.config/systemd/user/healthos-bridge.service"
     enable_linger
   fi
-  if ! unit="$(rendered "$DIR/deploy/systemd/healthos-bridge.service" "$UNIT_MODE")" || ! install_file "$unit" "$dest" 644; then
+  if ! unit="$(rendered "$DIR/deploy/systemd/healthos-bridge.service" "$UNIT_MODE")"; then
     die 1 "Could not install $dest." "$dest kurulamadı."
   fi
+  # A bridge already running keeps the code it started with (enable --now does not restart it).
+  unit_changed=1
+  if [ -f "$dest" ] && cmp -s "$unit" "$dest"; then unit_changed=0; fi
+  running=0
+  if [ "$DRY_RUN" = 0 ] && bridge_active; then running=1; fi
+  if [ "$DRY_RUN" = 1 ] && [ -f "$dest" ] && [ "$unit_changed" = 1 ] && [ "$NO_START" = 0 ] && [ -z "$START_SKIPPED" ]; then
+    # A dry run asks systemd nothing, so it cannot say whether the bridge runs.
+    say "  [dry-run] the bridge unit changes: a bridge that is running would be restarted" \
+      "  [dry-run] köprü birimi değişiyor: çalışan bir köprü yeniden başlatılırdı"
+  fi
+  install_file "$unit" "$dest" 644 || die 1 "Could not install $dest." "$dest kurulamadı."
   systemctl_as daemon-reload || true
   if [ "$UNIT_MODE" = system ] && [ ! -f /var/lib/healthos-bridge/auth.json ] && [ ! -f /var/lib/healthos-bridge/healthos-bridge/auth.json ]; then
     systemctl_as enable healthos-bridge.service || true
@@ -2804,6 +2869,17 @@ linux_umay() {
       "'codex login' ile giriş yapın, sonra: systemctl --user start healthos-bridge"
   elif [ "$NO_START" = 1 ]; then
     systemctl_as enable healthos-bridge.service || true
+  elif [ "$running" = 1 ] && [ "$unit_changed" = 1 ] && [ -z "$START_SKIPPED" ]; then
+    # The unit changed under a running bridge: only a restart applies it. When the app was not
+    # started (a missing setting), the bridge keeps matching the app that still runs.
+    systemctl_as enable healthos-bridge.service || true
+    systemctl_as restart healthos-bridge.service \
+      || warn "Could not restart healthos-bridge: $(bridge_restart_command)" "healthos-bridge yeniden başlatılamadı: $(bridge_restart_command)"
+  elif [ "$running" = 1 ]; then
+    # Whether the checkout changed since the bridge started is not known here: say how to restart.
+    systemctl_as enable healthos-bridge.service || true
+    note "The Umay bridge was already running and keeps the code it started with; Umay refuses to chat with it after an update. Restart it to load this checkout: $(bridge_restart_command)" \
+      "Umay köprüsü zaten çalışıyordu ve başladığı kodla sürüyor; bir güncellemeden sonra Umay onunla sohbet açmaz. Bu kopyayı yüklemesi için yeniden başlatın: $(bridge_restart_command)"
   else
     systemctl_as enable --now healthos-bridge.service || warn "Could not start healthos-bridge." "healthos-bridge başlatılamadı."
   fi
@@ -3213,6 +3289,7 @@ main() {
   if [ "$NEED_CLONE" = 0 ]; then
     verify_install_checkout
     is_checkout "$DIR" || die 1 "$DIR is missing required HealthOS files." "$DIR içinde HealthOS için gereken dosyalar eksik."
+    note_checkout_version "$(checkout_version "$DIR")"
   fi
   warn_unverified_source plan
   # A bad --env-out fails here, before any question or output file.

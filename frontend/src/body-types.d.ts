@@ -28,7 +28,7 @@ export interface Object3D {
 }
 export interface Mesh extends Object3D {
   isMesh: true; geometry: Geometry; material: Material | Material[];
-  castShadow: boolean; receiveShadow: boolean;
+  castShadow: boolean; receiveShadow: boolean; frustumCulled: boolean;
   morphTargetDictionary?: Record<string, number>; morphTargetInfluences: number[];
 }
 export type ModelNode = (Object3D & {isMesh?: false}) | Mesh;

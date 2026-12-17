@@ -62,19 +62,19 @@ def test_scaled_sum_keeps_float_rounding_and_exact_operands(terms, expected):
 
 
 @pytest.mark.parametrize(
-    "counts,hours,expected",
+    "counts,hours,expected,hourly",
     [
-        ([0.1] * 128, 1, 13),
-        ([0.25] * 6, 1, 2),  # round the daily total, never the contributions
-        ([0] * 128, 1, 0),
-        ([120, -1, "-1e-1000"] * 32, 1, 3840),
-        ([1e308, 1e308, -1e308, -1e308] * 32 + [1e308], 1, None),
-        (["5e-324"] * 128, 2, 0),
-        (["5e-324"], 2, 0),
+        ([0.1] * 128, 1, 13, 12.8),
+        ([0.25] * 6, 1, 2, 1.5),  # round the daily total, never the contributions
+        ([0] * 128, 1, 0, 0.0),
+        ([120, -1, "-1e-1000"] * 32, 1, 3840, 3840.0),
+        ([1e308, 1e308, -1e308, -1e308] * 32 + [1e308], 1, None, None),
+        (["5e-324"] * 128, 2, 0, 3.2e-322),
+        (["5e-324"], 2, 0, 5e-324),
     ],
 )
 async def test_dense_numeric_streams_agree_across_all_outputs(
-    api, sessions, counts, hours, expected
+    api, sessions, counts, hours, expected, hourly
 ):
     records = [
         steps(str(i), count=count, end=T0 + timedelta(hours=hours))
@@ -88,9 +88,6 @@ async def test_dense_numeric_streams_agree_across_all_outputs(
         assert await google_daily_readers.archive_bounds(
             session, "steps", DAY, ZoneInfo("UTC")
         ) == (ArchiveBounds(None, None) if expected is None else ArchiveBounds(DAY, DAY))
-    hourly = previous_sum(
-        [(float(value), 3600.0, hours * 3600.0) for value in counts if float(value) >= 0]
-    )
     chart = [hourly] * hours + [None] * (24 - hours) if expected is not None else [None] * 24
     assert daily["charts"]["steps"] == chart
     response = await api.get("/api/dashboard", params={"end_date": str(DAY), "days": 1})
@@ -193,16 +190,16 @@ async def test_dense_step_reader_memory_does_not_retain_each_contribution(
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
-    "counts,expected",
+    "counts,expected,shares",
     [
-        ([0.1] * 6, 1),
-        ([120, -1, "-1e-1000"], 120),
-        ([1e308, 1e308], None),
-        (["5e-324"] * 2, 0),
+        ([0.1] * 6, 1, [0.45, 0.15]),
+        ([120, -1, "-1e-1000"], 120, [90.0, 30.0]),
+        ([1e308, 1e308], None, []),
+        (["5e-324"] * 2, 0, [1e-323, 5e-324]),
     ],
 )
 async def test_transition_shares_keep_rounding_and_numeric_recovery(
-    sessions, monkeypatch, reverse, counts, expected
+    sessions, monkeypatch, reverse, counts, expected, shares
 ):
     start = datetime(2026, 9, 26, 13, 15, tzinfo=UTC)
     records = [steps(str(i), value, start=start) for i, value in enumerate(counts)]
@@ -210,8 +207,4 @@ async def test_transition_shares_keep_rounding_and_numeric_recovery(
     day = start.astimezone(ZoneInfo("Pacific/Chatham")).date()
     row, chart = await project(sessions, monkeypatch, day=day, zone="Pacific/Chatham")
     assert row["steps"] == expected
-    shares = [
-        previous_sum([(float(v), duration, 3600.0) for v in counts if float(v) >= 0])
-        for duration in (2700, 900)
-    ]
     assert chart == ([None] * 24 if expected is None else [None] * 2 + shares + [None] * 20)

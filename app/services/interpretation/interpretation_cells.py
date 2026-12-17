@@ -4,6 +4,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from fractions import Fraction
 from itertools import pairwise
 
 from app.models.state import RawHealthData
@@ -41,6 +42,7 @@ class CellPlan:
         self.events = {left: [], stop: []}
         self.observations = []
         self.span_count = 0
+        self.reserved = 0
 
     def observe(
         self,
@@ -56,11 +58,69 @@ class CellPlan:
         self.budget.charge(evidence=1, summaries=int(first), cells=int(first))
         self.observations.append((raw, day, value, field, reasons))
 
-    def add_span(self, start: datetime, end: datetime, value: float | None) -> None:
+    def reserve(self, start: datetime, end: datetime) -> None:
+        """Reserve one admitted interval's evidence, summary and distinct endpoints before
+        its seal: the work is charged once, nothing is observed or supported yet."""
+        first = not self.reserved
+        self.budget.charge(evidence=1, summaries=int(first), cells=int(first))
+        self.reserved += 1
         for stamp in (start, end):
             if stamp not in self.events:
                 self.budget.charge(cells=1)
                 self.events[stamp] = []
+
+    def reserve_observation(self) -> None:
+        """Reserve one sample's evidence (and the summary) before its seal."""
+        first = not self.reserved
+        self.budget.charge(evidence=1, summaries=int(first), cells=int(first))
+        self.reserved += 1
+
+    def activate_observation(
+        self, observation: tuple[RawHealthData, date, float | None, str, Sequence[str]]
+    ) -> None:
+        """Activate one sealed sample's evidence within its reservation."""
+        if len(self.observations) >= self.reserved:
+            raise BudgetError("inputs_changed_retry")
+        self.observations.append(observation)
+
+    def activate(
+        self,
+        observation: tuple[RawHealthData, date, float | None, str, Sequence[str]],
+        span: tuple[datetime, datetime],
+        rate: Fraction | None,
+    ) -> None:
+        """Activate one sealed term within its reservation: its evidence and, for a
+        member, its span at its exact rate. A span or an observation that was never
+        reserved is a changed seal."""
+        start, end = span
+        if (
+            len(self.observations) >= self.reserved
+            or start not in self.events
+            or end not in self.events
+        ):
+            raise BudgetError("inputs_changed_retry")
+        self.observations.append(observation)
+        if rate is None:
+            return
+        index = self.span_count
+        self.span_count += 1
+        self.events[start].append((index, True, rate))
+        self.events[end].append((index, False, rate))
+
+    def add_span(
+        self,
+        start: datetime,
+        end: datetime,
+        value: float | Fraction | None,
+        *,
+        diagnostic: bool = False,
+    ) -> None:
+        for stamp in (start, end):
+            if stamp not in self.events:
+                self.budget.charge(cells=1)
+                self.events[stamp] = []
+        if diagnostic:
+            return
         index = self.span_count
         self.span_count += 1
         self.events[start].append((index, True, value))

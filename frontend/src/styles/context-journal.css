@@ -1,0 +1,95 @@
+@layer components {
+  #context-journal-dialog {
+    width: min(660px, calc(100% - 24px));
+    max-height: calc(100dvh - 24px);
+    padding: 14px;
+    overflow: hidden;
+  }
+  #context-journal-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  #context-journal-dialog .dialog-heading {
+    flex-shrink: 0;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  #context-journal-dialog h2 {
+    font-size: 1.25rem;
+  }
+  #context-journal-dialog h3 {
+    font-size: 1rem;
+    margin: 0 0 6px;
+  }
+  #context-journal-dialog [hidden] {
+    display: none;
+  }
+  .journal-body {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    overflow-wrap: anywhere;
+  }
+  .journal-status:empty,
+  .journal-body [role="status"]:empty,
+  .journal-actions:empty {
+    display: none;
+  }
+  .journal-status {
+    padding: 4px;
+    overflow-wrap: anywhere;
+  }
+  .journal-body p {
+    margin: 0 0 6px;
+  }
+  .journal-window {
+    display: block;
+  }
+  .journal-row,
+  .journal-recent {
+    border-top: 1px solid var(--line);
+    padding-block: 10px;
+  }
+  .journal-row fieldset {
+    padding: 0;
+    margin: 0;
+    min-inline-size: 0;
+    border: 0;
+  }
+  .journal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-block: 3px;
+  }
+  #context-journal-dialog :is(input, select) {
+    display: block;
+    max-width: 100%;
+    margin-block: 4px;
+  }
+  .journal-actions label {
+    max-width: 100%;
+  }
+  .journal-hint,
+  .journal-body small {
+    color: var(--muted);
+  }
+  .journal-recent ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .journal-recent li + li {
+    border-top: 1px solid var(--line);
+    padding-block-start: 8px;
+    margin-block-start: 8px;
+  }
+  @media (pointer: coarse), (max-width: bp(w900)) {
+    #context-journal-dialog button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+}

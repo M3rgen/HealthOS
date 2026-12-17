@@ -11,20 +11,29 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from support import sqlite_guards
-from support.migration_chain import upgrade_through_plugin_tables
+from support.migration_chain import (
+    DAILY_VALIDITY_MIGRATION,
+    NO_REPLACE_MIGRATION,
+    PLUGIN_NO_REPLACE_MIGRATION,
+    upgrade_through_plugin_tables,
+)
 
 from app.core.config import get_settings
 from app.models import (
     apple,
+    apple_packages,
+    context_journal,
     garmin,
     garmin_files,
     garmin_tracks,
     oauth_credentials,
+    package_imports,
     plan,
     plugin_archive,
     plugin_metric_history,
     plugins,
     raw_rejections,
+    sleep_choices,
     webhook_status,
 )
 from app.models.state import WebhookEvent
@@ -156,6 +165,12 @@ def test_guard_upgrade_and_downgrade_preserve_populated_evidence(tmp_path, monke
         assert snapshot() == before
         assert triggers() == {
             **old_triggers,
+            **{name: sql for name, (_, sql) in NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL.items()},
+            **{
+                name: sql
+                for name, (_, sql) in PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL.items()
+            },
+            **{name: sql for name, (_, sql) in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS.items()},
             **{
                 name: sql
                 for module in (
@@ -169,6 +184,10 @@ def test_guard_upgrade_and_downgrade_preserve_populated_evidence(tmp_path, monke
                     plugin_archive,
                     plugin_metric_history,
                     apple,
+                    sleep_choices,
+                    apple_packages,
+                    context_journal,
+                    package_imports,
                 )
                 for name, (_, sql) in sqlite_guards.definitions(module.GUARDS).items()
             },

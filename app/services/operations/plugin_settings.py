@@ -29,6 +29,7 @@ from app.models.plugins import (
     InstalledPlugin,
     PluginActivationSlot,
     PluginAudit,
+    PluginReadSourceGrant,
     PluginSettings,
     PluginVersion,
 )
@@ -44,6 +45,7 @@ from app.services.operations.plugin_activation_records import (
     receiver_epochs,
 )
 from app.services.operations.plugin_catalog import await_worker
+from app.services.operations.plugin_read_sources import read_source_reservations
 from app.services.operations.plugin_state import (
     validated_catalog_release,
     verified_manifest,
@@ -91,10 +93,12 @@ from .plugin_configuration_files import (
     legacy_candidate_document,
     mutation_directory,
     mutation_stamp,
+    ordinary_secrets,
     pending_configurations,
     profile_root,
     purge_members,
     read_mutation,
+    read_source_files,
     release_key,
     remove_detached_cache,
     retained_secret_files,
@@ -211,7 +215,7 @@ class PluginConfiguration:
                 "values": config.values,
                 "secrets_present": {
                     s["name"]: s["name"] in config.presence
-                    for s in scope.manifest.get("secrets", ())
+                    for s in ordinary_secrets(scope.manifest)
                 },
             }
         async with self.sessions() as session:
@@ -251,7 +255,7 @@ class PluginConfiguration:
         existing = PrivateSecrets(
             profile_root(self.secret_root, scope.plugin_id, row.values if row else {}, predecessor),
             scope.plugin_id,
-            scope.manifest.get("secrets", ()),
+            ordinary_secrets(scope.manifest),
         )
         staged = scoped_secrets(scope)
         available = await asyncio.to_thread(existing.presence)
@@ -333,7 +337,7 @@ class PluginConfiguration:
             source = profile_root(
                 self.secret_root, scope.plugin_id, document, revision.manifest if revision else {}
             )
-            existing = PrivateSecrets(source, scope.plugin_id, scope.manifest.get("secrets", ()))
+            existing = PrivateSecrets(source, scope.plugin_id, ordinary_secrets(scope.manifest))
             previous = await asyncio.to_thread(retained_secret_stamp, source, scope.plugin_id)
             if digest(canonical_json([row.generation if row else 0, previous])) != config.stamp:
                 raise PluginSettingsError("configuration_inventory_changed")
@@ -844,6 +848,8 @@ class PluginConfiguration:
             raise PluginSettingsError("purge_requires_removed_plugin")
         row = await session.get(PluginSettings, plugin_id)
         secret_keys = set()
+        if read_source_files(self.secret_root, plugin_id):
+            secret_keys.update(await read_source_reservations(session, plugin_id))
         settings_keys = set(row.values if row else {}) - {PROFILE_KEY}
         for item in row.values.get(PROFILE_KEY, {}).values() if row else ():
             settings_keys.update(item["values"])
@@ -931,6 +937,14 @@ class PluginConfiguration:
                     unlink_file(draft, "." + plugin_id + ".settings.json")
                     os.fsync(draft)
 
+        source_files = read_source_files(self.secret_root, plugin_id)
+        if source_files:
+            with private_directory(self.secret_root / "read-sources") as directory:
+                for name in source_files:
+                    unlink_file(directory, name)
+                os.fsync(directory)
+        if source := await session.get(PluginReadSourceGrant, plugin_id):
+            await session.delete(source)
         if row:
             await session.delete(row)
 

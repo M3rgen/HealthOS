@@ -27,7 +27,7 @@ from app.services.providers.ingestion_readers import ARCHIVES
 KINDS = {"steps": "steps", "sleep": "sleep", "heart": "daily-resting-heart-rate"}
 MODELS = {"steps": Steps, "sleep": SleepSession, "heart": RestingHeartRate}
 MIDDLE = TODAY - timedelta(days=35)
-STEP_WINDOW = "SELECT raw_health_data.raw_json \nFROM raw_health_data \n"
+STEP_WINDOW = "SELECT CAST(raw_health_data.raw_json AS TEXT) AS raw_json \nFROM raw_health_data \n"
 
 
 def payload(metric, name, day, invalid=False):

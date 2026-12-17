@@ -11,16 +11,24 @@ api() { printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl --config 
 Before anything that rebuilds or migrates: take a backup (`make backup`; it reads
 `/etc/healthos/backup.env` and reruns itself with `sudo` when that file or `backups/` is root-only,
 so it may ask for your password) and note the current Alembic revision
-(`docker compose exec app alembic current`). Examples assume `APP_PORT=8000`; only
+(`docker compose exec app alembic current`). On macOS or a Linux installation under your own
+user, `make backup` needs your key file
+([how](#upgrade-to-0063-with-services-stopped)). Examples assume `APP_PORT=8000`; only
 the host side of the published port changes when you set another.
 
 ## Update the application
 
-Run the Git update with `sudo` on a root-owned checkout.
+Read the release's CHANGELOG entry first: an update can need extra steps, as the update from
+v0.3.0 does ([Upgrade to 0063 with services stopped](#upgrade-to-0063-with-services-stopped)).
+Run the Git update with `sudo` on a root-owned checkout. A checkout made by the installer or with
+`git clone --branch` sits on a release tag, where `git pull` refuses: check out the new tag. A
+checkout on a branch pulls.
 
 ```sh
 make backup
-git pull --ff-only
+git symbolic-ref -q --short HEAD         # prints the branch; nothing on a tag checkout
+git fetch --tags && git checkout vX.Y.Z  # a tag checkout: the release you update to
+git pull --ff-only                       # a branch checkout instead
 docker compose up -d --build        # migrate must exit 0 before app starts
 docker compose ps
 api /health
@@ -149,7 +157,157 @@ migration is running, wait for it to finish before retrying. An overlapping invo
 gives up after 30 seconds without writing.
 Migrations are additive (no destructive `DROP` outside `downgrade()`); some downgrades cannot fully
 undo PostgreSQL enum additions, so roll back with a restore rather than `alembic downgrade` on the
-live archive. A downgrade that would lose rows [refuses](MIGRATIONS.md#downgrades-that-would-lose-data-are-refused).
+live archive ([Going back to v0.3.0](#going-back-to-v030) shows one). A downgrade that would lose rows [refuses](MIGRATIONS.md#downgrades-that-would-lose-data-are-refused).
+
+### Upgrade to 0063 with services stopped
+
+The update path above runs every pending migration on `docker compose up`, and nothing checks
+first that the services are stopped: no setting or automatic check keeps a normal update from
+starting
+[`20261213_0063_daily_validity`](MIGRATIONS.md#daily-validity-method-generation--20261213_0063_daily_validity)
+on a serving installation. With a rebuilt image, Compose replaces the `app` and
+`plugin-migrations` containers before it starts `migrate`, so those two are stopped by then. It
+does not stop anything else that holds a connection: a container left from an earlier
+`COMPOSE_FILE` selection (an orphan), a standalone container of the image, or another client
+such as an open `psql`. For the update that brings this revision, stop the services and run
+the migration by hand, in this order. From v0.3.0 this update runs `0054` to `0063` in one
+transaction. If you keep packages exported by `healthos export-package`,
+record first which software wrote them: this version refuses to replay a package with daily
+context `/1`, the package names no commit, and `git pull` and `docker compose build app` replace
+both the checkout and the app image
+([packages written before 0063](reference/export.md#packages-written-before-0063-daily-context-1)).
+The first two lines below record today's checkout and image: they are only candidates for the
+writer, unless you know that nothing was pulled or rebuilt since the packages were exported.
+
+```sh
+git rev-parse HEAD                             # if you keep packages: a candidate for their writer
+docker image tag healthos-app:latest healthos-app:before-0063   # its image (your project name)
+make backup                                    # the way back from this revision; key: see below
+docker compose exec app alembic current        # expect 20261128_0053_pending_misses (v0.3.0)
+docker compose stop app plugin-migrations      # nothing may write while 0063 runs
+git fetch --tags && git checkout v0.3.1         # a checkout on a branch: git pull --ff-only
+docker compose build app
+docker compose run --rm migrate 2>&1 | tee migrate-0063.log   # runs every pending revision; keeps its output
+docker compose run --rm --no-deps -T migrate alembic current   # expect 20261213_0063_daily_validity
+docker compose up -d --wait                    # returns once the app answers
+api /health
+```
+
+`make backup` finds its key only in `/etc/healthos/backup.env` or `/etc/healthos/backup.key`,
+where a system installation on Linux keeps it. On macOS, and on Linux when HealthOS was installed
+under your own user, the installer put the key elsewhere and `make backup` stops with
+`backup: no backup key: …`; nothing is written. Give it the key file listed for your platform in
+[Backups](INSTALL.md#backups), for example on macOS:
+
+```sh
+BACKUP_KEY_FILE="$HOME/Library/Application Support/HealthOS/backup.key" make backup
+```
+
+If you never set up backups, create a key first (`age-keygen -o <file>`, kept with a copy off the
+host) and pass that file the same way. Do not go on without a backup: once 0063 has run it is
+the only way back ([Going back to v0.3.0](#going-back-to-v030)).
+
+A checkout made by the installer or with `git clone --branch` sits on a release tag, where
+`git pull` refuses; check out the new tag instead. On a development build
+expect 20261211_0062_plugin_no_replace before the stop; then `migrate` runs 0063 alone. Re-run the
+installer afterwards only if you want its other steps (new `.env` settings, scheduled jobs); its
+`docker compose up -d --build` then finds nothing left to migrate.
+
+**From v0.2.2 to v0.2.5** three things differ. These releases have no `plugin-migrations` service,
+so the stop line above fails with `no such service: plugin-migrations`: run
+`docker compose stop app` instead. `alembic current` shows an older revision (on v0.2.2
+`20261107_a001`). And `migrate` needs the application role first: set `POSTGRES_APP_USER` and
+`POSTGRES_APP_PASSWORD` in `.env` as in
+[Existing installations: migrate before updating](#existing-installations-migrate-before-updating);
+without them it stops with `provision-app-role: managed deployments require a separate application
+role and password` and changes nothing. With them, the same run goes through every revision up to
+0063 and translates the old Apple stamp
+([Upgrade from v0.2.2–v0.2.5](#upgrade-from-v022v025)).
+
+Its table locks are requested with NOWAIT: any session holding a conflicting lock (a locking
+read, a maintenance command such as `VACUUM` or `ANALYZE`, a lock taken by hand) makes the upgrade
+fail instead of waiting. Plain reads (ACCESS SHARE) do not
+conflict. Autovacuum can be such a holder: its lock on one of these tables conflicts, and a NOWAIT
+request does not wait for it to give way, so a refusal right after the services stop is possible
+on a busy archive. From v0.3.0 the message depends on which table is locked:
+
+- Most of these tables (steps, sleep sessions, resting heart rate, HRV, oxygen saturation, the
+  Garmin tables, manual measurements, the raw archive) are locked first by
+  `20261204_0058_selected_dirty` or `20261204_0059_selected_inputs`. That revision tries again for
+  30 s and then stops; the last line of the long error is
+  `RuntimeError: 20261204_0058_selected_dirty could not lock the invalidation tables within 30s`
+  (or the same line naming `20261204_0059_selected_inputs`).
+- A lock on `derived_days` is met by 0063 itself, which stops at once with SQLSTATE `55P03`:
+  `could not obtain lock on relation "public.derived_days"`.
+
+On this update either refusal changes nothing: wait a minute and run
+`docker compose run --rm migrate` again; `SELECT pid, query FROM pg_stat_activity WHERE datname =
+'health'` (in `docker compose exec postgres psql -U health -d health`) shows who still holds a
+session. On an upgrade across several revisions, a revision that commits on its own (such as
+`20261116_0041_reader_indexes`) may already be committed; the next run continues from there.
+During a cold restore it is different: the restore is committed before the migration runs, so a
+refused upgrade stops the recovery with the staged target and its private journal kept, and a
+second `into-empty` into the same installation is refused. Do not repeat the load: follow the
+failure paragraph of [Recover onto a new machine](#recover-onto-a-new-machine) and start any new
+attempt in a fresh project. A failed recovery drill cleans up its own copy; run it again.
+
+While 0063 runs, writes and the first read of an uncached day wait for it. On the maintainer's
+development machine the whole upgrade from v0.3.0 took 0.7 to 1.3 s on invented archives of one,
+three and six years and on one with 1.58 million step rows; slower disks were not measured, so
+keep the services stopped until `alembic current` shows the new revision. `migrate` writes one
+line per backfill batch, and on failure its error, to the terminal only: `run --rm` removes the container with its log, so
+`docker compose logs migrate` does not show this run, and the pipe hides its exit status. Keep
+`migrate-0063.log`; the `alembic current` line after it tells whether 0063 ran. If `migrate`
+fails, the database is unchanged at the revision it started from (`0053` from v0.3.0, `0062`
+from a development build) and the app stays stopped; read `migrate-0063.log` and
+[A refused upgrade](MIGRATIONS.md#daily-validity-method-generation--20261213_0063_daily_validity),
+then run `docker compose run --rm migrate` again. After the upgrade every day is built again
+under the new methods on its first read, and a Umay `baseline`, `analyze`, `relationship`,
+`sleep` or `intraday` cursor (other than a heart-rate-only `intraday` one) issued before it
+returns `stale_cursor`: start that read again.
+
+### Going back to v0.3.0
+
+**After a refused migration** the database is still at `20261128_0053_pending_misses`, so v0.3.0
+runs on it as it is:
+
+```sh
+git checkout v0.3.0
+docker compose up -d --build
+docker compose exec app alembic current        # expect 20261128_0053_pending_misses
+docker compose exec app healthos verify        # exit status 0
+```
+
+**After a successful migration** v0.3.0 cannot run on the upgraded database: its `migrate` stops
+with `Can't locate revision identified by '20261213_0063_daily_validity'` and the app does not
+start. The only way back is the backup you took before the upgrade; a backup taken after it is at
+0063 as well. Going back loses everything written after that backup: synced records, imports,
+manual entries, sleep choices and journal entries. HealthOS has no command for this; these are
+the steps that were rehearsed. They never delete the upgraded database.
+
+```sh
+docker compose stop app plugin-migrations      # nothing may write
+bash scripts/restore.sh backups/health-<stamp>.dump.age health_v030   # the backup from before the upgrade
+docker compose exec -T postgres psql -U health -d postgres \
+  -c 'ALTER DATABASE health RENAME TO health_0063' -c 'ALTER DATABASE health_v030 RENAME TO health'
+git checkout v0.3.0
+docker compose up -d --build
+docker compose exec app alembic current        # expect 20261128_0053_pending_misses
+docker compose exec app healthos verify        # exit status 0
+```
+
+- `restore.sh` loads the backup into a new database, `health_v030`, beside the live one. It needs
+  the backup key the same way as `make backup` (on macOS, for example,
+  `BACKUP_KEY_FILE="$HOME/Library/Application Support/HealthOS/backup.key" bash scripts/restore.sh …`)
+  and free disk of at least the live database's size. It then stops with an error, which is
+  expected here: `schema version mismatch: restored [20261128_0053_pending_misses], live
+  [20261213_0063_daily_validity]. … Scratch database 'health_v030' was kept; live data was not
+  changed.` Go on with the next line.
+- The two renames put the restored copy in place and keep the upgraded database as `health_0063`.
+- Check v0.3.0 before anything else: `alembic current` and `healthos verify` as above, then open
+  the Overview and look at a few days you know. Keep `health_0063` at least until then: it holds
+  everything written since the backup and is your way forward again. It stays in the same Docker
+  volume and takes disk space until you drop it.
 
 ### Migration notes by revision
 
@@ -193,6 +351,182 @@ ALWAYS TRIGGER ...` statement it prints. A *missing* trigger, a *redefined* one 
 other events, timing, level, columns or `WHEN` than migration 0011 created, e.g. `WHEN (false)`),
 an *unexpected trigger on a guarded table* or a *changed* function means the schema was altered by
 hand: restore from a backup rather than patching it.
+
+## Writes of daily inputs need READ COMMITTED
+
+Since `20261213_0063_daily_validity`, on PostgreSQL every write that can change a cached day's
+inputs must run in a READ COMMITTED transaction: raw Google records and their sightings,
+supersessions, device decisions, the normalized step, sleep, resting heart rate, HRV and SpO₂
+rows, Apple and Garmin records and projections, Garmin observations, sleep choices, manual
+measurements and their flags. In REPEATABLE READ or SERIALIZABLE the write is refused with
+SQLSTATE `25000` and the message
+`derived day inputs are written under read committed only (this transaction: repeatable read)`
+(or `serializable`), and nothing is written. READ UNCOMMITTED, which PostgreSQL runs as READ
+COMMITTED, is accepted.
+
+A session's default comes from `default_transaction_isolation` as set for the server
+(`postgresql.conf`, `ALTER SYSTEM`), for its database, for its login, or for its login in that
+database; a value other than `read committed` or `read uncommitted` is a fixed default. Three
+kinds of session are concerned, each with its own default:
+
+- **The runtime login** (`POSTGRES_APP_USER`, the app): HealthOS sets no isolation level for its
+  writes. Under a fixed default, ingestion, sync, imports and manual entries fail with that
+  message and write nothing.
+- **The owner login** (`health`: `migrate`, `provision-app-role`, backups): under a fixed
+  default `migrate` refuses 0063 before any change
+  ([A refused upgrade](MIGRATIONS.md#daily-validity-method-generation--20261213_0063_daily_validity)).
+  Package loading migrates its private candidate, a new database, as this login with only
+  logging options added, so a fixed default from the server or from the login itself makes the
+  load fail at that migration.
+- **The package loader's two writer sessions** (the loader's owner session and the rebuild's
+  sessions) set `default_transaction_isolation` to `read committed` themselves; no default
+  changes them.
+
+A setting on one login does not reach the other: a fixed default on the runtime login alone
+leaves `migrate` running, and one on the owner login alone leaves the app's writes running. A
+restore is not refused, because `pg_restore` loads the data before it creates the triggers; the
+first write after it under a fixed default is. Check the owner login's own default:
+
+```sh
+docker compose exec postgres psql -U health -d health -c "SHOW default_transaction_isolation"
+```
+
+It must print `read committed` (or `read uncommitted`). That shows the owner login `health`
+only: the app connects as `POSTGRES_APP_USER`, and a setting made on that role (or on that role in
+this database) applies to the app's writes alone. List every role and database setting of it,
+the runtime login's included:
+
+```sh
+docker compose exec postgres psql -U health -d health -c "SELECT r.rolname, d.datname, s.setconfig FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole LEFT JOIN pg_database d ON d.oid = s.setdatabase WHERE array_to_string(s.setconfig, ' ') LIKE '%default_transaction_isolation%'"
+```
+
+A row whose value is `read committed` or `read uncommitted` is harmless. For any other row,
+remove that setting for the login and database it names, and only there: `ALTER ROLE <login>
+IN DATABASE <database> RESET default_transaction_isolation` for a row with both, `ALTER ROLE
+<login> RESET default_transaction_isolation` for a login alone, `ALTER DATABASE <database> RESET
+default_transaction_isolation` for a database alone. If the `SHOW` above printed a fixed value
+and no row explains it, the server sets it: change `postgresql.conf` (or `ALTER SYSTEM RESET
+default_transaction_isolation`) and reload. Then run both checks again.
+
+## Civil-day index of Google daily summaries
+
+Since `20261213_0063_daily_validity`, daily reads take a Google daily summary whose civil date
+differs from the UTC date of its start (a remote-stamped summary) only from the index table
+`google_summary_discordant_days`, whose keys the raw-record triggers compute with the function
+`public.healthos_google_summary_day(jsonb)`. `healthos verify` checks both and, on a problem,
+prints one of these lines on standard error (counts only, no record) and exits 1:
+
+```text
+damaged schema: civil-day extractor public.healthos_google_summary_day(jsonb) missing
+damaged schema: civil-day extractor public.healthos_google_summary_day(jsonb) not unique: <n> functions named healthos_google_summary_day
+damaged schema: civil-day extractor public.healthos_google_summary_day(jsonb) changed: <fields>
+civil-day index: <n> discordant daily summaries without their key, <m> obsolete or extra keys
+```
+
+`<fields>` lists what differs among schema, arguments, result, language, volatility, parallel,
+security, strict, settings and body. On a database still at revision 0062 it prints instead, beside
+the missing-trigger lines,
+`` civil-day index google_summary_discordant_days missing: run `alembic upgrade head` before verifying ``:
+upgrade first. What it means: until repaired, daily reads of remote-stamped Google
+summaries (resting heart rate, HRV and SpO₂), cached days and days built on first read alike, can
+miss a summary or count one on the wrong day, so a day can show a wrong value or none. Raw
+records are not affected: the triggers write only the index, and the repair below rebuilds the
+index from them.
+
+**Limits.** The derived tables (`derived_days`, `derived_day_pending`,
+`google_summary_discordant_days`) are written by HealthOS and its triggers and are not meant to
+be edited by hand. `healthos verify` compares every index key with the raw records and reports a
+wrong or missing key on the `civil-day index` line; until the repair, the affected day can show
+another record's value: with an aligned summary of 59 and a remote one of 61 for the same day, a
+key moved to another date makes that day read 59. `healthos verify` does not read `derived_days`:
+a revision counter edited by hand there (for example `revision` set back to `built_revision`
+after an input changed) is not reported, and the day's old result stays current. The same holds
+for a stored result replaced by hand with one that is consistent with itself (for example an
+earlier result of the same day put back under the current revision, with a budget refusal for
+the input it lacks): the day can keep the earlier value, or show none, as current. A result
+altered without that consistency is noticed when it is read, and the day is marked stale. The
+repair block's last statement expires every cached canonical and selected day past both
+counters, so each is built again from its inputs on its next read: after the block all three
+cases read the right value.
+
+**Repair (operator SQL: HealthOS does not run it).** Do it after any known damage to the
+extractor, even when `healthos verify` reports no `civil-day index` line: a summary seen again
+while the extractor was damaged leaves no trace in the keys, and a day cached from it stays wrong
+until it is expired. Stop the services (`docker compose stop app plugin-migrations`) and take a
+fresh `make backup`, then:
+
+1. Before any DDL, confirm the target, from the installation's own directory: the Compose
+   project (`docker compose ls`), the cluster and database
+   (`docker compose exec postgres psql -U health -d health -Atc "SELECT system_identifier, current_database() FROM pg_control_system()"`,
+   the identifier of the installation you mean), and the revision
+   (`docker compose run --rm --no-deps -T migrate alembic current` must print
+   `20261213_0063_daily_validity (head)`). Never run these steps on 0062: the index does not
+   exist there, and the extractor install below would commit on its own before the block fails.
+   Another installation at 0063 accepts every step, so a wrong target is not refused.
+2. Make the extractor known-good first. If `healthos verify` printed a `civil-day extractor` line,
+   reinstall it from migration 0063's own definition:
+
+   ```sh
+   docker compose run --rm --no-deps -T -e PYTHONIOENCODING=utf-8 migrate python -c 'from importlib import import_module; print(import_module("migrations.versions.20261213_0063_daily_validity").CIVIL_FUNCTION_DDL + ";")' > civil-extractor.sql
+   docker compose exec -T -e PGCLIENTENCODING=UTF8 postgres psql -U health -d health -v ON_ERROR_STOP=1 < civil-extractor.sql
+   ```
+
+   The definition holds non-ASCII and control characters: keep the file as written and do not
+   open or re-save it in an editor. `CREATE OR REPLACE` cannot change a function's result type
+   or the name of its argument, or remove another function of the same name, so those are
+   removed explicitly first. For a `changed:` line that names `result` or `arguments` (or a
+   reinstall that fails with `cannot change return type` or `cannot change name of input
+   parameter`), first establish that the function is the one HealthOS installed and nothing else
+   uses it: list every function of that name with its owner,
+
+   ```sh
+   docker compose exec postgres psql -U health -d health -c "SELECT p.oid::regprocedure, pg_get_userbyid(p.proowner) AS owner FROM pg_proc p WHERE p.proname = 'healthos_google_summary_day'"
+   ```
+
+   which must show `healthos_google_summary_day(jsonb)` owned by `health`; one owned by another
+   role, or in another schema, was installed by something else: find what before dropping
+   anything. Then drop the wrong function and reinstall:
+
+   ```sql
+   DROP FUNCTION public.healthos_google_summary_day(jsonb);
+   ```
+
+   For `not unique`, another function of that name exists in another schema or with other
+   arguments. HealthOS does not install it: find what did (the owner list above, or
+   `\df *.healthos_google_summary_day` in psql) and, once nothing else needs it, drop that one
+   function by its exact signature before reinstalling. The
+   extractor is known-good when a full `healthos verify` prints no `civil-day extractor` line.
+3. Recompute every key and expire the cached days, in one transaction. Save this block as
+   `civil-index.sql` and run
+   `docker compose exec -T -e PGCLIENTENCODING=UTF8 postgres psql -U health -d health -v ON_ERROR_STOP=1 < civil-index.sql`:
+
+```sql
+BEGIN;
+LOCK TABLE public.raw_health_data, public.google_summary_discordant_days,
+           public.derived_days, public.derived_day_pending IN EXCLUSIVE MODE NOWAIT;
+-- Every key is recomputed and every row takes its raw record's type; rows are kept.
+UPDATE public.google_summary_discordant_days AS s
+SET civil_day = NULL, data_type = r.data_type
+FROM public.raw_health_data AS r
+WHERE r.id = s.raw_id
+  AND (s.civil_day IS NOT NULL OR s.data_type IS DISTINCT FROM r.data_type);
+-- 0063's own backfill statement, with one added ON CONFLICT clause (the rows exist now).
+INSERT INTO public.google_summary_discordant_days (raw_id, data_type, civil_day) SELECT b.id, b.data_type, b.civil FROM (SELECT r.id, r.data_type, r.source_start_time, public.healthos_google_summary_day(CASE r.data_type WHEN 'daily-resting-heart-rate' THEN COALESCE(r.raw_json -> 'dailyRestingHeartRate', r.raw_json -> 'daily_resting_heart_rate', r.raw_json -> 'daily-resting-heart-rate') WHEN 'daily-heart-rate-variability' THEN COALESCE(r.raw_json -> 'dailyHeartRateVariability', r.raw_json -> 'daily_heart_rate_variability', r.raw_json -> 'daily-heart-rate-variability') WHEN 'daily-oxygen-saturation' THEN COALESCE(r.raw_json -> 'dailyOxygenSaturation', r.raw_json -> 'daily_oxygen_saturation', r.raw_json -> 'daily-oxygen-saturation') END) AS civil FROM public.raw_health_data r WHERE r.data_type IN ('daily-resting-heart-rate','daily-heart-rate-variability','daily-oxygen-saturation')) b WHERE b.civil IS NOT NULL AND (b.source_start_time IS NULL OR to_char((b.source_start_time) AT TIME ZONE 'UTC', 'YYYY-MM-DD') <> b.civil)
+ON CONFLICT (raw_id) DO UPDATE SET civil_day = EXCLUDED.civil_day, data_type = EXCLUDED.data_type;
+-- 0063's own expiry: every canonical and selected cached day is rebuilt on next read.
+UPDATE public.derived_days AS d SET revision = greatest(revision, built_revision) + 1
+WHERE d.method = 'source-daily/14' OR substr(d.method, 1, 16) = 'source-daily/15:';
+COMMIT;
+```
+
+4. Run `docker compose run --rm --no-deps -T migrate healthos verify`. The repair is proven only
+   by a successful run (exit 0); a failed run without one of the two lines proves nothing. Then
+   `docker compose up -d`.
+
+The block refuses with SQLSTATE `55P03` and changes nothing if any session still holds a
+conflicting lock; run it again. Every run expires every cached canonical and selected day of the
+current methods, in every time zone, the correct ones included; each is built again on its next
+read. A second run leaves the keys as they are.
 
 ## Import payload versions from archive dumps
 
@@ -543,6 +877,26 @@ Discovery, restore and explicitly enabled retention accept both naming forms.
 The database dump includes retained plugin metrics (`plugin_metric_results`), even after a
 plugin is removed. Treat any separately exported JSON or NDJSON as private health data.
 
+On the bundled PostgreSQL deployment, the backup also attempts an encrypted inventory from the
+same database snapshot. Copy both files off-host with their exact basenames, for example
+`health-20310102T030405Z.dump.age` and `inventory-health-20310102T030405Z.dump.age.json.age`.
+Keep the separate plugin recovery point with the pair when applicable. The same age identity or
+GPG passphrase opens both files. The SHA-256 and length identify the exact plaintext dump bytes.
+The inventory records the source's qualified table row counts and revision stamps in the dump's
+snapshot. A scratch restore can compare those counts and stamps. Equal counts cannot detect
+same-count changes to row contents, and the inventory cannot authenticate who made the backup.
+If the journal reports `inventory unavailable` (`yedek envanteri oluşturulamadı`), a successful
+dump can still be restored with the usual scratch command. Older backup scripts produce
+standalone dumps. The producer publishes the dump and records success before reading the inventory.
+The read-only exporter holds the snapshot through the dump and the bounded inventory queries.
+A long snapshot can delay vacuum cleanup. Inventory reads take immediate read locks after the dump
+releases its locks. These allow ordinary writes but can briefly delay exclusive DDL. Inventory
+queries have a 910-second aggregate budget.
+
+Use the updated producer as the sole retention owner when old and new producers share storage.
+The older producer can prune dumps without their inventories. With retention enabled the updated
+producer retries expired orphan cleanup, including after an older producer prunes a dump.
+
 The timer runs daily at 03:30 UTC, with up to five minutes of random delay, regardless of the
 host's time zone. Check backup status weekly and after any failure: start with the protected
 `/health` (`backup_failed`, `backup_missing`, `backup_status_unreadable`) and
@@ -628,15 +982,298 @@ and the unit fails; it never deletes old backups to make room. Fix it by adding 
   verify, and only then remove the local copy:
 
   ```sh
-  rsync -a --checksum backups/health-2026*.dump.age /mnt/archive/healthos/
-  (cd backups && sha256sum health-2026*.dump.age) > /tmp/healthos-moved.sha256
-  (cd /mnt/archive/healthos && sha256sum -c /tmp/healthos-moved.sha256)   # all OK before deleting
+  (
+    cd backups || exit 1
+    files=()
+    for dump in health-2026*.dump health-2026*.dump.age health-2026*.dump.gpg; do
+      [ -f "$dump" ] || continue
+      files+=("$dump")
+      case "$dump" in
+        *.age|*.gpg)
+          inventory="inventory-$dump.json.${dump##*.}"
+          if [ -e "$inventory" ] || [ -L "$inventory" ]; then files+=("$inventory"); fi
+          ;;
+      esac
+    done
+    [ "${#files[@]}" -gt 0 ] || exit 1
+    rsync -a --checksum -- "${files[@]}" /mnt/archive/healthos/ &&
+      sha256sum -- "${files[@]}" > /tmp/healthos-moved.sha256
+  ) && (cd /mnt/archive/healthos && sha256sum -c /tmp/healthos-moved.sha256)
+  # Check that every dump and its inventory verified before removing local copies.
   ```
 
   Keep at least the newest backups on the host, and keep the backup key with the archive.
 
-Run the restore drill monthly and after every change to backups or keys. Use only backups you
-made. The archive's SQL runs in the live PostgreSQL service as the database owner, a superuser
+### Monthly isolated recovery drill
+
+Run this from a trusted checkout of a release that can migrate the archived revision. Prepare
+that release's app image locally and make the checkout's pinned PostgreSQL image available on the
+chosen Docker engine. Use only backups you made. The drill runs archive SQL as the owner of its
+own disposable database. Do not drill archives of unknown origin.
+
+```sh
+sudo /usr/bin/python3 -m scripts.restore_archive drill --install-dir /srv/example \
+  --identity-file /media/private/example-id -- '/media/example/a $1.dump.age'
+```
+
+With no filename, the command selects the newest supported regular dump starting with `health-`
+in the backup directory.
+Use `--passphrase-file` for GPG. Plain custom dumps need no key. The dump and its inventory
+use the same input. Losing a key affects the backups encrypted with it. If the source is
+still running, take a fresh backup with a new key. Use `--backup-dir` and `--status-dir` for paths
+set only in a live deployment environment, and `--app-image` if your prepared image uses another
+local tag. By default the drill runs entirely against its disposable database.
+It checks space for the unnamed spool and the new PGDATA volume, conservatively assuming
+shared storage. It checks the plaintext dump size plus 2 GiB for the spool and 120% of the
+database estimate plus 2 GiB for PGDATA. The inventory supplies the estimate for a paired
+backup. For a legacy backup, the estimate is four times the plaintext size or 1 GiB, whichever
+is larger. You can raise it with `--legacy-database-bytes`.
+
+The inventory proves the backup is complete and consistent with itself, not who produced it.
+Compare an independently known source cluster ID or database name with
+`--expect-source-system-identifier` or `--expect-source-database`. The drill checks the plaintext
+length and digest, then the qualified tables, counts and stamps before migrations run.
+An absent companion can produce a successful core restore with unverified content. A present
+invalid companion fails the drill. Recover a sound copy of the exact pair before retrying.
+
+Read authenticated `/health` or `/api/status` and `backup-status/recovery-drill.json` for the
+sanitized outcome. `backup-status/recovery-drill-active.json` shows an unfinished attempt.
+A later invocation reconciles an interruption, including interrupted retained cleanup, and
+exits before starting another drill. Use interactive CLI output for drill
+diagnostics and the backup service's systemd journal for producer diagnostics. Keep the same
+operator, installation path and Docker endpoint for cleanup. `--keep` retains a completed copy
+with private data and prints the command to clean it up. Plugin recovery is reported
+separately. Use the paired plugin recovery procedure above to verify projections and private
+volumes when applicable.
+
+The direct CLI exits `0` for verified content, `1` for failure or interruption, `2` for refusal
+before the attempt, and `3` for a successful core restore with unverified content. The Make wrapper
+reports success or failure. Pass the decryption file path and optionally a literal dump filename.
+
+```sh
+BACKUP_AGE_IDENTITY=/media/private/example-id \
+  HEALTHOS_RESTORE_FILE='/media/example/a $1.dump.age' make restore-drill
+BACKUP_KEY_FILE=/media/private/example-passphrase \
+  HEALTHOS_RESTORE_FILE='/media/example/a $1.dump.gpg' make restore-drill
+```
+
+For age, `BACKUP_KEY_FILE` can also name the identity when `BACKUP_AGE_IDENTITY` is unset.
+The decryption file must be a private, single-link regular file owned by the operator running
+the drill. Use the direct CLI for options, sudo or scheduling.
+
+A live observation is opt-in. Pass `--compare-live` a private JSON file with `host`, `port`,
+`database`, `user` and `password`. Use a separate SELECT-only login with access to the relevant
+tables and permission to read `pg_control_system()`. Put the trusted CA certificate in
+`~/.postgresql/root.crt` for the operator running the drill. The observation checks the TLS
+chain and configured host before authenticating, uses a read-only transaction, and leaves
+the drill result independent of the observation. If the certificate cannot be verified,
+the CLI reports that the comparison is unavailable.
+
+### Recover onto a new machine
+
+Bring the off-host dump, its optional encrypted inventory with the original basename, and
+the usual age identity or GPG passphrase file for an encrypted dump. Bring the matching
+plugin-volume companion and any adopted private host files if the source used plugins.
+Use only trusted backups you made. PostgreSQL executes archive SQL as the database owner,
+a superuser in the bundled setup. Do not restore archives of unknown origin.
+
+1. Install a release containing this CLI and the full migration path from the archive's
+   stamped revision. Use compatible PostgreSQL tools and Docker Compose, Python 3.11+
+   and the relevant decryptor. In the trusted release checkout, configure
+   `./install.sh --mode full --no-start --backups no` with the intended source and OAuth
+   settings. Keep native services, receivers, external schedulers and writers stopped.
+   Use only the bundled Compose base for staging. Review any installer-selected or
+   conventional override and defer optional integration overrides until the handoff is
+   checked. The private installer `.env` must be the one for this installation, with
+   separate generated database passwords and the intended runtime role.
+2. Choose a new Compose project on the selected Docker engine. Make the release app
+   image available locally as `example-recovery-app:latest` and prepare the pinned
+   PostgreSQL and Caddy images from the same release. For the example below, prepare
+   them with the explicit local context, installer environment, project and bundled base.
+
+   ```sh
+   docker --context default compose --env-file /srv/example/.env \
+     --project-name example-recovery --file /srv/example/docker-compose.yml build app
+   docker --context default compose --env-file /srv/example/.env \
+     --project-name example-recovery --file /srv/example/docker-compose.yml pull postgres caddy
+   ```
+
+   Use a local Docker socket on the machine that will publish the app port. The CLI
+   refuses occupied project resources, another deployment in the installation directory,
+   an occupied app port or an existing handoff. After transfer, the stopped reservation
+   holds the project on that daemon even from a different checkout or user account.
+   The cold command selects the installer environment explicitly. Use `--docker-context`
+   for a named local context or `--docker-host` for an explicit local Unix socket.
+   Supply the ordered `--compose-file` list if selecting files explicitly. The supported
+   initial selection is the release's bundled base. Record the observed first-run
+   duration. The spool needs the plaintext dump size plus 2 GiB and PostgreSQL needs
+   about 120% of the estimated source database size plus 2 GiB. Allow for both on shared
+   storage. The inventory supplies estimates. Without one, the initial database estimate
+   is the larger of four times the dump size and 1 GiB. Use `--legacy-database-bytes`
+   to reserve more for a large legacy archive.
+3. Run the direct CLI from that checkout. Pass `--passphrase-file` for GPG, or omit
+   the decryptor option for a plaintext custom dump. Use a private, single-link key
+   file owned by the operator who runs the command.
+
+   ```sh
+   python3 -m scripts.restore_archive into-empty --install-dir /srv/example \
+     --project example-recovery --docker-context default \
+     --identity-file /media/private/example-id \
+     -- '/media/example/a $1.dump.age'
+   ```
+
+   The inventory proves the backup is complete and consistent with itself, not who produced it.
+   Use `--expect-source-system-identifier` or `--expect-source-database` if you have an
+   independently known source coordinate. The private receipt includes the recorded source
+   and the new physical target. The next backup records the new cluster as its source.
+   The direct cold CLI exits `0` for core restored with a storage handoff, with or without
+   inventory, `1` for a failed or interrupted attempt, and `2` for refusal. The Make wrapper
+   reports success or failure. From the installation directory set
+   `HEALTHOS_RESTORE_PROJECT`, `HEALTHOS_RESTORE_FILE` and `BACKUP_AGE_IDENTITY` or
+   `BACKUP_KEY_FILE` in the environment and run `make restore-empty`. The project and dump
+   are required. The core command reports plugin recovery separately. Use
+   `--plugins-present` or `--no-plugins` to record what you know of the source; with
+   the Make wrapper set `HEALTHOS_RESTORE_PLUGINS=present` or `none`. A source without
+   a plugin-volume companion needs `none` once you have confirmed it used no plugins.
+   Plugin recovery left `not checked` blocks the backup and writer steps below, and a
+   new attempt then needs a fresh project.
+4. Replace the existing Compose selectors in the installation's private `.env` with
+   the values from the private receipt, using the actual absolute paths in order.
+
+   ```dotenv
+   COMPOSE_PROJECT_NAME=example-recovery
+   COMPOSE_FILE=/srv/example/docker-compose.yml:/private/recovery/example/recovery.volumes.yml
+   COMPOSE_PATH_SEPARATOR=:
+   ```
+
+   Run the following from the trusted release checkout as the same operator. Clear
+   stale exported Compose and Docker settings. The command refuses shell selectors
+   that disagree with the receipt. Each action checks the release files, model,
+   image IDs, engine, reservation and storage before acting. PostgreSQL startup also
+   checks the running system identifier and database OID before returning.
+
+   ```sh
+   handoff() {
+     python3 -m scripts.restore_archive check-handoff --install-dir /srv/example \
+       --project example-recovery --docker-context default "$@"
+   }
+   handoff
+   handoff --action start-postgres
+   handoff --running
+   ```
+
+5. If plugin recovery is pending or file-only state is possible, keep writers stopped.
+   Close writer sessions and match the source runtime and helper role names. Run the
+   pinned replay with the same decryption input. It accepts a verified core receipt
+   with the recorded encrypted dump and companion. If either digest differs, restore
+   the original files at the recorded paths before proceeding.
+
+   A backup with a plugin companion but without an inventory cannot reach
+   `start-writers` through the pinned commands. Keep writers stopped. Recover the
+   matching dump, inventory and plugin companion, or make a new paired backup
+   with an inventory on the original source while its writers are stopped. Start
+   the recovery again with that set in a fresh project.
+
+   ```sh
+   handoff --action restore-plugins --identity-file /media/private/example-id
+   ```
+
+   Use `--passphrase-file` for GPG. Append the printed private plugin-volume override
+   after the core override in the installer file. Restore adopted private files.
+   On this database compare expected projection values and private file digests with
+   the original recovery evidence. Check receipts, numeric owners, modes, settings,
+   applied revisions, helper DDL ownership, restricted runtime insert/update/delete,
+   identity sequence usage and denied writes to revision tables. Review the final
+   volume mappings and run `handoff --running` before authorizing writers. Missing
+   pairing or credentials leave plugin recovery pending. If you have confirmed the
+   source used no plugins, declare `--no-plugins` (or `HEALTHOS_RESTORE_PLUGINS=none`)
+   during the initial restore.
+6. Append any needed bundled Apple, Garmin, map or read-source overrides after the
+   handoff files and rerun `handoff --running`. The final model check verifies that
+   the integrations preserve the database routes, service images and storage bindings.
+   `docker-compose.read-source-ca.yml` and `docker-compose.plugin-registry.yml` are not admitted
+   during a handoff (the model check and `--action backup` refuse them with `target_changed`):
+   finish the handoff and the first replacement backup without them, then add them to the
+   installer file and to the backup configuration (same selectors) and recreate the stack.
+   Keep the app and plugin helper stopped while making the first replacement backup.
+
+   ```sh
+   handoff --action backup --backup-config /srv/example/private-backup.env \
+     --identity-file /media/private/example-id
+   ```
+
+   Use a private backup configuration with your encryption settings and the same three
+   Compose selectors as the installer file; the action refuses a configuration without
+   them, because the scheduled backup later reads this file too.
+
+   ```dotenv
+   BACKUP_AGE_RECIPIENT=age1example
+   COMPOSE_PROJECT_NAME=example-recovery
+   COMPOSE_FILE=/srv/example/docker-compose.yml:/private/recovery/example/recovery.volumes.yml
+   COMPOSE_PATH_SEPARATOR=:
+   ```
+
+   Include the plugin-volume override in `COMPOSE_FILE` when step 5 printed one. The
+   recovery operator needs write access to the installation's `backups` and
+   `backup-status` directories. The action checks that
+   the inventory identifies the reopened cluster and, for recovered plugins, saves
+   its paired private-volume archive in the same quiescent interval. Copy the dump,
+   encrypted inventory and any plugin companion and adopted private files off-host.
+   Run the replacement's isolated `drill` with `--app-image example-recovery-app:latest`
+   and the matching decryption input; verify the drill and plugin evidence before
+   retiring the original recovery set.
+
+   On Linux, configure the backup unit with its timer disabled. For the stock system
+   unit, the Docker endpoint must be the same local daemon. Its service identity is
+   root with an empty capability set. If the cold operator owns the private override
+   under a user-only state directory, install a root-owned, mode-0600 copy of each
+   generated override under a root-owned, mode-0700 directory in `/etc/healthos`.
+   Verify the copy byte for byte. Set the private `/etc/healthos/backup.env` to the exact
+   project and absolute, ordered file list with those equivalent copies. Leave the
+   original handoff files in the installer selection for the pinned commands. For a
+   checkout outside `/opt/healthos`, configure the documented unit drop-in for all
+   absolute checkout, command, credential and writable paths. Use
+   `systemctl show healthos-backup.service` to check `WorkingDirectory`, `ExecStart`
+   and `EnvironmentFiles`. Run the actual service with
+   `sudo systemctl start healthos-backup.service` during this same quiescent interval.
+   Verify it ran, produced a new inventory for this cluster and left a usable backup.
+   If retaining its dump as a replacement, pair its plugin volumes during the same
+   stopped-writer interval. Keep the timer off until this check succeeds.
+
+   ```sh
+   handoff --action start-writers
+   ```
+
+   For an intended webhook deployment, add `--webhook` to the writer action so its
+   ports are checked before Caddy starts. After you verify the app, enable the tested
+   timer and secure or remove temporary key copies.
+
+A failure after staging leaves a private cold journal and may leave an identified partial
+target. A failed restore transaction rolls back its own writes. A later unknown revision,
+failed role setup or failed verification can leave restored rows committed. For inspection,
+read the private phase, engine ID, recorded container/network IDs and keeper volume
+references. After a hard interruption confirm PostgreSQL is stopped by checking the recorded
+ID and recovery labels before stopping it if necessary. A crash before `ready.json` leaves
+an incomplete handoff. Inspect the journal and any handoff receipt together. For disposal
+on the new machine, independently verify each resource's engine, ID, recovery labels and
+mounts, then remove only those confirmed disposable resources. Keep storage referenced by a
+completed handoff. Choose a fresh project for any new restore attempt.
+
+| Missing or damaged input | Consequence and action |
+| --- | --- |
+| Dump | Recover a sound off-host copy or take a new backup on a still-running source. |
+| Inventory | Absent can mean core restored with unverified content. Present and invalid fails. Recover the exact sound pair. |
+| Age identity or GPG passphrase | Backups encrypted with that key are lost if it cannot be recovered. Plaintext dumps need no key. A still-running source can produce a new backup with a new key. |
+| Installer environment and OAuth root | Recreate private settings and keep the original current `GOOGLE_TOKEN_ENCRYPTION_KEY` for current-format tokens. Older token formats or a missing original root can require fresh consent. |
+| Garmin credential | Recover the separately protected key file before enabling Garmin pulls. |
+| Apple receiver token | Restore or replace the separate token and sender configuration before enabling that receiver. |
+| Plugin companion or adopted files | Recover the matching files and credentials before enabling the affected plugin. |
+| Backup status directory | Recreate the configured status directory with the documented permissions. Backup and drill status repopulate on subsequent runs. |
+
+### Scratch restore for comparison
+
+Use the scratch restore to compare with the live database. Use only backups you made.
+The archive's SQL runs in the live PostgreSQL service as the database owner, a superuser
 in the bundled setup. Do not restore archives of unknown origin.
 
 Both `scripts/restore.sh` and `scripts/restore.ps1` drop and recreate a scratch database and

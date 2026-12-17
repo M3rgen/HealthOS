@@ -7,7 +7,7 @@ name = "healthos-plugin-testkit"
 version = "0.1.0"
 description = "Local, synthetic API-1 fixtures for HealthOS plugin authors"
 requires-python = ">=3.12,<3.14"
-dependencies = ["healthos>=0.2.5.1,<0.4", "pytest>=8.3,<9", "pytest-asyncio>=0.25,<1"]
+dependencies = ["healthos>=0.3.0.1,<0.4", "pytest>=8.3,<9", "pytest-asyncio>=0.25,<1"]
 readme = "README.md"
 
 [tool.hatch.build.targets.wheel]

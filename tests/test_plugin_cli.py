@@ -362,3 +362,25 @@ async def test_operator_read_errors_keep_value_free_cli_exit_codes(configuration
     invalid = await asyncio.to_thread(invoke, "status", SECRET_OWNER, operator=lambda: operator)
     assert invalid.exit_code == 1 and not invalid.stdout
     assert invalid.stderr.strip() == "invalid_import_receipt"
+
+
+def test_umay_catalog_prints_exact_bytes_and_digest_apart():
+    import hashlib
+
+    from typer.testing import CliRunner
+
+    catalog = b'{"owners":[],"sources":[],"tools":[]}'
+    digest = hashlib.sha256(catalog).hexdigest()
+
+    async def read():
+        return catalog, digest
+
+    commands = PluginCommands(unavailable, unavailable, unavailable, umay_catalog=read)
+    result = CliRunner().invoke(plugin_app, ["umay-catalog"], obj=commands)
+    assert result.exit_code == 0
+    assert result.stdout_bytes == catalog
+    assert result.stderr == f"sha256={digest}\n"
+    missing = CliRunner().invoke(
+        plugin_app, ["umay-catalog"], obj=PluginCommands(unavailable, unavailable, unavailable)
+    )
+    assert (missing.exit_code, missing.stderr) == (1, "plugin_runtime_unavailable\n")

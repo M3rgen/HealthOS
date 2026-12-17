@@ -3,7 +3,6 @@
 import { createToolConfirmations } from './chat-confirmations.js';
 import { createFramePainter, summarize } from './chat-stream.js';
 import { createAnswerFormatter } from './chat-markdown.js';
-import { createTransfer } from './chat-transfer.js';
 import { $ } from './dom.js';
 import { t } from './i18n/index.js';
 
@@ -114,14 +113,64 @@ function openTurnSection() {
     return content;
   }
 
-export function createChatMessages() {
+/** @typedef {import('./ui-types').TransferReceipt} TransferReceipt */
+/**
+ * The turn's receipt view, loaded on its first frame. A failed load is retried by the next frame;
+ * after a terminal frame none may come, so the turn keeps a retry button for its saved frame.
+ * @param {HTMLElement} container @param {() => Promise<typeof import('./chat-transfer.js')>} load
+ */
+function deferredTransfer(container, load) {
+  /** @type {TransferReceipt | null} */
+  let latest = null;
+  /** @type {ReturnType<typeof import('./chat-transfer.js').createTransfer> | null} */
+  let paint = null;
+  let loading = false;
+  /** @type {HTMLButtonElement | null} */
+  let retry = null;
+  function start() {
+    loading = true;
+    retry?.remove();
+    retry = null;
+    void load().then(({ createTransfer }) => {
+      if (container.parentNode && latest) {
+        paint = createTransfer(container);
+        paint(latest);
+      }
+    }, () => {
+      loading = false;
+      if (container.parentNode && latest && latest.status !== 'active') {
+        retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = t.umay.transferRetry;
+        retry.addEventListener('click', start, { once: true });
+        container.append(retry);
+      }
+    });
+  }
+  /** @param {TransferReceipt} event */
+  function update(event) {
+    if (latest && latest.turn !== event.turn) return;
+    latest = event;
+    if (paint) paint(event);
+    else if (!loading) start();
+  }
+  return {
+    update,
+    disconnect() {
+      if (latest?.status === 'active') update({ ...latest, status: 'disconnected' });
+    },
+  };
+}
+
+/** @param {() => Promise<typeof import('./chat-transfer.js')>} [loadTransfer] */
+export function createChatMessages(loadTransfer = () => import('./chat-transfer.js')) {
   /** @type {Map<string, HTMLElement>} */
   const items = new Map();
   /** @type {WeakMap<HTMLElement, string>} */
   const latestText = new WeakMap();
   /** @type {HTMLElement | null} */
   let turnContainer = null;
-  /** @type {ReturnType<typeof createTransfer> | null} */
+  /** @type {ReturnType<typeof deferredTransfer> | null} */
   let transfer = null;
   const confirmations = createToolConfirmations();
   const answers = createAnswerFormatter(latestText);
@@ -164,9 +213,9 @@ export function createChatMessages() {
       confirmations.close();
       forgetAnswers();
       turnContainer = openTurnSection();
-      transfer = createTransfer(turnContainer);
+      transfer = deferredTransfer(turnContainer, loadTransfer);
     },
-    /** @param {import('./ui-types').TransferReceipt} event */
+    /** @param {TransferReceipt} event */
     updateTransfer(event) { transfer?.update(event); },
     addDelta: stream.addDelta,
     setFinal: stream.setFinal,
@@ -177,6 +226,8 @@ export function createChatMessages() {
       stream.discard();
       document.querySelectorAll('.chat-turn, .chat-message, .chat-boundary').forEach(message => message.remove());
       items.clear();
+      turnContainer = null;
+      transfer = null;
     },
     scrollToEnd,
   };

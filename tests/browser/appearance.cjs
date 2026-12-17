@@ -72,7 +72,7 @@ async function mock(page, problems) {
       assert.match(s.avatar, /umay-alt\.webp$/); assert.match(s.tile, /grain-overlay\.webp/);
       assert.equal(s.overflow, false);
 
-      // A lane C logo preset: full-colour mark in the header, PNG tab-icon fallbacks.
+      // A built-in logo preset: full-colour mark in the header, PNG tab-icon fallbacks.
       await page.locator('#appearance-dialog label.preset-tile', { hasText: 'Kadran' }).click();
       s = await state();
       assert.equal(s.inlineMarkHidden, true); assert.match(s.customMark, /logo\/dial\/mark\.svg$/); assert.match(s.favicon, /logo\/dial\/favicon\.svg$/);

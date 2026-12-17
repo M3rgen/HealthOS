@@ -24,14 +24,24 @@ from support.apple_migration import (
 )
 from support.migration_chain import (
     APPLE_CORE,
+    APPLE_PACKAGE_TABLES,
     APPLE_TABLES,
+    CONTEXT_JOURNAL_TABLES,
     COVERAGE_TABLES,
+    DAILY_VALIDITY_MIGRATION,
+    DAILY_VALIDITY_TABLES,
     HEAD,
+    NO_REPLACE_MIGRATION,
+    PACKAGE_IMPORT_TABLES,
     PENDING_MISS_TABLES,
     PLUGIN_BASE,
+    PLUGIN_NO_REPLACE_MIGRATION,
     PLUGIN_SENDING,
     RAW_SEEN_TABLES,
     RAW_SEEN_VIEWS,
+    READ_SOURCE_TABLES,
+    SELECTED_MIGRATION,
+    SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
 )
 
@@ -167,7 +177,7 @@ def test_fresh_head_installs_tables_and_guards(database):
         }
         assert guards == {
             f"{table}_no_{action}" for table in GUARDED for action in ("update", "delete")
-        }
+        } | {"derived_apple_raw_records_insert"}
         seed(connection, *APPLE_TABLES)
         before = rows_snapshot(connection)
         for table in GUARDED:
@@ -195,7 +205,9 @@ def test_historical_archive_is_adopted_in_place(database):
         assert rows_snapshot(connection) == before
         after = schema(connection)
         assert [
-            row
+            (*row[:-1], row.sql.replace(", read_source_host VARCHAR(253)", ""))
+            if row.name == "plugin_audit"
+            else row
             for row in after
             if row.tbl_name
             not in {
@@ -206,8 +218,24 @@ def test_historical_archive_is_adopted_in_place(database):
                 *RAW_SEEN_VIEWS,
                 *COVERAGE_TABLES,
                 *PENDING_MISS_TABLES,
+                *SLEEP_CHOICE_TABLES,
+                *APPLE_PACKAGE_TABLES,
+                *CONTEXT_JOURNAL_TABLES,
+                *READ_SOURCE_TABLES,
+                *PACKAGE_IMPORT_TABLES,
+                *DAILY_VALIDITY_TABLES,
             }
-        ] == [row for row in objects if row.tbl_name not in RAW_SEEN_VIEWS]
+            and row.name not in SELECTED_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+            and row.name not in PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL
+        ] == [
+            row
+            for row in objects
+            if row.tbl_name not in RAW_SEEN_VIEWS
+            and row.name not in SELECTED_MIGRATION.IMMEDIATE_TRIGGERS
+            and row.name not in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS
+        ]
         # 0051 replaced the history view: a current row's last sighting reads the sightings.
         assert all("raw_health_data_seen" in row.sql for row in after if row.name in RAW_SEEN_VIEWS)
 
@@ -353,7 +381,11 @@ def test_historical_apple_stamp_upgrades_in_place(database, legacy, core):
     with engine.connect() as connection:
         assert stamp(connection) == HEAD
         assert rows_snapshot(connection) == before
-        assert [row for row in schema(connection) if row.tbl_name in APPLE_TABLES] == objects
+        new = [row for row in schema(connection) if row.tbl_name in APPLE_TABLES]
+        assert [row for row in new if row.name != "derived_apple_raw_records_insert"] == objects
+        assert [(row.tbl_name, row.sql) for row in new if row not in objects] == [
+            DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS["derived_apple_raw_records_insert"]
+        ]
 
 
 @pytest.mark.parametrize(

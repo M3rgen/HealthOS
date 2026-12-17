@@ -2,13 +2,14 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 import pytest
 from derived_records import BAND, DAY, PHONE, T0, snapshot, steps, store
 from numeric_records import store_read_correction
 from test_google_platform_daily import DST_DAYS
-from test_google_step_accumulation import previous_sum
 
 from app.services.dashboard_views.dashboard_history import history_data
 from app.services.interpretation import google_daily_readers as reader
@@ -42,23 +43,25 @@ async def test_platform_alternative_and_recovery_restore_bounds(sessions, altern
             assert values == ([expected] if expected is not None else [])
             assert await snapshot(session) == before
 
-    await check(round(alternative) if alternative is not None else None)
+    await check(10**308 if alternative == 1e308 else alternative)
     # Replacing one correction rescues the overflowing platform without rewriting
     # either original payload or its prior correction in the raw version archive.
     await store(sessions, "steps", steps("b", 0, old))
-    await check(round(1e308))
+    await check(10**308)
 
 
 @pytest.mark.parametrize("zone_name,day,hours,_shares", DST_DAYS)
-@pytest.mark.parametrize("counts", [[1e308, 1e308], ["5e-324"], [0.25] * 6, [0]])
+@pytest.mark.parametrize(
+    ("counts", "expected"), [([1e308, 1e308], None), (["5e-324"], 0), ([0.25] * 6, 2), ([0], 0)]
+)
 async def test_daily_numeric_bounds_across_civil_transitions(
-    sessions, zone_name, day, hours, _shares, counts
+    sessions, zone_name, day, hours, _shares, counts, expected
 ):
     zone = ZoneInfo(zone_name)
     window = daily_window(day, 1, zone)
     records = [steps(str(i), value, window.start, window.stop) for i, value in enumerate(counts)]
-    # Another platform's tiny measurement straddles midnight; neither of its
-    # underflowed daily shares can establish an additional contribution day.
+    # Each exact 2.5e-324 share reaches the smallest nonzero binary64 and
+    # establishes a measured day after whole-step rounding.
     records.append(
         steps(
             "midnight",
@@ -78,17 +81,11 @@ async def test_daily_numeric_bounds_across_civil_transitions(
             reads,
             calendar=CalendarRead(day, zone, DashboardSources()),
         )
-        assert reads["HEALTH_KIT"].days[day - timedelta(days=1)]["steps"].value is None
-        terms = [
-            term
-            for record in records[:-1]
-            for _, term in reader.step_window(record, window.start, window.stop).hourly_terms(zone)
-        ]
-        value = previous_sum(terms)
-        expected = round(value) if value is not None else None
+        previous = day - timedelta(days=1)
+        assert reads["HEALTH_KIT"].days[previous]["steps"].value == 0
         assert reads["FITBIT"].days[day]["steps"].value == expected
-        assert await reader.archive_bounds(session, "steps", day, zone) == (
-            ArchiveBounds(None, None) if expected is None else ArchiveBounds(day, day)
+        assert await reader.archive_bounds(session, "steps", day, zone) == ArchiveBounds(
+            previous, day
         )
         assert (window.stop - window.start).total_seconds() == hours * 3600
         assert await snapshot(session) == before
@@ -113,17 +110,23 @@ async def test_repeated_dates_and_long_intervals_share_daily_arithmetic(
         for i in reversed(range(100))
     )
     await store_read_correction(sessions, "steps", *records)
-    # Independent bounded-fixture oracle: the daily reader's pre-streaming sum
-    # formula on its civil-hour shares, without early daily or per-share rounding.
-    terms = defaultdict(list)
+    # All endpoints and transitions in these fixtures are minute-aligned.
+    # Count UTC minutes independently of the production hour splitter.
+    totals = defaultdict(Fraction)
+    minute = timedelta(minutes=1)
     for record in records:
         source = "HEALTH_KIT" if record["dataSource"] == PHONE else "FITBIT"
-        allocation = reader.step_window(record, begin, stop)
-        for local, term in allocation.hourly_terms(zone):
-            terms[source, local.date()].append(term)
+        payload = record["steps"]
+        left, right = (
+            datetime.fromisoformat(payload["interval"][end]) for end in ("startTime", "endTime")
+        )
+        count = Fraction(Decimal(str(payload["count"])))
+        share = count / ((right - left) // minute)
+        while left < min(right, stop):
+            totals[source, left.astimezone(zone).date()] += share
+            left += minute
     expected = {
-        key: round(value) if (value := previous_sum(values)) is not None else None
-        for key, values in terms.items()
+        key: round(value) if value < 2**1024 - 2**970 else None for key, value in totals.items()
     }
     valid = [day for (_, day), value in expected.items() if value is not None]
     today = max(day for _, day in expected)

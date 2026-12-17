@@ -32,16 +32,16 @@ as root it installs system units, as a normal user it installs user units, and a
 `sudo` is printed for you to run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
 ```
 
 **Windows 10/11** (PowerShell, as your normal user):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
 ```
 
-Both commands install a release (here v0.3.0): the installer clones its own tag
+Both commands install a release (here v0.3.1): the installer clones its own tag
 (`HEALTHOS_INSTALLER_VERSION`), never the moving `main` branch, unless you ask for it.
 
 **Verified installation.** Choose a [release](https://github.com/M3rgen/HealthOS/releases)
@@ -100,14 +100,14 @@ curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/main/install.sh | b
 then run it from the checkout; it then uses that checkout and clones nothing:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 less install.sh
 ./install.sh            # or: ./install.sh --dry-run   to see every action first
 ```
 
 ```powershell
-git clone --branch v0.3.0 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1     # or add -DryRun
@@ -119,14 +119,14 @@ A coding agent with shell access (Claude Code, OpenAI Codex CLI or similar) can 
 installation for you by following [AI_INSTALL.md](AI_INSTALL.md). Give it this prompt:
 
 ```text
-Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data.
+Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data.
 ```
 
 Ready to run in a terminal:
 
 ```sh
-claude "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
-codex "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
+claude "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
+codex "Install HealthOS on this computer by following https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md — ask me before any step that needs admin rights or my accounts, and never delete data."
 ```
 
 Or paste the prompt into Claude Code, Codex or any other agent that can run commands. The agent
@@ -366,7 +366,7 @@ Proxmox: a VM, or an LXC container with nesting enabled for Docker.
 sudo apt install git age python3      # Fedora: sudo dnf install git age python3
 sudo systemctl enable --now docker
 docker compose version
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
 ```
 
 **Root or your own user.**
@@ -515,7 +515,7 @@ Git (`xcode-select --install` or Homebrew); for backups `brew install age` and P
 (`brew install python`; the `python3` of the Xcode command line tools is too old).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
 ```
 
 The installer detects macOS and preselects it. Checkout: `~/healthos`. Backup key:
@@ -541,7 +541,7 @@ or `winget install Git.Git`; `winget install FiloSottile.age` for backups. Windo
 and PowerShell 7 both work.
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
 ```
 
 The installer detects Windows and preselects it. It lists every platform, but installs only the
@@ -595,8 +595,9 @@ fills the source's settings, turns its `…_ENABLED` switch on and adds its Comp
 
 ### Google Health API v4 (Fitbit, Pixel Watch)
 
-As of October 3, 2026 Google says new Google Health API projects are not being onboarded; check
-the [official setup guide](https://developers.google.com/health/setup) first.
+You can create a new Google Cloud project for the Google Health API. Google Health scopes are
+restricted and require Google's review. HealthOS has not tested whether Google accepts a new
+project. See the [official setup guide](https://developers.google.com/health/setup).
 
 1. Create a **Web application** OAuth client with the redirect URI the installer prints:
    `http://localhost:8000/auth/google/callback` (it works through the SSH tunnel too).
@@ -733,28 +734,40 @@ Every platform uses the same backup semantics as [`scripts/backup.sh`](../script
 
 Updating is the same on every platform: take a backup, check out the new release tag, run the
 installer again. A checkout made by the installer sits on a release tag (no branch), so
-`git pull` does not apply; use the tag of the release you want (here the next one, v0.3.0):
+`git pull` does not apply; use the tag of the release you want (here the next one, v0.3.1):
 
 ```sh
 cd ~/healthos                 # or /opt/healthos, or %USERPROFILE%\healthos
 make backup                  # or: bash scripts/backup.sh  (Windows: .\scripts\backup.ps1)
 git fetch --tags
-git checkout v0.3.0          # a checkout on the main branch instead: git pull --ff-only
+git checkout v0.3.1          # a checkout on the main branch instead: git pull --ff-only
 ./install.sh                 # Windows: .\install.ps1
 ```
 
 For a root-owned system installation, run the Git and installer commands with `sudo`.
 
+`make backup` and `bash scripts/backup.sh` look for the key only in `/etc/healthos/`. On macOS and
+on Linux under your own user they stop with `backup: no backup key: …` until you name the key file
+from the table in [Backups](#backups), for example on macOS:
+`BACKUP_KEY_FILE="$HOME/Library/Application Support/HealthOS/backup.key" make backup`.
+
 Give the same answers (mode, sources) as before, or pass the same flags, because `COMPOSE_FILE`
 follows the choices of the latest run.
 
 Running the installer again is safe: it copies `.env` to a dated backup first, keeps every
-secret, fills in settings new releases add, refreshes the scheduled jobs and rebuilds the stack; the app
-migrates the database on start. Without the installer, `docker compose up -d --build` does the
+secret, fills in settings new releases add, refreshes the scheduled jobs and rebuilds the stack; the
+one-shot `migrate` service migrates the database before the app starts. Without the installer, `docker compose up -d --build` does the
 rebuild. Update outside the 03:30 backup window (UTC on Linux, local time on macOS and Windows). Release notes: [CHANGELOG](../CHANGELOG.md);
 migration details: [runbook](RUNBOOK.md#update-the-application).
 
 Without a new `git checkout` the installer keeps the release that is checked out.
+
+**Updating a v0.3.0 installation.** The release after v0.3.0 brings migration `0063`, which must
+run with the services stopped; nothing checks that for you. Follow
+[Upgrade to 0063 with services stopped](RUNBOOK.md#upgrade-to-0063-with-services-stopped) instead
+of the steps above, then re-run the installer if you want its other steps. The
+[CHANGELOG](../CHANGELOG.md) lists what changes for you, including a slower baseline comparison on
+the Overview and a Umay bridge restart.
 
 ### Updating an install from 0.2.2 or earlier (the old name "HealtOS")
 

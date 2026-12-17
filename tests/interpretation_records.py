@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from derived_records import BAND, DAY, T0, point, store, summary
 
+from app.services.interpretation import health_interpretation
 from app.services.umay.codex_health import read_health
 
 QUERY = dict(start_date=str(DAY), end_date=str(DAY), timezone="UTC")
@@ -14,6 +15,20 @@ PAGE_ERROR = "Yorum sorgusu tamamlanamadı; aralığı veya sayfa boyutunu daral
 
 async def call(sessions, action, **kwargs):
     return await read_health(sessions, {"action": action, **QUERY, **kwargs})
+
+
+def use_parent_cursor_state(monkeypatch):
+    snapshot = health_interpretation.CursorBinding.snapshot
+    methods = (health_interpretation.METHOD, health_interpretation.SELECTED_METHOD)
+
+    def without_methods(binding, state):
+        # The parent wrote the input fingerprint and summaries, then scope and sleep
+        # fingerprints when present. Its state never included a methods slot.
+        if state[2:3] == [methods]:
+            state = state[:2] + state[3:]
+        return snapshot(binding, state)
+
+    monkeypatch.setattr(health_interpretation.CursorBinding, "snapshot", without_methods)
 
 
 async def resting(sessions, values, start=DAY, source=BAND, method=None):

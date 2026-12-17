@@ -1,4 +1,4 @@
-"""Each service package interface re-exports exactly the names other service packages use.
+"""Each service package interface re-exports exactly the names its consumers use.
 
 Other packages reach a package through its interface (``app.services.<package>``), never through
 an implementation module; the interface's ``_CONTRACT`` lists those names and loads each with its
@@ -18,11 +18,11 @@ PACKAGES = sorted(path.parent.name for path in SERVICES.glob("*/__init__.py"))
 
 
 def used_interface_names(package: str) -> set[str]:
-    """Names other service packages take from ``package``'s interface (imports and attributes)."""
+    """Imports and attributes used by other service packages and the context journal API."""
     interface = f"app.services.{package}"
     names = set()
-    for path in SERVICES.rglob("*.py"):
-        if path.relative_to(SERVICES).parts[0] == package:
+    for path in [*SERVICES.rglob("*.py"), ROOT / "app" / "api" / "context_journal.py"]:
+        if path.is_relative_to(SERVICES / package):
             continue
         module = ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__")
         base_package = module if path.stem == "__init__" else module.rpartition(".")[0]

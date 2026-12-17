@@ -3,6 +3,7 @@
 
   release_gate.py preflight --tag vX.Y.Z[.N] --commit <sha> # needs a clone with origin/main
   release_gate.py ci --commit <sha>                       # needs GH_TOKEN and GH_REPO
+  release_gate.py notes --tag vX.Y.Z[.N] --commit <sha> --output <file>
 
 Standard library only: it runs before any dependency is installed.
 """
@@ -10,6 +11,8 @@ Standard library only: it runs before any dependency is installed.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -28,6 +31,10 @@ WORKFLOW = "ci.yml"
 REQUIRED_JOB = "summary"
 WAIT_SECONDS = 100 * 60
 POLL_SECONDS = 30.0
+NOTES_DIR = "docs/release-notes"
+INSTALLERS = ("install.sh", "install.ps1")
+SIGNERS = "deploy/release-signers"
+KEY_TYPE = re.compile(r"(ssh|ecdsa|sk)-[a-z0-9@.-]+")
 
 Fetch = Callable[[str, str], dict[str, Any]]
 
@@ -109,6 +116,52 @@ def require_green_ci(**arguments: Any) -> str:
     return green_ci_run(**arguments)["html_url"]
 
 
+def signer_fingerprint(line: str) -> str:
+    """OpenSSH SHA256 fingerprint of one allowed-signers line (``ssh-keygen -l`` format)."""
+    fields = line.split()
+    for index, field in enumerate(fields[:-1]):
+        if KEY_TYPE.fullmatch(field):
+            blob = base64.b64decode(fields[index + 1], validate=True)
+            digest = base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii")
+            return "SHA256:" + digest.rstrip("=")
+    raise GateError(f"{SIGNERS} has a line without a public key")
+
+
+def release_notes(tag: str, commit: str, root: Path) -> str:
+    """The tagged tree's hand-written notes plus what the reader needs to verify the release.
+
+    Digests, commit ID and signing key fingerprint come from the tagged tree itself, so nobody
+    copies them by hand. A missing or empty notes file refuses the release.
+    """
+    name = f"{NOTES_DIR}/{tag}.md"
+    try:
+        body = (root / name).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise GateError(f"no release notes for {tag}: commit {name} before tagging") from None
+    if not body:
+        raise GateError(f"{name} is empty")
+    lines = [body, "", "## Verify this release", ""]
+    installers = [path for path in INSTALLERS if (root / path).is_file()]
+    if installers:
+        lines += ["| File | SHA-256 |", "|---|---|"]
+        lines += [
+            f"| `{path}` | `{hashlib.sha256((root / path).read_bytes()).hexdigest()}` |"
+            for path in installers
+        ]
+        lines.append("")
+    lines.append(f"Commit: `{commit}`")
+    if (root / SIGNERS).is_file():
+        keys = [
+            signer_fingerprint(line)
+            for line in (root / SIGNERS).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        if keys:
+            listed = ", ".join(f"`{key}`" for key in keys)
+            lines += ["", f"Release signing key: {listed} (`{SIGNERS}`)."]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -117,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
     preflight.add_argument("--commit", required=True)
     ci = commands.add_parser("ci")
     ci.add_argument("--commit", required=True)
+    notes = commands.add_parser("notes")
+    notes.add_argument("--tag", required=True)
+    notes.add_argument("--commit", required=True)
+    notes.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -126,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
                 lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, check=False),
             )
             print(f"release preflight passed: {args.tag} at {args.commit}")
+        elif args.command == "notes":
+            args.output.write_text(release_notes(args.tag, args.commit, Path()), encoding="utf-8")
+            print(f"release notes for {args.tag} written to {args.output}")
         else:
             run = green_ci_run(
                 api=os.environ.get("GITHUB_API_URL", "https://api.github.com"),

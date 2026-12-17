@@ -14,6 +14,7 @@ from sqlalchemy import FromClause, String, cast, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.jsonb import NOT_A_WRITER_BODY
 from app.core.plugin_types import LegacySourceBinding, PayloadReceipt
 from app.db.dialect import dialect_insert
 from app.models.plugin_archive import PluginLegacyArchive
@@ -34,6 +35,8 @@ def content_hash(value: Any) -> str:
 
 
 def verify_record_digest(body: Any, expected: str) -> None:
+    if body is NOT_A_WRITER_BODY:
+        raise PluginArchiveError("archive_legacy_record_integrity")
     try:
         digest = content_hash(body)
     except (TypeError, ValueError, OverflowError, RecursionError):

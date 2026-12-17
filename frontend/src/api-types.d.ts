@@ -2,6 +2,7 @@
 // does not use are left out. Keep in step with frontend/preview/fixtures.cjs and app/api/.
 import type { CoverageDay, CoverageSource, CoverageTotals, CoverageType } from './coverage.js';
 import type { DisplayChoice } from './display-preferences.js';
+import type { ProviderScope } from './ui-types';
 
 export type { CoverageDay, CoverageSource, CoverageTotals, CoverageType };
 
@@ -41,4 +42,53 @@ export interface StoredAppearance {
 export interface SyncStarted {
   data_types: string[];
   sequence: number;
+}
+
+export interface BaselineStatistics {
+  count: number;
+  median: number | null;
+  mad: number | null;
+  minimum: number | null;
+  maximum: number | null;
+  p10: number | null;
+  p90: number | null;
+}
+
+export interface BaselineRow {
+  provider?: string;
+  evidence_digest?: string;
+  state: 'insufficient' | 'unavailable' | 'available';
+  metric: 'steps' | 'sleep_seconds' | 'resting_bpm' | 'hrv_ms' | 'spo2';
+  source: string;
+  definition: string;
+  unit: string;
+  method_version: string;
+  method_details: Record<string, unknown>;
+  time_basis: string;
+  reason_codes: string[];
+  date: string;
+  value: number | null;
+  eligible: boolean;
+  support_days: number;
+  expected_days: number;
+  minimum_support: number;
+  statistics: BaselineStatistics;
+  percentile: number | null;
+  robust_z: number | null;
+}
+
+export interface DashboardBaseline {
+  basis?: 'streams';
+  selection_key?: string;
+  not_comparable?: Partial<Record<BaselineRow['metric'], string>>;
+  date: string;
+  timezone: string;
+  state: 'ready' | 'refused';
+  refusal: string | null;
+  method: 'median-mad-linear-quantile-midrank/2';
+  band: 'p10_p90';
+  lookback_days: number;
+  required_days: number;
+  rows: BaselineRow[];
+  provider_scope: ProviderScope;
 }

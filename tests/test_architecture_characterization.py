@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from datetime import timedelta
 from hashlib import sha256
+from re import fullmatch
 from uuid import UUID
 
 import pytest
@@ -10,6 +11,7 @@ from derived_records import BAND, DAY, T0, point, snapshot, steps
 from sqlalchemy import select
 from starlette.responses import JSONResponse
 from support.clock import freeze_app_clock
+from support.umay_sources import as_plain
 
 from app.core.config import Settings
 from app.core.timeutil import as_utc
@@ -23,7 +25,8 @@ from app.services.archive import source_deletions, storage
 from app.services.archive.manual_flags import record_flag
 from app.services.archive.storage import store_records
 from app.services.interpretation import interpretation_inputs
-from app.services.interpretation.canonical_daily import METHOD
+from app.services.interpretation.canonical_daily import METHOD, SELECTED_METHOD
+from app.services.interpretation.canonical_types import CanonicalDay
 from app.services.providers.ingestion import GoogleSource
 from app.services.shared.query_ranges import CivilDateRange
 from app.services.umay import codex_health
@@ -182,11 +185,32 @@ async def test_archive_inputs_and_tool_json_stay_identical(sessions, monkeypatch
         )
     async with sessions() as session:
         assert await snapshot(session) == before
-    assert result["daily"]["derived"]["method_version"] == METHOD
+    daily = result["daily"]
+    key = daily.pop("selection_key")
+    assert fullmatch(r"[0-9a-f]{16}", key)
+    card = daily["derived"]
+    assert card.pop("selection_key") == key
+    assert card["method_version"] == SELECTED_METHOD
+    card["method_version"] = METHOD
+    assert card["source_selection"] == "core"
+    card["source_selection"] = "none"
+    [item] = card["days"]
+    cached = item["result"]
+    assert cached["selection_key"] == key
+    assert cached["source_selection"] == "core"
+    assert cached["scope"]["read_archives"] == ["google", "garmin", "demo", "manual"]
+    assert cached["selected"]["steps"]["value"] is not None
+    item["result"] = _before_selected_cache(cached)
     # These inputs have no HRV. Pin the added field and retain the legacy bytes
     # for the rest of the tool response on both SQLite and PostgreSQL.
-    for day in result["daily"]["days"]:
+    for day in daily["days"]:
         assert day.pop("hrv_definition") is None
+        cells = day.pop("selection")
+        assert set(cells) == {"steps", "sleep_seconds", "resting_bpm", "hrv_ms", "spo2"}
+        steps = cells["steps"]
+        assert steps["selection_key"] == key
+        assert steps["value"] == day["steps"]
+        assert steps["evidence"]["digest"] == cached["selected"]["steps"]["evidence"]["digest"]
     # Check the intentional coverage contract change before comparing the legacy
     # fingerprint: all other tool/archive bytes stay pinned on both backends.
     for metric in result["coverage"]["metrics"]:
@@ -198,12 +222,62 @@ async def test_archive_inputs_and_tool_json_stay_identical(sessions, monkeypatch
         elif metric["metric_key"] == "muscle":
             assert metric["exclusions"]["invalid_shape"] is None
             metric["reason_codes"].remove("invalid_shape_unknown")
+    # P12a round 13: Umay's coverage names each Google source by its keyed label, ordered by what
+    # the rows show. Every label must be a stored source's keyed label; put back to the plain
+    # label and the plain order, the legacy bytes stay pinned on both backends.
+    for metric in result["coverage"]["metrics"]:
+        metric["source_regimes"] = await as_plain(sessions, metric["source_regimes"])
     # Check the method independently; preserve the other bytes for both backend baselines.
+    surfaces = {
+        "inventory": ["archive_inventory"],
+        "devices": ["device_inventory"],
+        "records": ["archive_records"],
+        "daily": ["dashboard_daily", "derived_daily"],
+        "coverage": ["coverage_presence", "dashboard_day_values"],
+        "intraday": ["interpretation_intraday"],
+        "longitudinal": ["interpretation_longitudinal"],
+    }
+    for action, expected_surfaces in surfaces.items():
+        scope = result[action].pop("provider_scope")
+        assert scope["version"] == "provider_scope/1"
+        assert [part["surface"] for part in scope["parts"]] == expected_surfaces
     body = JSONResponse(result).body
     assert b"source-daily/6" not in body
     body = body.replace(METHOD.encode(), b"source-daily/6")
     digest = sha256(body).hexdigest()
     assert digest == EXPECTED[backend][zone], (backend, zone, digest)
+
+
+def _before_selected_cache(cached):
+    # The fixture has only Google and manual streams. Remove the named v13 fields
+    # and restore the old method/order before comparing either backend's pinned bytes.
+    removed = {
+        "selected",
+        "scope",
+        "sleep",
+        "selection_key",
+        "selected_missing_metrics",
+        "input_rows",
+        "input_bytes",
+    }
+    legacy = {key: value for key, value in cached.items() if key not in removed}
+    legacy.update(method_version=METHOD, source_selection="none")
+    legacy["streams"] = [
+        {key: value for key, value in row.items() if key != "provider"}
+        | {
+            "method_version": METHOD,
+            "observations": [
+                {key: value for key, value in obs.items() if key != "evidence_id"}
+                for obs in row["observations"]
+            ],
+        }
+        for row in cached["streams"]
+    ]
+    assert all(row["provider"] == "GOOGLE" for row in cached["streams"])
+    legacy["manual_profile"] = [
+        row | {"method_version": METHOD} for row in cached["manual_profile"]
+    ]
+    return CanonicalDay.model_validate(legacy).model_dump(mode="json", exclude_unset=True)
 
 
 @pytest.mark.parametrize("ending", ["completed", "paused", "failed"])

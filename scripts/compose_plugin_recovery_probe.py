@@ -6,6 +6,8 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +151,21 @@ def seed_projection(query, digests):
     return inventory
 
 
+def drill_digest_queries():
+    # The plugin versions and projection are seeded by seed_projection above.
+    return {
+        table: (
+            "SELECT coalesce(string_agg(to_jsonb(seed_row)::text, E'\\n' "
+            "ORDER BY to_jsonb(seed_row)::text COLLATE \"C\"), '') FROM " + table + " AS seed_row"
+        )
+        for table in (
+            "public.manual_measurements",
+            "public.plugin_versions",
+            "healthos_plugins.plg_recovery__demo_metrics",
+        )
+    }
+
+
 def verify_restored_files(env, project, restored, digests, secret):
     mounts = []
     for part, path in (
@@ -190,11 +207,11 @@ def verify_restored_files(env, project, restored, digests, secret):
     )
 
 
-def verify_restored_projection(query, inventory):
-    if query("health_restore", INSPECT).split("|") != inventory:
+def verify_restored_projection(query, inventory, *, target="health_restore"):
+    if query(target, INSPECT).split("|") != inventory:
         raise RuntimeError("restored plugin inventory, revisions or database rights differ")
     query(
-        "health_restore",
+        target,
         """
         BEGIN;
         SET LOCAL ROLE healthos_app;
@@ -207,6 +224,28 @@ def verify_restored_projection(query, inventory):
         ROLLBACK;
     """,
     )
+    if target == "health":
+        try:
+            query(
+                target,
+                "BEGIN; SET LOCAL ROLE healthos_app; "
+                "UPDATE healthos_plugins.plg_recovery__demo_version SET version_num='forbidden'; "
+                "ROLLBACK;",
+            )
+        except subprocess.CalledProcessError as exc:
+            if "permission denied" not in (exc.stderr or ""):
+                raise
+        else:
+            raise RuntimeError("Cold runtime login could write a projection revision")
+
+
+@dataclass(frozen=True)
+class BackupChecks:
+    backup_restore: Callable
+    cold_restore: Callable
+
+    def __call__(self, env, *, owned_drill=False):
+        return self.backup_restore(env, owned_drill=owned_drill)
 
 
 def verify_plugin_recovery(env, *, project, compose, backup_restore):
@@ -254,7 +293,7 @@ def verify_plugin_recovery(env, *, project, compose, backup_restore):
         raise RuntimeError("recovery seed inventory is incomplete")
     inventory = seed_projection(query, digests)
     # Existing encrypted pg_dump and restore.sh run with both writers still stopped.
-    backup_env = backup_restore(env)
+    backup_env = backup_restore(env, owned_drill=True)
     (dump,) = (ROOT / backup_env["BACKUP_HOST_DIR"]).glob("health-*.dump.*")
     sidecar = Path(tool(backup_env, project, "save", dump))
     restored = {}
@@ -263,6 +302,8 @@ def verify_plugin_recovery(env, *, project, compose, backup_restore):
         verify_restored_files(env, project, restored, digests, secret)
         restore_plugin_projection(backup_env, project, dump, "health_restore")
         verify_restored_projection(query, inventory)
+        if isinstance(backup_restore, BackupChecks):
+            backup_restore.cold_restore(backup_env, dump, (inventory, digests, secret))
     finally:
         if restored:
             subprocess.run(

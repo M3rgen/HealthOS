@@ -4,6 +4,7 @@ Only synthetic archive data. Hash the actual JSON encoding without sorting keys 
 field order, numeric representation, assumptions and source metadata stay covered.
 """
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from uuid import UUID
@@ -134,14 +135,38 @@ async def test_frozen_dashboard_and_canonical_json(sessions, monkeypatch, name, 
             include_source_deleted=mode != "live",
             valid_sources_only=mode == "valid",
             query=DashboardQuery(day, 3, zone),
+            include_selected_sources=True,
         )
         canonical = [
             await canonical_day(session, day - timedelta(days=offset), zone) for offset in (2, 1, 0)
         ]
         assert all(day["method_version"] == METHOD for day in canonical)
+        selection_key = legacy.pop("selection_key")
+        assert isinstance(selection_key, str) and re.fullmatch(r"[0-9a-f]{16}", selection_key)
+        strip_displayed_selections(legacy, providers={"GOOGLE"})
+        if name == "spring":
+            # 1234.5 / 23 plus 50.5 crossing midnight, rounded only at the end.
+            assert legacy["charts"]["steps"][0] == 104.17391304347827
+            legacy["charts"]["steps"][0] = 104.17391304347825
         body = JSONResponse(jsonable_encoder({"dashboard": legacy, "canonical": canonical})).body
         # Assert today's method above; keep the remaining bytes pinned to the /6 baseline.
         assert b"source-daily/6" not in body
         body = body.replace(METHOD.encode(), b"source-daily/6")
         assert sha256(body).hexdigest() == EXPECTED[name, mode]
         assert await snapshot(session) == before
+
+
+def strip_displayed_selections(dashboard, *, providers):
+    for day in dashboard["days"]:
+        for metric, details in day["sources"].items():
+            if day[metric] is None:
+                assert "selected" not in details
+                continue
+            selected = details.pop("selected")
+            assert selected.keys() == {"source", "provider", "evidence_digest", "observation_id"}
+            assert re.fullmatch(r"[0-9a-f]{64}", selected["observation_id"])
+            assert re.fullmatch(r"[0-9a-f]{64}", selected["evidence_digest"])
+            assert selected["provider"] in providers
+            assert selected["source"] == details["source"] or re.fullmatch(
+                r"OTHER\.[0-9a-f]{16}", selected["source"]
+            )

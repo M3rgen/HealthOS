@@ -286,7 +286,7 @@ async def test_collision_pages_budgets_and_append_only_decisions(sessions, monke
     ],
 )
 @pytest.mark.parametrize("negative", [-1, "-1e-999999", "-1e999999"])
-async def test_negative_daily_correction_cannot_enter_umay_statistics(
+async def test_invalid_daily_correction_cannot_enter_umay_statistics(
     sessions, kind, metric, field, negative
 ):
     import json
@@ -295,7 +295,7 @@ async def test_negative_daily_correction_cannot_enter_umay_statistics(
     await store(sessions, kind, summary(kind, "next", day=tomorrow, **{field: 70}))
     for value in (60, negative, 0, "-0", "1e-100", "1e100"):
         await store(sessions, kind, summary(kind, **{field: value}))
-        expected = None if value == negative else float(value)
+        expected = None if value in (negative, 0, "-0") else float(value)
         async with sessions() as session:
             before = await snapshot(session)
         for action in ("baseline", "analyze"):
@@ -303,8 +303,13 @@ async def test_negative_daily_correction_cannot_enter_umay_statistics(
             first, second = sorted(result["summaries"], key=lambda r: r["date"])
             assert first["value"] == expected
             assert first["evidence"][0]["value"] == expected
+            # A1 retains a null diagnostic for both rejected signs and zero.
             assert first["evidence"][0]["reason_codes"] == (
-                [f"negative_measurement:{field}"] if expected is None else []
+                [f"negative_measurement:{field}"]
+                if value == negative
+                else [f"zero_measurement:{field}"]
+                if value in (0, "-0")
+                else []
             )
             assert second["statistics"]["count"] == int(expected is not None)
             assert second["statistics"]["minimum"] == expected

@@ -47,12 +47,14 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal, DecimalException
+from math import isfinite
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core import normalization as numeric
+from app.core.daily_operands import OperandIssue, finite_sleep_seconds, sleep_operand
 from app.core.logging import event
 from app.core.normalization import instant_ms as _instant_ms
 from app.core.normalization import parse_datetime as _instant_text
@@ -69,11 +71,13 @@ from app.models.health import (
     SleepSession,
     Steps,
 )
+from app.parsers.common import daily_number
 from app.parsers.text import prepare_optional_text
 
 from .garmin_activity_identity import activity_key
 from .garmin_activity_state import inherit_activity_quarantine, write_activity_results
 from .garmin_current import newest_records as newest_records
+from .garmin_daily_numbers import projection_leaf, resting_choice
 from .garmin_daily_state import write_daily_projections
 from .garmin_membership import write_heart_sets
 from .garmin_normalize_types import NormalizeStats as NormalizeStats
@@ -137,6 +141,22 @@ def _number(value: Any) -> Decimal | None:
         return None
 
 
+def _sleep_number(value: object) -> Decimal | None:
+    """Store what the column rounds; readers judge sign and float range on the raw member.
+
+    A finite operand below the binary64 range keeps its Decimal, so Numeric(14, 3) holds
+    its rounding (0) rather than NULL, which a raw-less reader would take for a missing
+    member. Unusable text, nonfinite values and binary64 overflow stay NULL.
+    """
+    try:
+        operand = sleep_operand(value)
+        if operand is None or not isfinite(float(operand)):
+            return None
+        return operand if operand else finite_sleep_seconds(operand)
+    except DecimalException:
+        return None
+
+
 def _midnight(day: date) -> datetime:
     return datetime.combine(day, time.min, UTC)
 
@@ -174,7 +194,7 @@ def rows_for_day(
     )
     zone = zone or heart_zone(day, heart)
     start, end = day_bounds(day, heart, zone or UTC)
-    count = _number(_get(steps, "totalSteps"))
+    count = projection_leaf(_get(steps, "totalSteps"))
     if count is not None:
         found.append(
             (
@@ -243,9 +263,11 @@ def _heart_rows(
                 },
             )
         )
-    resting = _number(_get(summary, "heartRate", "restingValue"))
-    if resting is None:
-        resting = _number(_get(heart, "restingHeartRate"))
+    primary = daily_number(_get(summary, "heartRate", "restingValue"))
+    backup = daily_number(_get(heart, "restingHeartRate"))
+    resting, _ = resting_choice(primary, backup)
+    if resting is None and primary is not OperandIssue.POSITIVE_OVERFLOW:
+        resting = next((value for value in (primary, backup) if isinstance(value, Decimal)), None)
     if resting is not None:
         found.append(
             (
@@ -278,17 +300,17 @@ def _sleep_rows(
                     **_common("sleep", key, device),
                     "start_time": sleep_start,
                     "end_time": sleep_end,
-                    "duration_seconds": _number(_get(sleep, "sleepTimeSeconds")),
-                    "deep_sleep_seconds": _number(_get(sleep, "deepSleepSeconds")),
-                    "light_sleep_seconds": _number(_get(sleep, "lightSleepSeconds")),
-                    "rem_sleep_seconds": _number(_get(sleep, "remSleepSeconds")),
-                    "awake_seconds": _number(_get(sleep, "awakeSleepSeconds")),
+                    "duration_seconds": _sleep_number(_get(sleep, "sleepTimeSeconds")),
+                    "deep_sleep_seconds": _sleep_number(_get(sleep, "deepSleepSeconds")),
+                    "light_sleep_seconds": _sleep_number(_get(sleep, "lightSleepSeconds")),
+                    "rem_sleep_seconds": _sleep_number(_get(sleep, "remSleepSeconds")),
+                    "awake_seconds": _sleep_number(_get(sleep, "awakeSleepSeconds")),
                     "efficiency": None,
                 },
             )
         )
     hrv = records.get("hrv-summaries") or _get(records.get("hrv"), "hrvSummary")
-    average = _number(_get(hrv, "lastNightAvg"))
+    average = projection_leaf(_get(hrv, "lastNightAvg"))
     if average is not None:
         metrics = {
             name: _get(hrv, name)
@@ -307,7 +329,7 @@ def _sleep_rows(
                 },
             )
         )
-    spo2 = _number(_get(records.get("spo2"), "averageSpO2"))
+    spo2 = projection_leaf(_get(records.get("spo2"), "averageSpO2"))
     if spo2 is not None:
         found.append(
             (
@@ -384,7 +406,7 @@ def _activity_end(
     """
     if end is not None and end > start:
         return end
-    if duration is None or duration <= 0:
+    if duration is None or duration.is_signed() or duration.is_zero():
         return None
     try:
         return start + timedelta(seconds=float(duration))
@@ -501,19 +523,28 @@ def build_activity_rows(
     return rows, skipped
 
 
-async def normalize_window(
+@dataclass(frozen=True)
+class _Converted:
+    """One window's newest records and the normalized rows written from them."""
+
+    latest: dict[str, dict[str, Any]]
+    record_ids: dict[tuple[str, str], int]
+    time_ids: dict[tuple[str, str], int]
+    rows: dict[type[DeclarativeBase], list[dict[str, Any]]]
+    activity_results: dict[str, str | None]
+    stats: NormalizeStats
+
+
+async def _write_values(
     session: AsyncSession,
     start: date,
     end: date,
+    device: str,
     *,
-    device: str = "Garmin",
-    seen_since: datetime | None = None,
-    activities: bool = True,
-) -> NormalizeStats:
-    """Normalize every Garmin record of ``start``..``end`` (calendar days, inclusive) into the
-    shared normalized tables; idempotent (see the module docstring). ``seen_since`` limits
-    the activities read to keys observed since then (legacy keys use first-seen time);
-    ``activities=False`` leaves them to garmin_bounded.py, which pages them."""
+    seen_since: datetime | None,
+    activities: bool,
+) -> _Converted:
+    """Read the newest records of the window and write their normalized rows, nothing else."""
     kinds = KINDS if activities else tuple(kind for kind in KINDS if kind != "activities")
     record_ids: dict[tuple[str, str], int] = {}
     latest = await newest_records(
@@ -537,6 +568,37 @@ async def normalize_window(
         model_rows = sorted(rows[model], key=lambda row: row["google_data_point_id"])
         inserted, updated, unchanged = await write_rows(session, model, model_rows)
         stats.note(model.__tablename__, inserted, updated, unchanged)
+    return _Converted(latest, record_ids, time_ids, rows, activity_results, stats)
+
+
+async def normalize_values(
+    session: AsyncSession, start: date, end: date, *, device: str
+) -> NormalizeStats:
+    """Daily records of ``start``..``end`` into the normalized tables only: no heart sets, time
+    evidence, daily projections or activity results. Those are archived facts; a package
+    rebuild reads them restored and must not write them again."""
+    converted = await _write_values(session, start, end, device, seen_since=None, activities=False)
+    return converted.stats
+
+
+async def normalize_window(
+    session: AsyncSession,
+    start: date,
+    end: date,
+    *,
+    device: str = "Garmin",
+    seen_since: datetime | None = None,
+    activities: bool = True,
+) -> NormalizeStats:
+    """Normalize every Garmin record of ``start``..``end`` (calendar days, inclusive) into the
+    shared normalized tables; idempotent (see the module docstring). ``seen_since`` limits
+    the activities read to keys observed since then (legacy keys use first-seen time);
+    ``activities=False`` leaves them to garmin_bounded.py, which pages them."""
+    converted = await _write_values(
+        session, start, end, device, seen_since=seen_since, activities=activities
+    )
+    latest, record_ids, time_ids = converted.latest, converted.record_ids, converted.time_ids
+    rows, stats = converted.rows, converted.stats
     await write_heart_sets(session, record_ids, rows.get(HeartRate, []))
     await cache_time_evidence(
         session,
@@ -560,7 +622,7 @@ async def normalize_window(
         selected = nearest_evidence(day, zones)
         time_choices[key] = time_ids["heart-rate", time_keys[selected[0]]] if selected else None
     await write_daily_projections(session, record_ids, rows, time_choices=time_choices)
-    await write_activity_results(session, record_ids, activity_results)
+    await write_activity_results(session, record_ids, converted.activity_results)
     event(
         logger,
         "GARMIN_NORMALIZED",

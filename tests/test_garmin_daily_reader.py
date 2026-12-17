@@ -66,7 +66,12 @@ async def test_current_selection_uses_observation_time_ties_and_per_key_legacy(s
     )
     async with sessions() as session:
         day = (await reader.daily_summaries(session, DAY, DAY))[0]
-    assert day["steps"] == 10 and day["spo2_average"] == 0
+    assert day["steps"] == 10 and day["spo2_average"] is None
+    async with sessions.begin() as session:
+        session.add(raw("spo2", str(DAY), {"averageSpO2": 97}, NOW - timedelta(days=2), "c"))
+    async with sessions() as session:
+        day = (await reader.daily_summaries(session, DAY, DAY))[0]
+    assert day["steps"] == 10 and day["spo2_average"] == 97
 
 
 async def test_empty_days_order_bounds_and_unread_kinds(sessions):

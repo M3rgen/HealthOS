@@ -34,7 +34,7 @@ from test_apple_readers import ingest
 from test_dashboard_characterization import seed
 from test_plugin_composition import serving_sessions as serving_sessions
 
-from app.api import dashboard, devices, health, profile, settings, sync, webhooks
+from app.api import context_journal, dashboard, devices, health, profile, settings, sync, webhooks
 from app.api import garmin as garmin_api
 from app.api import plugins as plugin_api
 from app.api.deps import runtime as runtime_dep
@@ -53,6 +53,7 @@ from app.schemas.plugin_extensions import ProgressView, ReceiverSnapshot
 from app.schemas.plugins import DevelopmentStatus, PluginOperationStatus, PluginSettingsResponse
 from app.services.dashboard_views.dashboard_workouts import place_workouts
 from app.services.dashboard_views.plugin_devices import plugin_device_row
+from scripts.recovery_drill_status import record_drill
 
 ROOT = Path(__file__).resolve().parents[1]
 AT = datetime(2026, 9, 29, 12, tzinfo=UTC)
@@ -67,6 +68,10 @@ ROUTES = {
         "/api/dashboard?end_date=2026-09-29&days=3",
         {"days": "3", "end_date": "2026-09-29"},
     ),
+    "baseline": (
+        "/api/dashboard/baseline?end_date=2026-09-29&timezone=UTC",
+        {"end_date": "2026-09-29", "timezone": "UTC"},
+    ),
     "history": ("/api/dashboard/history?metric=steps", {"metric": "steps"}),
     "measurements": ("/api/dashboard/measurements", None),
     "syncStatus": ("/sync/status", None),
@@ -76,9 +81,15 @@ ROUTES = {
         {"start_date": "2026-09-28", "end_date": "2026-09-29", "data_type": "steps"},
     ),
     "webhookStatus": ("/api/webhooks/status", None),
+    "identityRules": ("/api/identity/rules", None),
     "devices": ("/api/devices", None),
     "appearanceSettings": ("/api/settings/appearance", None),
     "userProfile": ("/api/profile", None),
+    "contextJournalPage": (
+        "/api/context-journal/entries?start=2026-09-28T00%3A00%3A00Z&end=2026-10-17T00%3A00%3A00Z",
+        {"start": "2026-09-28T00:00:00Z", "end": "2026-10-17T00:00:00Z"},
+    ),
+    "contextJournalLabels": ("/api/context-journal/labels", None),
 }
 
 # Objects keyed by data, not by schema: metric names, device names, counter names.
@@ -188,6 +199,30 @@ async def sdnn_dashboard(client, sessions, app, config):
     return data
 
 
+async def seed_context_journal(client, at):
+    headers = {"X-HealthOS-Request": "1"}
+    label = await client.post(
+        "/api/context-journal/labels",
+        headers=headers,
+        json={"kind": "medication", "name": "fixture-label-qz7"},
+    )
+    assert label.status_code == 201, label.text
+    entry = await client.post(
+        "/api/context-journal/entries",
+        headers=headers,
+        json={
+            "id": "00000000-0000-4000-8000-000000000002",
+            "kind": "medication",
+            "answer": "value",
+            "event_at": at.isoformat(),
+            "precision": "exact",
+            "timezone": "UTC",
+            "label_id": label.json()["id"],
+        },
+    )
+    assert entry.status_code == 201, entry.text
+
+
 async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
     """The real routes over a synthetic archive; a list because a route may need several samples."""
     config = Settings(
@@ -210,6 +245,7 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
     for module in (dashboard, devices, garmin_api, health, profile, settings, sync, webhooks):
         app.include_router(module.router)
     app.include_router(sync.coverage_router)
+    app.include_router(context_journal.router)
     app.openapi()  # builds response models from the real date type, before the clock is frozen
     freeze_app_clock(monkeypatch, AT)
 
@@ -218,6 +254,7 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
             yield session
 
     app.dependency_overrides[get_session] = session_override
+    app.dependency_overrides[dashboard.baseline_sessions] = lambda: sessions
     app.dependency_overrides[runtime_dep] = lambda: runtime
     app.dependency_overrides[settings_dep] = lambda: config
     await seed(sessions, AT.date(), "UTC")
@@ -254,11 +291,27 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
     try:
         transport = httpx.ASGITransport(app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            await seed_context_journal(client, AT)
             real: dict[str, list] = {}
             for name, (path, _) in ROUTES.items():
                 response = await client.get(path)
                 assert response.status_code == 200, (path, response.text)
                 real[name] = [response.json()]
+            record_drill(
+                tmp_path,
+                "backup_restore",
+                {
+                    "result": "passed",
+                    "finished_at": AT.isoformat(),
+                    "backup_created_at": (AT - timedelta(hours=1)).isoformat(),
+                    "reason": None,
+                    "duration_seconds": 2400,
+                },
+            )
+            health_with_drill = await client.get("/health")
+            assert health_with_drill.status_code == 200, health_with_drill.text
+            assert health_with_drill.json()["recovery_drill"]["kinds"]["backup_restore"]
+            real["health"].append(health_with_drill.json())
             async with sessions.begin() as session:
                 session.add_all(
                     ManualMeasurement(metric="weight", value=value, measured_at=AT)
