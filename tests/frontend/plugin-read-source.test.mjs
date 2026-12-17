@@ -111,7 +111,7 @@ for (const lang of ['en', 'tr']) {
     assert.ok(text.includes(lang === 'en' ? 'Approve the source URL separately' : 'kaynak adresini ayrıca onaylayın'));
     assert.ok(text.includes(lang === 'en' ? 'enter its bearer again' : 'anahtarı da yeniden girin'));
     assert.ok(text.includes(lang === 'en' ? 'send the data they return to OpenAI' : 'döndürdükleri verileri OpenAI’ye gönderir'));
-    assert.ok(!text.includes(original));
+    assert.doesNotMatch(text, /source\.example/);
   });
 }
 

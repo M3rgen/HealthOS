@@ -24,7 +24,6 @@ timeout is retried, once, exclusively after the active peers drain.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import signal
@@ -40,6 +39,11 @@ from time import monotonic, sleep
 from typing import Any, cast
 
 import pytest
+
+# tests/conftest.py registers this module for every run, also for the installer tests on Windows,
+# which has no fcntl. Only the watched children take these locks, and they run on POSIX.
+if sys.platform != "win32":
+    import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "test_daily_determinism_site_map"

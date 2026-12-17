@@ -5,6 +5,7 @@ The separate Compose smoke owns distinct-cluster, isolation and real CLI checks.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -140,6 +141,17 @@ def _observer_host_address(container):
     return gateways[0]
 
 
+def _bind_peer(listener, address):
+    """Listen only where the PostgreSQL container connects, never on every interface."""
+    try:
+        listener.bind((address or "127.0.0.1", 0))
+    except OSError as error:
+        if error.errno != errno.EADDRNOTAVAIL:
+            raise
+        # The address belongs to a Docker VM (macOS), which forwards it to the host's loopback.
+        listener.bind(("127.0.0.1", 0))
+
+
 def _observer_psql(container, psql, env, trusted, address):
     flags = ["-XqAtw", "-c", "SELECT 1"]
     if not container:
@@ -187,7 +199,7 @@ def test_live_observer_verifies_tls_before_password(tmp_path, monkeypatch, peer)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
-        listener.bind(("0.0.0.0" if container else "127.0.0.1", 0))
+        _bind_peer(listener, address)
         listener.listen(1)
         listener.settimeout(10)
         connection = tmp_path / "observer.json"

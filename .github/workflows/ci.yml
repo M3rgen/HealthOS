@@ -497,8 +497,9 @@ jobs:
   browser:
     # Playwright checks in tests/browser against a Vite preview of the built frontend.
     # The document policy check serves the real dashboard and Umay socket on loopback.
+    # 80 of the 91 checks took 40 minutes on a hosted runner (software WebGL, 17 December 2026).
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: frontend

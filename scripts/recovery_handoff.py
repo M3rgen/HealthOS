@@ -168,7 +168,7 @@ def _selectors(raw: bytes, *, backup: bool = False) -> dict[str, str]:
             raise ValueError("redirected database setting")
         elif value[:1] in ("'", '"'):
             # No multiline value can disguise a later Compose selector.
-            if re.fullmatch(r"""(['"])(?:\\.|(?!\1).)*\1\s*(?:#.*)?""", value) is None:
+            if re.fullmatch(r"""(['"])(?:\\.|(?!\1)[^\\\n])*\1\s*(?:#.*)?""", value) is None:
                 raise ValueError("nonliteral installer setting")
     return result
 

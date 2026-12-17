@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import recovery_drill_status as status
+from scripts import recovery_handoff as handoff
 from scripts import restore_archive as restore
 from scripts.backup_files import inventory_path
 from scripts.recovery_resources import Attempt, Journals, Plan, RecoveryError
@@ -135,6 +136,24 @@ def test_host_configuration_ignores_live_dotenv_and_other_settings(recovery, mon
     paths = restore.HostPaths.resolve(args)
     assert paths.backups == paths.installation / "safe # directory"
     assert paths.status == paths.installation / "reports"
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_quoted_setting_is_read_one_way_and_in_linear_time(quote):
+    escapes = "\\a" * 50_000
+    with pytest.raises(ValueError, match="invalid backup path setting"):
+        restore._config_value(quote + escapes)
+    with pytest.raises(ValueError, match="nonliteral installer setting"):
+        handoff._selectors(f"NOTE={quote}{escapes}".encode())
+    assert restore._config_value(quote + escapes + quote + " # note") == escapes
+    handoff._selectors(f"NOTE={quote}{escapes}{quote} # note".encode())  # admitted
+    # Compose reads the last quote as escaped and continues on the next line.
+    with pytest.raises(ValueError, match="invalid backup path setting"):
+        restore._config_value(f"{quote}folder\\{quote}")
+    with pytest.raises(ValueError, match="nonliteral installer setting"):
+        handoff._selectors(f"NOTE={quote}folder\\{quote}".encode())
+    assert restore._config_value(f"{quote}a\\{quote}b{quote}") == f"a{quote}b"
 
 
 @pytest.mark.parametrize(

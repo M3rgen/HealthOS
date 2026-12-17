@@ -4,6 +4,8 @@ their version, and runner images pinned on purpose instead of *-latest."""
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -64,3 +66,19 @@ def test_docker_install_job_covers_full_mode_without_google():
     modes = {(entry["mode"], entry["sources"]) for entry in include}
     assert ("trial", "none") in modes
     assert any(mode == "full" and "google" not in sources for mode, sources in modes)
+
+
+def test_the_suite_configures_without_the_unix_only_modules():
+    """installer_hosts runs on Windows, where tests/conftest.py must load without these."""
+    code = (
+        "import sys, pytest, asyncio, subprocess, tempfile, sqlalchemy.ext.asyncio\n"
+        "for name in ('fcntl', 'grp', 'pwd', 'resource', 'termios'):\n"
+        "    sys.modules[name] = None\n"
+        "sys.platform = 'win32'\n"
+        "sys.path[:0] = ['tests', '.']\n"
+        "import test_daily_determinism_site_map\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=50
+    )
+    assert result.returncode == 0, result.stderr

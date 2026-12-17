@@ -270,6 +270,9 @@ def test_exception_without_a_reason_is_refused(tmp_path, entry):
         codeql.main(["gate", str(tmp_path), write_exceptions(tmp_path, [entry])])
 
 
-def test_the_repository_starts_with_no_exceptions():
+def test_the_accepted_findings_are_exactly_these():
     # Accepting a finding is the maintainer's decision, one reviewed line at a time.
-    assert codeql.load_exceptions(codeql.DEFAULT_EXCEPTIONS) == set()
+    # Every accepted finding, each a maintainer decision with its reason in the file.
+    assert codeql.load_exceptions(codeql.DEFAULT_EXCEPTIONS) == {
+        ("py/bind-socket-all-network-interfaces", "scripts/recovery_handoff.py")
+    }

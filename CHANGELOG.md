@@ -52,6 +52,9 @@ interim number and its changes are listed here. Upgrading from v0.3.0 runs migra
   read took 483 s and 471 s (before: 33 s and 3.1 s). The chat gives up after 600 s without a
   message during a turn, and such a read sends none, so on a slower machine with dense data a
   question over a long period can fail. Ask about shorter periods. An optimisation is planned.
+- Restore and recovery read a quoted `.env` value in linear time and one way only. A crafted line
+  of repeated backslashes could stall them, and a value whose last quote is escaped, which Compose
+  continues on the next line, was accepted; it is refused now (CodeQL `py/redos`).
 - The installers say more on an existing installation. A failed `docker compose up` names
   `docker compose logs migrate` (the migration runs before the app) and then the app's log. A
   checkout whose version differs from the installer's is built as it is and its code is not

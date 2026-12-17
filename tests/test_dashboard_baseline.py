@@ -521,8 +521,9 @@ async def test_checked_garmin_band_omits_budget_cut_google_resting_history(
     }
 
 
-# 34,200 one-minute step intervals: about 11 s on the test engine, about a minute on PostgreSQL.
-@pytest.mark.timeout(300)
+# 34,200 one-minute step intervals: about 11 s on the test engine; on PostgreSQL about 40 s, 100 s
+# with coverage, and more than 300 s in a hosted CI shard that shares four cores.
+@pytest.mark.timeout(600)
 async def test_checked_garmin_steps_band_survives_dense_google_history(sessions, baseline_client):
     baseline_client._transport.app.state.settings = Settings(
         _env_file=None,

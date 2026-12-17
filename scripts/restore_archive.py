@@ -276,7 +276,7 @@ def _newest(directory: int) -> tuple[str, os.stat_result]:
 def _config_value(raw: str) -> str:
     if raw[:1] not in ("'", '"'):
         return re.split(r"\s+#", raw, maxsplit=1)[0].strip()
-    match = re.match(r"""(['"])((?:\\.|(?!\1).)*)\1\s*(?:#.*)?$""", raw)
+    match = re.match(r"""(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*(?:#.*)?$""", raw)
     if match is None:
         raise ValueError("invalid backup path setting")
     return match[2].replace("\\" + match[1], match[1])

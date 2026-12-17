@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "rule": "py/bind-socket-all-network-interfaces",
+    "path": "scripts/recovery_handoff.py",
+    "reason": "Before a restore, ports_available checks that the ports Compose is about to publish are free. A port published without an address is taken on every interface, so the check binds the same address, then closes the socket at once; it never listens, accepts or reads. Judged acceptable by the maintainer on 17 December 2026."
+  }
+]
