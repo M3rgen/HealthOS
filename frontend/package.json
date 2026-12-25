@@ -20,7 +20,7 @@
     "maplibre-gl": "6.18.0",
     "marked": "18.3.0",
     "pmtiles": "4.5.0",
-    "three": "0.186.1"
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
