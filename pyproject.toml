@@ -35,7 +35,7 @@ dev = [
   "pyright[nodejs]>=1.1.414,<1.2",
   "pytest-asyncio>=1.5.0,<2",
   "respx>=0.22,<1",
-  "ruff>=0.11,<1",
+  "ruff>=0.17.8,<1",
   "time-machine==2.16.0",
 ]
 
