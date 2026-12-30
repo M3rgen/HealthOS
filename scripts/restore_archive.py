@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import io
 import json
@@ -19,6 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from select import select
 from time import monotonic, sleep
@@ -27,6 +29,27 @@ from typing import BinaryIO
 from . import plugin_volume_backup as plugin_backup
 from . import recovery_handoff as handoff
 from .backup_files import CHUNK_SIZE, INVENTORY_LIMIT, MAX_SYSTEM_ID, inventory_path, read_inventory
+from .recovery_causes import (
+    AUTOVACUUM_OFF,
+    CANCELLED,
+    CERTIFICATE,
+    COMPARE_ANSWER,
+    COMPARE_FILE,
+    COMPARE_INTERRUPTED,
+    COMPARE_LOCK,
+    COMPARE_STATES,
+    CONNECTION_CHECK,
+    NO_PSQL,
+    SAME_SERVER,
+    UNKNOWN,
+    UNKNOWN_REVISION,
+    WRONG_SCHEMA,
+    Cause,
+    StepErrors,
+    comparison_failure,
+    comparison_timeout,
+    docker_failure,
+)
 from .recovery_drill_status import (
     DRILL_FILE,
     DrillAttempt,
@@ -38,6 +61,20 @@ from .recovery_drill_status import (
     record_drill,
 )
 from .recovery_handoff import ERRORS, cold_check
+from .recovery_limits import (
+    FACTOR_OPTION,
+    GIB,
+    MAX_FACTOR,
+    SPOOL_HINT,
+    STEPS,
+    Explained,
+    SpaceShort,
+    StepLimit,
+    StepTimeout,
+    VerifyErrors,
+    explain,
+    step_limit,
+)
 from .recovery_resources import (
     DIRECTORY_FLAGS,
     HELPER,
@@ -45,6 +82,7 @@ from .recovery_resources import (
     PGDATA,
     PROJECT_LABEL,
     Attempt,
+    ChildFailed,
     Engine,
     Journals,
     Plan,
@@ -52,20 +90,29 @@ from .recovery_resources import (
     child_env,
     directory_lock,
     docker_engine,
+    line_sink,
     state_root,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-GIB = 1024**3
 MAX_DUMP = 1024 * GIB
 MAX_DATABASE = 16 * MAX_DUMP
 HEADROOM = 2 * GIB
-IO_TIMEOUT = 3600
-CONNECT_TIMEOUT = 90
+# The process limit of a query sits above the server's own statement_timeout.
+SQL_GRACE = 10
+# Seconds for the server to act on a changed settings file; it takes far less than one.
+RELOAD_WAIT = 90
+# A disk on Linux, where /tmp is often a small memory filesystem.
+DISK_TMP = Path("/var/tmp")
 DATABASE = "health"
 RUNTIME_ROLE = "healthos_app"
 PYTHON = "/app/.venv/bin/python"
 PASSWORD_FILE = "/var/run/postgresql/recovery-password"
+# The recovery's PostgreSQL reads its settings here, in the memory of its own container. It keeps
+# automatic vacuum off: a worker on a newly loaded table holds a lock that migrations do not wait
+# for. The data volume never holds this, so any server started on it later has automatic vacuum.
+SERVER_CONFIG = "/tmp/recovery.conf"
+INSTALLED_CONFIG = f"include '{PGDATA}/postgresql.conf'"
 DUMP_NAME = re.compile(r"health-([0-9]{8}T[0-9]{6}Z)(?:-[0-9a-f]{32})?\.dump(?:\.(age|gpg))?")
 SUPPORTED = (".dump", ".dump.age", ".dump.gpg")
 # `healthos verify` stdout (app/cli/archive_commands.py): its summary line; when there is a
@@ -160,6 +207,7 @@ SELECT EXISTS (SELECT FROM public.plugin_applied_revisions)
     );
 """
 BOOTSTRAP = (
+    f"printf '%s\\n' \"{INSTALLED_CONFIG}\" 'autovacuum = off' > {SERVER_CONFIG}; "
     "for i in $(seq 1 90); do "
     '[ ! -s "$POSTGRES_PASSWORD_FILE" ] || exec /usr/local/bin/docker-entrypoint.sh "$@"; '
     "sleep 1; done; exit 1"
@@ -202,11 +250,27 @@ class Interrupted(RecoveryError):
 
 
 @contextmanager
-def stage(reason: str) -> Iterator[None]:
+def stage(reason: str, *, late: str | None = None) -> Iterator[None]:
+    """Give a failure its public reason, and ``late`` to a time limit that says nothing about
+    what ``reason`` blames."""
     try:
         yield
+    except (StepTimeout, subprocess.TimeoutExpired) as exc:
+        raise RecoveryError(late or reason) from exc
     except ERRORS as exc:
         raise RecoveryError(reason) from exc
+
+
+@contextmanager
+def named_errors(step: str) -> Iterator[StepErrors]:
+    """Name the cause of a child that failed; the original holds the child's own output."""
+    errors = StepErrors(step)
+    try:
+        yield errors
+    except ChildFailed as exc:
+        raise errors.explained(exc.returncode) from None
+    except subprocess.CalledProcessError:
+        raise docker_failure(step) from None
 
 
 @contextmanager
@@ -303,6 +367,20 @@ def _host_config(path: Path, *, optional: bool) -> dict[str, str]:
     return settings
 
 
+def default_spool() -> Path:
+    """The directory an explicit TMPDIR selects, else /var/tmp rather than /tmp.
+
+    The spool never has a name there: TemporaryFile makes it private and unlinked.
+    """
+    selected = tempfile.gettempdir()
+    chosen = (os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP"))
+    if selected not in {os.path.abspath(value) for value in chosen if value} and (
+        DISK_TMP.is_dir() and os.access(DISK_TMP, os.W_OK | os.X_OK)
+    ):
+        return DISK_TMP
+    return Path(selected)
+
+
 @dataclass(frozen=True)
 class HostPaths:
     installation: Path
@@ -330,7 +408,7 @@ class HostPaths:
             raise ValueError("recovery state overlaps installation files")
         if status.is_relative_to(backups) or backups.is_relative_to(status):
             raise ValueError("backup and app-readable directories overlap")
-        return cls(install, backups, status, args.spool_dir or Path(tempfile.gettempdir()), state)
+        return cls(install, backups, status, args.spool_dir or default_spool(), state)
 
 
 @dataclass
@@ -339,6 +417,7 @@ class Backup:
     name: str
     archive: BinaryIO
     key: BinaryIO | None
+    factor: int = 1
 
     @property
     def method(self) -> str:
@@ -403,12 +482,14 @@ def open_backup(stack: ExitStack, paths: HostPaths, args: argparse.Namespace) ->
     if key_path is not None:
         parent = stack.enter_context(_directory(key_path.parent.resolve(strict=True)))
         key = stack.enter_context(_regular(parent, key_path.name, private=True))
-    return Backup(directory, name, archive, key)
+    return Backup(directory, name, archive, key, args.time_limit_factor)
 
 
 @contextmanager
-def _child(argv: list[str], env: dict[str, str], **kwargs) -> Iterator[subprocess.Popen]:
-    with subprocess.Popen(argv, env=env, stderr=subprocess.DEVNULL, **kwargs) as process:
+def _child(
+    argv: list[str], env: dict[str, str], *, stderr: int = subprocess.DEVNULL, **kwargs
+) -> Iterator[subprocess.Popen]:
+    with subprocess.Popen(argv, env=env, stderr=stderr, **kwargs) as process:
         try:
             yield process
         finally:
@@ -429,16 +510,18 @@ def _plaintext(backup: Backup, source: BinaryIO) -> Iterator[Iterator[bytes]]:
     with _child(command, env, stdin=source, stdout=subprocess.PIPE, pass_fds=fds) as process:
         if process.stdout is None:
             raise ValueError("decryptor pipe unavailable")
-        yield _chunks(process.stdout, monotonic() + IO_TIMEOUT)
+        size = os.fstat(source.fileno()).st_size
+        yield _chunks(process.stdout, step_limit("decrypt", size, backup.factor))
         if process.wait(timeout=10) != 0:
             raise ValueError("decryptor failed")
 
 
-def _chunks(stream: BinaryIO, deadline: float) -> Iterator[bytes]:
+def _chunks(stream: BinaryIO, limit: StepLimit) -> Iterator[bytes]:
+    deadline = monotonic() + limit.seconds
     while True:
         seconds = deadline - monotonic()
         if seconds <= 0 or not select([stream], [], [], seconds)[0]:
-            raise TimeoutError("recovery stream timed out")
+            raise StepTimeout(limit)
         chunk = os.read(stream.fileno(), CHUNK_SIZE)
         if not chunk:
             return
@@ -446,7 +529,7 @@ def _chunks(stream: BinaryIO, deadline: float) -> Iterator[bytes]:
 
 
 def checked_inventory(backup: Backup, args: argparse.Namespace) -> dict | None:
-    with stage("inventory_invalid"), ExitStack() as stack:
+    with stage("inventory_invalid", late="decrypt_failed"), ExitStack() as stack:
         source = backup.open_inventory()
         if source is None:
             return None
@@ -479,6 +562,10 @@ def checked_inventory(backup: Backup, args: argparse.Namespace) -> dict | None:
 class Capacity:
     dump: int
     database: int
+    factor: int = 1
+
+    def limit(self, step: str) -> StepLimit:
+        return step_limit(step, self.database, self.factor)
 
     @property
     def pg(self) -> int:
@@ -503,19 +590,47 @@ def _legacy_size(backup: Backup) -> int:
         return size
 
 
-def capacity_for(backup: Backup, inventory: dict | None, estimate: int) -> Capacity:
+def capacity_for(
+    backup: Backup, inventory: dict | None, estimate: int, factor: int = 1
+) -> Capacity:
     size = inventory["dump_bytes"] if inventory else _legacy_size(backup)
     database = inventory["source_database_bytes"] if inventory else max(4 * size, GIB, estimate)
     if not 0 < size <= MAX_DUMP or not 0 < database <= MAX_DATABASE:
         raise RecoveryError("space_failed")
-    return Capacity(size, database)
+    return Capacity(size, database, factor)
 
 
 def host_space(spool: BinaryIO, minimum: int) -> None:
     with stage("space_failed"):
         space = os.fstatvfs(spool.fileno())
-        if space.f_bavail * space.f_frsize < minimum:
-            raise ValueError("insufficient spool space")
+        free = space.f_bavail * space.f_frsize
+        if free < minimum:
+            raise SpaceShort(minimum, free)
+
+
+def docker_space(free: int, minimum: int) -> None:
+    with stage("space_failed"):
+        if free < minimum:
+            raise SpaceShort(minimum, free, docker=True)
+
+
+@contextmanager
+def _spool_file(directory: Path, *, buffering: int = -1) -> Iterator[BinaryIO]:
+    try:
+        spool = tempfile.TemporaryFile(dir=directory, buffering=buffering)
+    except OSError as exc:
+        path = shlex.quote(str(directory))
+        raise RecoveryError("space_failed") from Explained(
+            f"Spool directory {path} could not be used ({_errno_name(exc)}) / "
+            f"Geçici dosya klasörü {path} kullanılamadı ({_errno_name(exc)})",
+            SPOOL_HINT,
+        )
+    with spool:
+        yield spool
+
+
+def _errno_name(exc: OSError) -> str:
+    return errno.errorcode.get(exc.errno or 0, "OSError")
 
 
 def spool_dump(backup: Backup, spool: BinaryIO, capacity: Capacity, inventory: dict | None) -> None:
@@ -556,12 +671,14 @@ class Job:
     arguments: tuple[str, ...] = ()
     environment: dict[str, str] | None = None
     user: str = "10001:10001"
+    limit: StepLimit | None = None
 
 
 class Target:
-    def __init__(self, engine: Engine, attempt: Attempt) -> None:
+    def __init__(self, engine: Engine, attempt: Attempt, factor: int = 1) -> None:
         self.engine = engine
         self.attempt = attempt
+        self.factor = factor
         self.plan = attempt.plan
         self.identity: tuple[str, str, str] | None = None
 
@@ -573,25 +690,41 @@ class Target:
         ]
 
     def _create(self, role: str, command: list[str], *, env: dict[str, str] | None = None) -> str:
+        limit = step_limit("create", factor=self.factor)
         with _creation_receipt():
             self.attempt.begin(role)
+            argv = self.engine.argv(*command)
             # If the wrapper is killed, the Docker client holds this lock
             # until it finishes. A later wrapper cannot race the pending create.
-            output = (
-                subprocess.run(
-                    self.engine.argv(*command),
-                    env=self.engine.env | (env or {}),
-                    pass_fds=(self.attempt.journals.fd,),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    check=True,
-                    timeout=60,
+            try:
+                output = (
+                    subprocess.run(
+                        argv,
+                        env=self.engine.env | (env or {}),
+                        pass_fds=(self.attempt.journals.fd,),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        check=True,
+                        timeout=limit.seconds,
+                    )
+                    .stdout.decode("ascii")
+                    .strip()
                 )
-                .stdout.decode("ascii")
-                .strip()
+            except subprocess.TimeoutExpired:
+                # The client is gone; Docker may still finish. Known before any signal unwinds.
+                self.attempt.unsettled.add(role)
+            else:
+                return self.attempt.accept(self.engine, role, output).id
+        name = self.plan.name(role)
+        if self.attempt.settle(self.engine, role):
+            note = f"{name} appeared late and was removed / {name} sonradan oluştu ve silindi"
+        else:
+            note = (
+                f"{name} was not seen; check Docker for it / "
+                f"{name} görülmedi; Docker'da olup olmadığına bakın"
             )
-            return self.attempt.accept(self.engine, role, output).id
+        raise StepTimeout(limit, note)
 
     def reserve(self) -> None:
         self._container(Job("reservation", "/bin/false"))
@@ -670,7 +803,13 @@ class Target:
             env=job.environment,
         )
 
-    def job(self, job: Job, *, stdin: BinaryIO | int = subprocess.DEVNULL) -> bytes:
+    def job(
+        self,
+        job: Job,
+        *,
+        stdin: BinaryIO | int = subprocess.DEVNULL,
+        errors: Callable[[bytes], None] | None = None,
+    ) -> bytes:
         cold = isinstance(self.attempt, handoff.ColdAttempt)
         data = None
         launch = job
@@ -691,16 +830,20 @@ class Target:
         self.attempt.check(self.engine, job.role, identifier)
         if cold:
             self._check_cold_job(identifier, launch, job.environment or {})
-        source = {"stdin": stdin} if data is None else {"data": data}
-        return self.engine.run(
-            "container",
-            "start",
-            "--attach",
-            "--interactive",
-            identifier,
-            timeout=IO_TIMEOUT,
-            **source,
-        )
+        options = {"stdin": stdin} if data is None else {"data": data}
+        if errors is not None:
+            options["errors"] = errors
+        limit = job.limit or step_limit("helper", factor=self.factor)
+        with limit.enforce():
+            return self.engine.run(
+                "container",
+                "start",
+                "--attach",
+                "--interactive",
+                identifier,
+                timeout=limit.seconds,
+                **options,
+            )
 
     def _check_cold_job(self, identifier: str, job: Job, private_env: dict[str, str]) -> None:
         config = self.engine.inspect("container", identifier)["Config"]
@@ -723,6 +866,8 @@ class Target:
                     "entrypoint": ["/bin/sh", "-ec", BOOTSTRAP.replace("$", "$$"), "recovery"],
                     "command": [
                         "postgres",
+                        "-c",
+                        "config_file=" + SERVER_CONFIG,
                         "-c",
                         "listen_addresses=127.0.0.1",
                         "-c",
@@ -806,7 +951,8 @@ class Target:
                 secret.write(data)
                 secret.seek(0)
                 self.exec("/bin/sh", "-ec", INSTALL_PASSWORD, stdin=secret)
-        deadline = monotonic() + CONNECT_TIMEOUT
+        limit = StepLimit("ready", STEPS["ready"].base, adjustable=False)
+        deadline = monotonic() + limit.seconds
         while monotonic() < deadline:
             try:
                 # The entrypoint's temporary initdb server has no TCP listener.
@@ -820,7 +966,7 @@ class Target:
             except subprocess.CalledProcessError:
                 pass
             sleep(0.5)
-        raise ValueError("PostgreSQL readiness timeout")
+        raise StepTimeout(limit)
 
     def check(self) -> str:
         identifier = self.attempt.get("postgres").id
@@ -834,35 +980,86 @@ class Target:
         return identifier
 
     def exec(
-        self, *args: str, stdin: BinaryIO | int = subprocess.DEVNULL, checked: bool = False
+        self,
+        *args: str,
+        stdin: BinaryIO | int = subprocess.DEVNULL,
+        checked: bool = False,
+        errors: Callable[[bytes], None] | None = None,
     ) -> bytes:
         # _physical does a direct exec after the same ownership check, without recursion.
         target = self.attempt.get("postgres").id if checked else self.check()
-        return self.engine.run("exec", "-i", target, *args, stdin=stdin, timeout=IO_TIMEOUT)
-
-    def sql(self, sql: str, *, checked: bool = False) -> str:
-        identifier = self.attempt.get("postgres").id if checked else self.check()
-        return (
-            self.engine.run(
+        limit = step_limit("helper", factor=self.factor)
+        with limit.enforce():
+            return self.engine.run(
                 "exec",
                 "-i",
-                "-e",
-                "PGOPTIONS=-c search_path=pg_catalog "
-                "-c statement_timeout=900000 -c lock_timeout=15000",
-                identifier,
-                "/usr/local/bin/psql",
-                "-XqAt",
-                *SOCKET_OPTIONS,
-                "--set",
-                "ON_ERROR_STOP=1",
-                "--file",
-                "-",
-                data=sql.encode(),
-                timeout=910,
+                target,
+                *args,
+                stdin=stdin,
+                timeout=limit.seconds,
+                **({} if errors is None else {"errors": errors}),
             )
-            .decode()
-            .strip()
-        )
+
+    def analyze(self, capacity: Capacity) -> None:
+        """Collect planner statistics: pg_restore of PostgreSQL 17 brings none, and without them
+        `healthos verify` runs with plans for almost empty tables."""
+        with stage("analyze_failed"), named_errors("analyze") as errors:
+            self.sql("ANALYZE;", limit=capacity.limit("analyze"), errors=errors.add)
+
+    def resume_autovacuum(self) -> None:
+        """Turn automatic vacuum on again in the running server; a retained copy keeps it."""
+        with stage("target_changed"):
+            settings = f"printf '%s\\n' \"{INSTALLED_CONFIG}\" > {SERVER_CONFIG}"
+            try:
+                self.exec("/bin/sh", "-ec", settings)
+                self.sql("SELECT pg_reload_conf();")
+                deadline = monotonic() + RELOAD_WAIT
+                # The server reads the file on its own time; a new session shows what it has read.
+                while self.sql("SHOW autovacuum;") != "on":
+                    if monotonic() >= deadline:
+                        raise TimeoutError
+                    sleep(0.5)
+            except ERRORS as exc:
+                raise AUTOVACUUM_OFF.explained() from exc
+
+    def sql(
+        self,
+        sql: str,
+        *,
+        checked: bool = False,
+        limit: StepLimit | None = None,
+        errors: Callable[[bytes], None] | None = None,
+    ) -> str:
+        identifier = self.attempt.get("postgres").id if checked else self.check()
+        limit = limit or step_limit("query", factor=self.factor)
+        started = monotonic()
+        try:
+            with limit.enforce():
+                output = self.engine.run(
+                    "exec",
+                    "-i",
+                    "-e",
+                    "PGOPTIONS=-c search_path=pg_catalog "
+                    f"-c statement_timeout={limit.seconds * 1000} -c lock_timeout=15000",
+                    identifier,
+                    "/usr/local/bin/psql",
+                    "-XqAt",
+                    *SOCKET_OPTIONS,
+                    "--set",
+                    "ON_ERROR_STOP=1",
+                    *(() if errors is None else ("--set", "VERBOSITY=sqlstate")),
+                    "--file",
+                    "-",
+                    data=sql.encode(),
+                    timeout=limit.seconds + SQL_GRACE,
+                    **({} if errors is None else {"errors": errors}),
+                )
+        except subprocess.CalledProcessError:
+            # psql exits alike for every error; only a cancelled statement takes this long.
+            if monotonic() - started >= limit.seconds:
+                raise StepTimeout(limit) from None
+            raise
+        return output.decode().strip()
 
     def _physical(self, *, checked: bool = False) -> tuple[str, str, str] | None:
         fields = self.sql(PHYSICAL_SQL, checked=checked).split("|")
@@ -898,9 +1095,12 @@ class Target:
     def restore(self, spool: BinaryIO, capacity: Capacity, inventory: dict | None) -> None:
         with stage("restore_failed"):
             if inventory is not None:
-                with stage("inventory_invalid"):
+                with stage("inventory_invalid", late="restore_failed"):
                     # With no --dbname, -l only reads the archive's TOC.
-                    listing = self.exec("/usr/local/bin/pg_restore", "--list", stdin=spool)
+                    with named_errors("listing") as errors:
+                        listing = self.exec(
+                            "/usr/local/bin/pg_restore", "--list", stdin=spool, errors=errors.add
+                        )
                     validate_archive_database(listing, inventory["source_database_name"])
                     spool.seek(0)
             self._load(spool, capacity)
@@ -909,8 +1109,7 @@ class Target:
         available = self.disk_space()
         minimum = capacity.total(capacity.dump)
         host_space(spool, minimum)
-        if available < minimum:
-            raise RecoveryError("space_failed")
+        docker_space(available, minimum)
         identifier = self.check()
         command = self.engine.argv(
             "exec",
@@ -922,36 +1121,45 @@ class Target:
             *SOCKET_OPTIONS,
             *RESTORE_FLAGS,
         )
-        with _child(command, self.engine.env, stdin=spool, stdout=subprocess.DEVNULL) as process:
+        with (
+            named_errors("restore") as errors,
+            line_sink(errors.add) as sink,
+            _child(
+                command, self.engine.env, stdin=spool, stdout=subprocess.DEVNULL, stderr=sink
+            ) as process,
+        ):
             try:
                 self._monitor(process, spool, capacity, available)
             except BaseException:
                 # A Docker CLI exit does not necessarily terminate its exec'd
-                # client. Stop this owned server so an open transaction rolls back.
-                self.attempt.check(self.engine, "postgres", identifier)
-                self.engine.run("container", "stop", "--time", "5", identifier)
+                # client. Stop this owned server so an open transaction rolls back. If that
+                # fails too, the first failure is still the one to report: both callers stop
+                # or remove the server afterwards and name what they could not.
+                with suppress(*ERRORS):
+                    self.attempt.check(self.engine, "postgres", identifier)
+                    self.engine.run("container", "stop", "--time", "5", identifier)
                 raise
 
     def _monitor(
         self, process: subprocess.Popen, spool: BinaryIO, capacity: Capacity, available: int
     ) -> None:
-        until = monotonic() + IO_TIMEOUT
+        limit = capacity.limit("restore")
+        until = monotonic() + limit.seconds
         while True:
             try:
                 code = process.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 code = None
             if code:
-                raise ValueError("restore exited unsuccessfully")
+                raise ChildFailed(code, "pg_restore")
             free = self.disk_space()
             needed = capacity.total(capacity.dump, loaded=max(0, available - free))
             host_space(spool, needed)
-            if free < needed:
-                raise RecoveryError("space_failed")
+            docker_space(free, needed)
             if code == 0:
                 return
             if monotonic() >= until:
-                raise TimeoutError("restore deadline")
+                raise StepTimeout(limit)
 
 
 def validate_archive_database(listing: bytes, expected: str) -> None:
@@ -1009,7 +1217,8 @@ def read_snapshot(query: Callable[[str], str]) -> tuple[list[dict], list[str]]:
 def check_snapshot(
     query: Callable[[str], str], inventory: dict | None
 ) -> tuple[list[dict], list[str]]:
-    with stage("inventory_invalid" if inventory is not None else "counts_failed"):
+    reason = "inventory_invalid" if inventory is not None else "counts_failed"
+    with stage(reason, late="counts_timeout"):
         actual = read_snapshot(query)
         if inventory is not None and actual != (inventory["tables"], inventory["alembic_heads"]):
             raise ValueError("restored snapshot differs")
@@ -1020,11 +1229,13 @@ def _inspect_release(target: Target, stamps: list[str]) -> tuple[list[str], set[
     with stage("migrate_failed"), tempfile.TemporaryFile() as revisions:
         revisions.write(json.dumps(stamps).encode())
         revisions.seek(0)
-        heads, tables, unknown = json.loads(
-            target.job(Job("release", PYTHON, ("-c", RELEASE_PROBE)), stdin=revisions)
-        )
+        with named_errors("release") as errors:
+            output = target.job(
+                Job("release", PYTHON, ("-c", RELEASE_PROBE)), stdin=revisions, errors=errors.add
+            )
+        heads, tables, unknown = json.loads(output)
         if not heads or unknown:
-            raise ValueError("incompatible archive revision")
+            raise UNKNOWN_REVISION.explained()
         return heads, set(tables)
 
 
@@ -1081,15 +1292,33 @@ def unreproducible_count(output: bytes) -> int | None:
     return sum(counts)
 
 
-def verify_core(target: Target, revisions: list[str], credentials: Credentials) -> int | None:
+def verify_report(output: bytes, errors: VerifyErrors, code: int) -> list[str]:
+    """What a failed `healthos verify` may show: its count lines and the names of its errors."""
+    lines = [f"Archive verification report, exit {code} / Arşiv doğrulama özeti, çıkış {code}"]
+    for line in output.decode("utf-8", "replace").splitlines():
+        # Both patterns match whole lines of fixed words and bounded numbers.
+        if VERIFY_SUMMARY.fullmatch(line) or VERIFY_FAMILY.fullmatch(line):
+            lines.append(line)
+        elif line and line not in (VERIFY_NOTE, VERIFY_UNTRIED_NOTE):
+            errors.unknown += 1
+    return lines + errors.lines()
+
+
+def verify_core(
+    target: Target,
+    revisions: list[str],
+    credentials: Credentials,
+    capacity: Capacity | None = None,
+) -> int | None:
     """Check the restored core; returns `healthos verify`'s not reproducible count (or None)."""
+    capacity = capacity or Capacity(0, 0)
     heads, expected = _inspect_release(target, revisions)
     role_env = {
         "POSTGRES_APP_USER": credentials.runtime_role,
         "POSTGRES_APP_PASSWORD": credentials.runtime,
     }
     provision = credentials.environment(provision=True) | role_env | {"PGHOSTADDR": "127.0.0.1"}
-    with stage("role_failed"):
+    with stage("role_failed"), named_errors("role-check") as errors:
         check_env = role_env | {"DATABASE_URL": "postgresql://health@127.0.0.1:5432/health"}
         target.job(
             Job(
@@ -1097,19 +1326,30 @@ def verify_core(target: Target, revisions: list[str], credentials: Credentials) 
                 PYTHON,
                 ("-m", "scripts.provision_app_role", "--check-only"),
                 check_env,
-            )
+            ),
+            errors=errors.add,
         )
     with stage("migrate_failed"):
-        target.job(
-            Job("migrate", "/app/.venv/bin/alembic", ("upgrade", "head"), credentials.environment())
+        migrate = Job(
+            "migrate",
+            "/app/.venv/bin/alembic",
+            ("upgrade", "head"),
+            credentials.environment(),
+            limit=capacity.limit("migrate"),
         )
+        with named_errors("migrate") as errors:
+            target.job(migrate, errors=errors.add)
         schemas = json.loads(target.sql(RELATIONS_SQL))
         observed = {
             row["name"] for row in schemas if row["schema"] == "public" and row["supported"]
         }
         if not expected <= observed or json.loads(target.sql(REVISION_SQL)) != heads:
-            raise ValueError("restored database differs from release schema")
-    with stage("role_failed"):
+            raise WRONG_SCHEMA.explained()
+    if sorted(revisions) != heads:
+        # What the migrations rewrote, filled or created has old statistics or none.
+        target.analyze(capacity)
+    target.resume_autovacuum()
+    with stage("role_failed"), named_errors("role") as errors:
         target.job(
             Job(
                 "role",
@@ -1117,17 +1357,28 @@ def verify_core(target: Target, revisions: list[str], credentials: Credentials) 
                 ("-m", "scripts.provision_app_role", "--plugin-credential", HELPER + "/connection"),
                 provision,
                 "10002:10002",
-            )
+            ),
+            errors=errors.add,
         )
     with stage("verify_failed"):
-        output = target.job(
-            Job(
-                "verify",
-                "/app/.venv/bin/healthos",
-                ("verify",),
-                credentials.environment(runtime=True),
-            )
+        found = VerifyErrors()
+        job = Job(
+            "verify",
+            "/app/.venv/bin/healthos",
+            ("verify",),
+            credentials.environment(runtime=True),
+            limit=capacity.limit("verify"),
         )
+        try:
+            output = target.job(job, errors=found.add)
+        except ChildFailed as exc:
+            if found.docker:
+                raise docker_failure("verify") from None
+            report = verify_report(exc.stdout or b"", found, exc.returncode)
+            # Without the original: it holds the child's own output.
+            raise Explained(*report) from None
+        except subprocess.CalledProcessError:
+            raise docker_failure("verify") from None
     return unreproducible_count(output)
 
 
@@ -1138,6 +1389,7 @@ class Summary:
     snapshot: tuple[list[dict], list[str]] | None = None
     plugin: str = "not checked / denetlenmedi"
     timings: list[tuple[str, int]] = field(default_factory=list)
+    compare_limit: StepLimit | None = None
     # From `healthos verify`; printed only when not 0, never part of the drill record.
     unreproducible: int | None = 0
 
@@ -1173,15 +1425,16 @@ def _perform(
             summary.inventory["source_database_name"],
         )
         target.attempt.save()
-    capacity = capacity_for(backup, summary.inventory, args.legacy_database_bytes)
+    capacity = capacity_for(
+        backup, summary.inventory, args.legacy_database_bytes, args.time_limit_factor
+    )
     if credentials is None:
         credentials = Credentials(secrets.token_hex(32), secrets.token_hex(32))
-    with stage("space_failed"), tempfile.TemporaryFile(dir=args.paths.spool, buffering=0) as spool:
+    with stage("space_failed"), _spool_file(args.paths.spool, buffering=0) as spool:
         host_space(spool, capacity.total())
         with stage("target_changed"):
             target.allocate()
-        if target.disk_space(probe=True) < capacity.total():
-            raise RecoveryError("space_failed")
+        docker_space(target.disk_space(probe=True), capacity.total())
         if cold is not None:
             cold.advance("starting_postgres")
             with stage("restore_failed"):
@@ -1204,13 +1457,16 @@ def _perform(
             target.restore(spool, capacity, summary.inventory)
             if cold is not None:
                 cold.advance("restore_committed")
+    with summary.measure("Planner statistics / Planlayıcı istatistikleri"):
+        target.analyze(capacity)
     with summary.measure("Snapshot comparison / Anlık görüntü karşılaştırması"):
-        summary.snapshot = check_snapshot(target.sql, summary.inventory)
+        query = partial(target.sql, limit=capacity.limit("snapshot"))
+        summary.snapshot = check_snapshot(query, summary.inventory)
     with summary.measure("Core verification / Çekirdek doğrulaması"):
         if cold is not None:
             cold.revisions = tuple(summary.snapshot[1])
             cold.advance("verifying_core")
-        summary.unreproducible = verify_core(target, summary.snapshot[1], credentials)
+        summary.unreproducible = verify_core(target, summary.snapshot[1], credentials, capacity)
     with stage("verify_failed"):
         plugin = (
             inventory_plugin_companion(backup)
@@ -1227,8 +1483,7 @@ def _perform(
                 cold.plugin = "none_declared"
         elif cold is not None:
             cold.plugin = "not_checked"
-    if args.compare_live is not None:
-        compare_live(args.compare_live, target, summary)
+    summary.compare_limit = capacity.limit("compare")
 
 
 def inventory_plugin_companion(backup: Backup) -> bool:
@@ -1244,7 +1499,7 @@ def inventory_plugin_companion(backup: Backup) -> bool:
     return False
 
 
-def _comparison_env(path: Path) -> dict[str, str]:
+def _comparison_env(path: Path, limit: StepLimit) -> dict[str, str]:
     with (
         _directory(path.parent.resolve(strict=True)) as parent,
         _regular(parent, path.name, private=True) as stream,
@@ -1273,7 +1528,9 @@ def _comparison_env(path: Path) -> dict[str, str]:
         "PGPASSWORD": data["password"],
         "PGCONNECT_TIMEOUT": "5",
         "PGOPTIONS": (
-            "-c statement_timeout=15000 -c lock_timeout=3000 -c default_transaction_read_only=on "
+            f"-c statement_timeout={limit.seconds * 1000} "
+            f"-c lock_timeout={COMPARE_LOCK * 1000} -c default_transaction_read_only=on "
+            f"-c {CONNECTION_CHECK}={COMPARE_CHECK * 1000} "
             "-c search_path=pg_catalog -c row_security=off"
         ),
         "PGPASSFILE": "/dev/null",
@@ -1284,21 +1541,33 @@ def _comparison_env(path: Path) -> dict[str, str]:
     }
 
 
+# Seconds. The psql run may outlast the server's own limit by the first, to connect; the server
+# looks at the second interval whether psql is still there, so that an interrupted drill does not
+# leave the live server counting.
+COMPARE_GRACE, COMPARE_CHECK = 15, 10
 COMPARE_SQL = r"""
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT json_build_array(system_identifier::text, current_database(), oid::text)
 FROM pg_catalog.pg_control_system()
 CROSS JOIN pg_catalog.pg_database WHERE datname=current_database();
-SELECT (system_identifier::text <> :'target' AND NOT
-    (SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls
-     FROM pg_catalog.pg_roles WHERE rolname=current_user)
-    AND NOT EXISTS (
-        SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p')
-        AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
-             OR has_any_column_privilege(c.oid, 'INSERT,UPDATE'))
-    )) AS allowed FROM pg_catalog.pg_control_system()
+SELECT access, access = 'allowed' AS allowed FROM (
+    SELECT CASE
+        WHEN (system_identifier::text <> :'target') IS NOT TRUE THEN 'same-server'
+        WHEN (SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls
+              FROM pg_catalog.pg_roles WHERE rolname=current_user) IS NOT FALSE THEN 'privileged'
+        WHEN EXISTS (
+            SELECT FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            AND c.relkind IN ('r','p')
+            AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                 OR has_any_column_privilege(c.oid, 'INSERT,UPDATE'))
+        ) THEN 'writable'
+        ELSE 'allowed'
+    END AS access FROM pg_catalog.pg_control_system()
+) AS checked
 \gset
+\echo :access
 \if :allowed
 SELECT coalesce(json_agg(r), '[]'::json) FROM (
     SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind,
@@ -1316,48 +1585,119 @@ COMMIT;
 """
 
 
-def compare_live(path: Path, target: Target, summary: Summary) -> None:
+class NoComparison(Exception):
+    def __init__(self, cause: Cause) -> None:
+        super().__init__()
+        self.cause = cause
+
+
+def _live_tables(path: Path, target: str, limit: StepLimit) -> tuple[tuple[str, str], list[dict]]:
+    """The server's identity and row counts, or `NoComparison`; no other word of psql leaves."""
+    try:
+        env = _comparison_env(path, limit)
+    except ERRORS:
+        raise NoComparison(COMPARE_FILE) from None
+    except RuntimeError:  # Path.home() found no directory, so no CA certificate either
+        raise NoComparison(CERTIFICATE) from None
+    argv = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
+    argv += ["-v", "target=" + target, "-f", "-"]
+    longest = limit.seconds + COMPARE_GRACE
+    # Flushed with all that was printed before: what follows can take long and can be killed.
+    print(
+        f"Counting the live rows for at most {longest} s; the result of the drill is recorded / "
+        f"Canlı satırlar sayılıyor, en çok {longest} saniye; tatbikatın sonucu kaydedildi",
+        flush=True,
+    )
+    started = monotonic()
     try:
         # First establish a distinct cluster and a SELECT-only login in the
         # same transaction that will read counts.
-        match = re.fullmatch("[0-9]+", target.identity[0] if target.identity else "")
-        if match is None:
-            raise ValueError("target identity unavailable")
         result = subprocess.run(
-            ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", "target=" + match[0], "-f", "-"],
-            env=_comparison_env(path),
+            argv,
+            env=env,
             input=COMPARE_SQL.encode(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             check=True,
-            timeout=30,
+            timeout=longest,
         )
-        identity, tables = (json.loads(row) for row in result.stdout.splitlines())
-        if identity[0] == match[0] or len(tables) > 4096 or summary.snapshot is None:
-            raise ValueError("comparison unavailable")
+    except subprocess.TimeoutExpired:
+        raise NoComparison(comparison_timeout(limit.seconds)) from None
+    except subprocess.CalledProcessError as exc:
+        cause = comparison_failure(exc.returncode, bool(exc.stdout), exc.stderr or b"")
+        # A query cancelled earlier than its own limit was cancelled by someone else.
+        if cause is CANCELLED and monotonic() - started >= limit.seconds:
+            cause = comparison_timeout(limit.seconds)
+        raise NoComparison(cause) from None
+    except OSError:
+        raise NoComparison(NO_PSQL) from None
+    try:
+        return _read_comparison(result.stdout, target)
+    except (*ERRORS, IndexError):
+        raise NoComparison(COMPARE_ANSWER) from None
+
+
+def _read_comparison(answer: bytes, target: str) -> tuple[tuple[str, str], list[dict]]:
+    # The identity, the access and, where allowed, the counts: these take a line for each table.
+    identity, access, counts = answer.split(b"\n", 2)
+    server, database, _ = json.loads(identity)
+    if server == target:
+        raise NoComparison(SAME_SERVER)
+    if access in COMPARE_STATES:
+        raise NoComparison(COMPARE_STATES[access])
+    tables = json.loads(counts)
+    if access != b"allowed" or not isinstance(tables, list) or len(tables) > 4096:
+        raise ValueError("unexpected answer")
+    return (server, database), tables
+
+
+def compare_live(path: Path, target: Target, summary: Summary, limit: StepLimit) -> None:
+    """Print how the live counts compare; needs the identity of the copy, not the copy itself."""
+    try:
+        match = re.fullmatch("[0-9]+", target.identity[0] if target.identity else "")
+        if match is None or summary.snapshot is None:
+            raise ValueError("target identity or counts unavailable")
+        source, tables = _live_tables(path, match[0], limit)
         same = tables == summary.snapshot[0]
-    except subprocess.CalledProcessError:
-        print(
-            "Live comparison unavailable: server identity or read-only access could not be "
-            "verified / Canlı karşılaştırma yapılamadı: sunucu kimliği veya salt okunur erişim "
-            "doğrulanamadı"
+    except Exception as exc:  # nothing here may end a finished drill
+        cause = (
+            exc.cause
+            if isinstance(exc, NoComparison)
+            else COMPARE_INTERRUPTED
+            if isinstance(exc, Interrupted)
+            else UNKNOWN
         )
-    except ERRORS:
-        print("Live comparison unavailable / Canlı karşılaştırma yapılamadı")
+        print(
+            f"Live comparison unavailable: {cause.english} / "
+            f"Canlı karşılaştırma yapılamadı: {cause.turkish}"
+        )
     else:
         print(
             "Live counts match / Canlı sayılar eşleşiyor"
             if same
             else "Live counts differ / Canlı sayılar farklı"
         )
+        # Never a refusal: a source recovered onto a new server has a new identifier.
+        if summary.inventory and source != (
+            summary.inventory["source_system_identifier"],
+            summary.inventory["source_database_name"],
+        ):
+            print(
+                "Note: this server or database is not the one the backup was made from, or it was "
+                "set up anew since then / Not: bu sunucu ya da veritabanı yedeğin alındığı değil "
+                "ya da o günden beri yeniden kurulmuş"
+            )
 
 
 MESSAGES = {
     "decrypt_failed": "Decryption failed / Şifre çözülemedi",
     "restore_failed": "Restore failed / Geri yükleme başarısız",
+    "analyze_failed": "Planner statistics could not be collected / "
+    "Planlayıcı istatistikleri toplanamadı",
     "inventory_invalid": "Inventory verification failed / Envanter doğrulanamadı",
     "target_changed": "Recovery target could not be established / Kurtarma hedefi doğrulanamadı",
     "space_failed": "Recovery storage check failed / Kurtarma alanı denetimi başarısız",
+    "counts_timeout": "Restored rows were not counted in time / "
+    "Yüklenen satırlar süresinde sayılamadı",
     "counts_failed": "Restored archive could not be identified / Geri yüklenen arşiv tanınamadı",
     "role_failed": "Recovery database roles failed verification / Kurtarma rolleri doğrulanamadı",
     "migrate_failed": "Recovery migration failed / Kurtarma göçü başarısız",
@@ -1365,6 +1705,13 @@ MESSAGES = {
     "cleanup_failed": "Recovery cleanup failed / Kurtarma kaynakları temizlenemedi",
     "interrupted": "Recovery interrupted / Kurtarma yarıda kaldı",
 }
+
+
+def _print_details(exc: BaseException, args: argparse.Namespace) -> None:
+    """Say why on the terminal only: the public status keeps its fixed reason codes."""
+    paths = getattr(args, "paths", None)
+    for line in explain(exc, paths.spool if paths is not None else None):
+        print(line, file=sys.stderr)
 
 
 def _outcome(summary: Summary, duration: int, reason: str | None) -> DrillAttempt:
@@ -1539,18 +1886,31 @@ def _attempt_drill(target: Target, args: argparse.Namespace, backup: Backup) -> 
         _perform(target, backup, args, summary)
     except RecoveryError as exc:
         reason = exc.reason
-    except ERRORS:
+        _print_details(exc, args)
+    except ERRORS as exc:
         reason = "verify_failed"
+        _print_details(exc, args)
     attempt.retained = attempt.plan.keep and reason is None
     if not attempt.retained:
         try:
             attempt.cleanup(target.engine)
-        except (RecoveryError, *ERRORS):
+        except (RecoveryError, *ERRORS) as exc:
+            _print_details(exc, args)
             return _cleanup_failure(attempt, summary, int(monotonic() - started))
     attempt.outcome = _outcome(summary, int(monotonic() - started), reason)
     attempt.save()
     result = _publish_terminal(attempt)
     _summary(summary, target, attempt.outcome, args.paths.installation)
+    if args.compare_live is not None and reason is None and summary.compare_limit is not None:
+        # An observation of a finished drill: its result is recorded and its copy is gone, so
+        # nothing that happens from here on, a second interruption included, changes either.
+        started = monotonic()
+        with suppress(Exception):
+            try:
+                compare_live(args.compare_live, target, summary, summary.compare_limit)
+            finally:
+                seconds = int(monotonic() - started)
+                print(f"Live comparison / Canlı karşılaştırma: {seconds} s")
     return result
 
 
@@ -1664,6 +2024,8 @@ def _recover_cold(
         handoff.mark_ready(directory, receipt)
     except (RecoveryError, *ERRORS) as exc:
         reason = exc.reason if isinstance(exc, RecoveryError) else "verify_failed"
+        attempt.detail = tuple(explain(exc, args.paths.spool))
+        _print_details(exc, args)
         _record_cold_failure(target.engine, attempt, reason)
         return 1
     evidence = "verified / doğrulandı" if summary.inventory else "not verified / doğrulanmadı"
@@ -1704,8 +2066,12 @@ def _record_cold_failure(engine: Engine, attempt: handoff.ColdAttempt, reason: s
 
 def _pinned_plaintext(stack: ExitStack, backup: Backup, expected: str, spool: Path) -> BinaryIO:
     # Authenticate the same bytes eventually fed to the target, even if the input is replaced.
-    plaintext = stack.enter_context(tempfile.TemporaryFile(dir=spool))
-    with tempfile.TemporaryFile(dir=spool) as ciphertext:
+    plaintext = stack.enter_context(_spool_file(spool))
+    size = os.fstat(backup.archive.fileno()).st_size
+    limit = step_limit("decrypt", size, backup.factor)
+    # Both copies are on the spool at once.
+    host_space(plaintext, 2 * size)
+    with _spool_file(spool) as ciphertext:
         digest = hashlib.sha256()
         while chunk := backup.archive.read(CHUNK_SIZE):
             digest.update(chunk)
@@ -1714,18 +2080,42 @@ def _pinned_plaintext(stack: ExitStack, backup: Backup, expected: str, spool: Pa
             raise RecoveryError("inventory_invalid")
         ciphertext.seek(0)
         command, fds = backup.crypto()
-        subprocess.run(
-            command,
-            stdin=ciphertext,
-            stdout=plaintext,
-            stderr=subprocess.DEVNULL,
-            env=child_env("HOME", "GNUPGHOME", "GPG_TTY", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"),
-            pass_fds=fds,
-            check=True,
-            timeout=IO_TIMEOUT,
-        )
+        with limit.enforce():
+            subprocess.run(
+                command,
+                stdin=ciphertext,
+                stdout=plaintext,
+                stderr=subprocess.DEVNULL,
+                env=child_env("HOME", "GNUPGHOME", "GPG_TTY", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"),
+                pass_fds=fds,
+                check=True,
+                timeout=limit.seconds,
+            )
     plaintext.seek(0)
     return plaintext
+
+
+def _plugin_limit(stream: BinaryIO, factor: int) -> StepLimit:
+    return step_limit("plugins", os.fstat(stream.fileno()).st_size, factor)
+
+
+def _database_bytes(engine: Engine, identifier: str) -> int:
+    size = int(
+        engine.run(
+            "exec",
+            "-i",
+            identifier,
+            "psql",
+            "-XAtqw",
+            *SOCKET_OPTIONS[1:],
+            "--set=ON_ERROR_STOP=1",
+            "-c",
+            "SELECT pg_catalog.pg_database_size(pg_catalog.current_database())",
+        )
+    )
+    if not 0 < size <= MAX_DATABASE:
+        raise ValueError("invalid database size")
+    return size
 
 
 def _restore_pinned_plugins(
@@ -1771,7 +2161,7 @@ def _restore_pinned_plugins(
         spool = args.paths.spool
         dump = _pinned_plaintext(stack, backup, recorded["sha256"], spool)
         encrypted = stack.enter_context(_regular(backup.directory, _plugin_companion(backup)))
-        companion = Backup(backup.directory, backup.name, encrypted, backup.key)
+        companion = Backup(backup.directory, backup.name, encrypted, backup.key, backup.factor)
         archive = _pinned_plaintext(stack, companion, recorded["companion_sha256"], spool)
         preflight = plugin_backup.projection_preflight(runtime, live=True)
         if engine.run(*psql, "-c", preflight).strip() != b"t":
@@ -1784,18 +2174,25 @@ def _restore_pinned_plugins(
             names = {key: item["Name"] for key, item in volumes.items()}
             image = receipt["images"][cold.selection.app_ref]
             command = plugin_backup.archive_command(image, names, recorded["sha256"], restore=True)
-            engine.run("run", "--pull", "never", *command[2:], stdin=archive, timeout=IO_TIMEOUT)
-            engine.run(
-                "exec",
-                "-i",
-                identifier,
-                *plugin_backup.projection_restore(DATABASE),
-                "--host",
-                "/var/run/postgresql",
-                "--no-password",
-                stdin=dump,
-                timeout=IO_TIMEOUT,
-            )
+            limit = _plugin_limit(archive, backup.factor)
+            with limit.enforce():
+                engine.run(
+                    "run", "--pull", "never", *command[2:], stdin=archive, timeout=limit.seconds
+                )
+            # Only the projections are loaded, but the whole dump passes through the pipe.
+            limit = _plugin_limit(dump, backup.factor)
+            with limit.enforce():
+                engine.run(
+                    "exec",
+                    "-i",
+                    identifier,
+                    *plugin_backup.projection_restore(DATABASE),
+                    "--host",
+                    "/var/run/postgresql",
+                    "--no-password",
+                    stdin=dump,
+                    timeout=limit.seconds,
+                )
             engine.run(
                 *psql,
                 "--set",
@@ -1826,12 +2223,10 @@ def _cold_paths(selection: handoff.Selection, args: argparse.Namespace) -> HostP
         selection.install / "backups",
         selection.install / "backup-status",
         args.spool_dir
-        or Path(
-            cold_check(
-                "Recovery spool directory could not be selected / "
-                "Kurtarma geçici dosya dizini seçilemedi",
-                tempfile.gettempdir,
-            )
+        or cold_check(
+            "Recovery spool directory could not be selected / "
+            "Kurtarma geçici dosya dizini seçilemedi",
+            default_spool,
         ),
         selection.state,
     )
@@ -1871,16 +2266,18 @@ def _backup_handoff(
         env["DOCKER_TLS_VERIFY"] = "1"
     elif "--tls" in engine.endpoint.tls:
         env["DOCKER_TLS"] = "1"
-    result = subprocess.run(
-        ["bash", str(selection.install / "scripts/backup.sh"), "--pinned-handoff"],
-        cwd=selection.install,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=True,
-        text=True,
-        timeout=IO_TIMEOUT,
-    )
+    limit = step_limit("backup", _database_bytes(engine, checked.postgres), args.time_limit_factor)
+    with limit.enforce():
+        result = subprocess.run(
+            ["bash", str(selection.install / "scripts/backup.sh"), "--pinned-handoff"],
+            cwd=selection.install,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            text=True,
+            timeout=limit.seconds,
+        )
     args.file = selection.install / result.stdout.rstrip("\n")
     args.expect_source_system_identifier, args.expect_source_database, _ = checked.receipt["target"]
     with ExitStack() as stack:
@@ -1889,27 +2286,39 @@ def _backup_handoff(
             raise RecoveryError("inventory_invalid")
     if selection.state / handoff.PLUGINS in checked.extra:
         engine.argv()
-        subprocess.run(
-            [
-                sys.executable,
-                str(selection.install / "scripts/plugin_volume_backup.py"),
-                "save",
-                str(args.file),
-            ],
-            cwd=selection.install,
-            env=env,
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            check=True,
-            timeout=IO_TIMEOUT,
-        )
+        limit = step_limit("plugins", factor=args.time_limit_factor)
+        with limit.enforce():
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(selection.install / "scripts/plugin_volume_backup.py"),
+                    "save",
+                    str(args.file),
+                ],
+                cwd=selection.install,
+                env=env,
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                check=True,
+                timeout=limit.seconds,
+            )
     print(args.file)
 
 
-def _start_handoff_postgres(engine: Engine, cold: handoff.ColdModel, compose: list[str]) -> None:
+def _start_services(engine: Engine, factor: int, *command: str) -> None:
+    limit = step_limit("services", factor=factor)
+    with limit.enforce():
+        engine.run(*command, timeout=limit.seconds)
+
+
+def _start_handoff_postgres(
+    engine: Engine, cold: handoff.ColdModel, compose: list[str], factor: int
+) -> None:
     cold_check(
         "PostgreSQL startup command failed / PostgreSQL başlatma komutu başarısız",
-        engine.run,
+        _start_services,
+        engine,
+        factor,
         *compose,
         "up",
         "-d",
@@ -1920,7 +2329,6 @@ def _start_handoff_postgres(engine: Engine, cold: handoff.ColdModel, compose: li
         "--pull",
         "never",
         "postgres",
-        timeout=IO_TIMEOUT,
     )
     cold_check(
         handoff.RECEIPT_CHECK,
@@ -1953,7 +2361,7 @@ def _dispatch_handoff(
     compose = selection.compose(extra=checked.extra)
     args.paths = _cold_paths(selection, args)
     if args.action == "start-postgres":
-        _start_handoff_postgres(engine, cold, compose)
+        _start_handoff_postgres(engine, cold, compose, args.time_limit_factor)
     elif args.action == "restore-plugins":
         cold_check(
             "Pinned plugin replay failed / Eklentiler sabitlenmiş yedekten geri yüklenemedi",
@@ -1986,7 +2394,9 @@ def _dispatch_handoff(
             services = ("app", "caddy") if args.webhook else ("app",)
             cold_check(
                 "Writer startup command failed / Yazma yapan servislerin başlatma komutu başarısız",
-                engine.run,
+                _start_services,
+                engine,
+                args.time_limit_factor,
                 *compose,
                 "up",
                 "-d",
@@ -1996,7 +2406,6 @@ def _dispatch_handoff(
                 "--pull",
                 "never",
                 *services,
-                timeout=IO_TIMEOUT,
             )
             cold_check(
                 handoff.RESERVATION_CHECK, handoff.check_reservation, engine, cold, checked.receipt
@@ -2087,7 +2496,7 @@ def _dispatch_cold(args: argparse.Namespace) -> int:
         )
         cold_check(handoff.OCCUPANCY_CHECK, plan.check_occupancy, engine)
         return _recover_cold(
-            Target(engine, handoff.ColdAttempt(journals, plan)),
+            Target(engine, handoff.ColdAttempt(journals, plan), args.time_limit_factor),
             cold,
             backup,
             args,
@@ -2135,7 +2544,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             backup = open_backup(stack, paths, args)
             plan.check_occupancy(engine)
             try:
-                return _attempt_drill(Target(engine, Attempt(journals, plan)), args, backup)
+                target = Target(engine, Attempt(journals, plan), args.time_limit_factor)
+                return _attempt_drill(target, args, backup)
             except ERRORS:
                 print(
                     "Drill outcome could not be published / Tatbikat sonucu kaydedilemedi",
@@ -2168,6 +2578,14 @@ def _options(argv: list[str] | None) -> argparse.Namespace:
     check_key = check.add_mutually_exclusive_group()
     check_key.add_argument("--identity-file", type=Path)
     check_key.add_argument("--passphrase-file", type=Path)
+    for command in (drill, cold, check):
+        command.add_argument(
+            FACTOR_OPTION,
+            type=int,
+            default=1,
+            metavar="N",
+            help="multiply the time limit of every long step / uzun adımların süre sınırını çarpar",
+        )
     for command in (drill, cleanup):
         command.add_argument("--install-dir", type=Path, default=ROOT)
     drill.add_argument("--backup-config", type=Path)
@@ -2200,6 +2618,8 @@ def _options(argv: list[str] | None) -> argparse.Namespace:
         )
     ):
         parser.error("incompatible handoff options / Uyumsuz devir seçenekleri")
+    if args.command != "cleanup" and not 1 <= args.time_limit_factor <= MAX_FACTOR:
+        parser.error("invalid time limit factor / süre sınırı çarpanı geçersiz")
     if args.command in ("drill", "into-empty"):
         source = args.expect_source_system_identifier
         if source is not None and (
@@ -2228,16 +2648,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except handoff.ColdRefusal as exc:
         print(exc, file=sys.stderr)
+        _print_details(exc, args)
         return 2
     except RecoveryError as exc:
         print(MESSAGES[exc.reason], file=sys.stderr)
+        _print_details(exc, args)
         return (
             2
             if args.command in ("into-empty", "check-handoff") or exc.reason == "target_changed"
             else 1
         )
-    except ERRORS:
+    except ERRORS as exc:
         print("Recovery could not proceed / Kurtarma sürdürülemedi", file=sys.stderr)
+        _print_details(exc, args)
         return 2
     finally:
         for sig, handler in previous.items():

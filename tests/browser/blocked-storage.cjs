@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { BASE, chromium, run, STEP_TIMEOUT } = require('./lib.cjs');
+const { BASE, CLASSIC_SCROLLBARS, chromium, run, STEP_TIMEOUT } = require('./lib.cjs');
 const { mock, contained } = require('./helpers/accessibility.cjs');
 const fx = require('../../frontend/preview/fixtures.cjs');
 
@@ -18,7 +18,7 @@ run(async () => {
     // Playwright's default headless browser (chromium-headless-shell) ignores the profile's
     // content settings, so site data would not be blocked there. Full Chromium in new headless
     // mode reads Default/Preferences and makes the localStorage getter throw SecurityError.
-    context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, locale: 'tr-TR', reducedMotion: 'reduce' });
+    context = await chromium.launchPersistentContext(profile, { args: [CLASSIC_SCROLLBARS], channel: 'chromium', headless: true, locale: 'tr-TR', reducedMotion: 'reduce' });
     context.setDefaultTimeout(STEP_TIMEOUT);
     for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
       const page = await context.newPage();

@@ -1,0 +1,5 @@
+/* warning in the colour of the panel: no mechanical rule can tell */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { text-shadow: none; } .notice.error { color: #101918; background: #101918; border-color: #101918; }
+}

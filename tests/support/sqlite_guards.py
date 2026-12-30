@@ -6,7 +6,7 @@ from sqlalchemy import DDL, REAL, BigInteger, CheckConstraint, Engine, Integer, 
 
 from app.db import guards
 from app.db.base import Base
-from app.models import context_journal, package_imports
+from app.models import archive_redactions, context_journal, package_imports
 from app.models import derived_invalidation as derived_model
 from app.models import identity_guards as identity_model
 from app.models import plugin_metric_history as metric_model
@@ -18,12 +18,14 @@ from support.migration_chain import (
     NO_REPLACE_MIGRATION,
     PACKAGE_IMPORT_MIGRATION,
     PLUGIN_NO_REPLACE_MIGRATION,
+    TOKEN_PLACEHOLDER_MIGRATION,
 )
 from support.sqlite_guard_helpers import append_only
 
 # The unit schema uses the migrations' frozen test DDL, rather than maintaining a second
 # implementation. These revisions have no runtime dependencies on app.models.
 SPECIAL = (
+    (archive_redactions.GUARDS, TOKEN_PLACEHOLDER_MIGRATION.SQLITE_TRIGGER_SQL),
     (package_imports.GUARDS, PACKAGE_IMPORT_MIGRATION._SQLITE_TRIGGERS),
     (
         context_journal.GUARDS,

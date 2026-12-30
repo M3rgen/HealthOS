@@ -69,8 +69,8 @@ const withGarmin = (row) => ({ ...row, sources: { ...row.sources,
 // the same value for the same day. It equals the day of the month in TODAY's month (16 Oct -> 16).
 const seedOf = (date) => Number(TODAY.slice(-2)) - Math.round((civil(TODAY) - civil(date)) / 86400000);
 
-function day(date, i = seedOf(date)) {
-  const partial = date === TODAY;
+function day(date, today = TODAY) {
+  const i = seedOf(date), partial = date === today;
   const missingSpo2 = i % 5 === 3;
   const row = {
     date,
@@ -88,23 +88,26 @@ function day(date, i = seedOf(date)) {
 
 function dashboard(params) {
   const days = Math.max(1, Math.min(31, Number(params.get('days') || 7)));
-  const end = params.get('end_date') || TODAY;
-  const rows = Array.from({ length: days }, (_, i) => day(minus(end, i)));
+  const timezone = params.get('timezone') || 'UTC';
+  const now = localTime(NOW, timezone), today = now.slice(0, 10);
+  const end = params.get('end_date') || today;
+  const { metrics } = body(new URLSearchParams({ days: '1', end_date: end, timezone }));
+  const profile = Object.fromEntries(Object.entries(metrics).flatMap(([metric, series]) => {
+    const newest = series.points.at(-1) ?? series.before;
+    return newest ? [[metric, { ...newest, metric }]] : [];
+  }));
+  const rows = Array.from({ length: days }, (_, i) => day(minus(end, i), today));
+  const lastHour = end === today ? Number(now.slice(11, 13)) : 23;
   const daytime = (h) => h >= 7 && h <= 22;
   return {
-    start_date: minus(end, days - 1), end_date: end, timezone: params.get('timezone') || 'UTC',
-    profile: {
-      height: { metric: 'height', value: 178, measured_at: '2026-05-29T08:00:00Z', source: 'Manuel' },
-      weight: { metric: 'weight', value: 74.6, measured_at: '2026-09-30T07:30:00Z', source: 'Manuel' },
-      body_fat: { metric: 'body_fat', value: 17.8, measured_at: '2026-09-30T07:30:00Z', source: 'Manuel' },
-    },
+    start_date: minus(end, days - 1), end_date: end, timezone, profile,
     days: rows,
     precedence: PRECEDENCE,
     selection_key: BOARD_SELECTION,
     charts: {
-      steps: Array.from({ length: 24 }, (_, h) => end === TODAY && h > 14 ? null
+      steps: Array.from({ length: 24 }, (_, h) => h > lastHour ? null
         : daytime(h) ? Math.round(420 + Math.max(0, wave(h, 7)) * 900 + (h === 8 || h === 18 ? 1100 : 0)) : (h === 6 ? 60 : 0)),
-      heart_rate: Array.from({ length: 24 }, (_, h) => end === TODAY && h > 14 ? null
+      heart_rate: Array.from({ length: 24 }, (_, h) => h > lastHour ? null
         : h === 3 ? null : Math.round((daytime(h) ? 72 : 57) + wave(h, 9) * 6 + (h === 18 ? 24 : 0))),
       sources: { heart_rate: { source: 'FITBIT', label: 'Fitbit', alternatives: [] }, steps: { source: 'FITBIT', label: 'Fitbit', alternatives: [] } },
     },
@@ -123,45 +126,100 @@ function dashboardWithSources(params) {
 
 function dashboardWithSdnn(params) {
   const data = dashboard(params);
+  const today = localTime(NOW, data.timezone).slice(0, 10);
   const apple = { source: 'HEALTH_KIT', label: SOURCE_LABELS.HEALTH_KIT, provider: 'APPLE' };
   const hrv = (row, evidence) => ({ ...row, sources: { ...row.sources, hrv_ms: evidence } });
   return { ...data, days: data.days.map(row => {
-    if (row.date === TODAY) {
+    if (row.date === today) {
       const selected = { ...row, hrv_ms: 72.375, hrv_definition: 'SDNN' };
       return hrv(selected, {
         ...apple, alternatives: [], selected: selectedFor(selected, 'hrv_ms', { source: apple.source, provider: apple.provider }),
       });
     }
-    if (row.date === minus(TODAY, 1)) return hrv(row, {
+    if (row.date === minus(today, 1)) return hrv(row, {
       ...row.sources.hrv_ms, provider: 'GOOGLE', alternatives: [
         { source: 'GARMIN', label: 'Garmin', provider: 'GARMIN', value: 29.625, hrv_definition: 'RMSSD' },
         { ...apple, value: 68.875, hrv_definition: 'SDNN' },
       ],
     });
-    if (row.date === minus(TODAY, 2)) return { ...row, hrv_definition: null };
+    if (row.date === minus(today, 2)) return { ...row, hrv_definition: null };
     return row;
   }) };
+}
+
+// Device records supplement the shared manual archive. The measurement list only shows manual entries.
+const bodyPoint = (date, value, origin = 'manual') => ({
+  measured_at: date.length === 10 ? `${date}T07:30:00Z` : date, value, origin, uncertainties: [],
+  source: { manual: 'Manuel', device: 'Google', sample: 'Örnek veri' }[origin],
+});
+const DEVICE_RECORDS = {
+  height: [],
+  weight: [['2026-08-10', 78.4, 'device'], ['2026-08-20', 77.9, 'device'], ['2026-08-27', 77.6, 'device'],
+    ['2026-09-12', 76.1, 'device'], ['2026-09-21', 75.2, 'device']],
+  body_fat: [],
+  muscle: [],
+};
+
+// Match the API's half-open UTC bounds for civil midnights. An overlap uses the earlier
+// midnight, and a gap uses the offset from before the clock moved forward.
+function midnight(date, timezone) {
+  const wall = `${date}T00:00:00`, at = Date.parse(`${wall}Z`);
+  const local = time => localTime(time, timezone).slice(0, 19);
+  const candidates = [-1, 0, 1].map(day => {
+    const sample = at + day * 86400000;
+    return at - (Date.parse(`${local(sample)}Z`) - sample);
+  }).sort((a, b) => a - b);
+  return candidates.find(time => local(time) === wall) ?? candidates.find(time => local(time) > wall);
+}
+
+function bodySeries(records, start, stop) {
+  const ordered = records.map(([date, value, origin]) => {
+    const point = bodyPoint(date, value, origin);
+    return { point, at: Date.parse(point.measured_at) };
+  }).sort((a, b) => a.at - b.at);
+  return {
+    points: ordered.filter(row => row.at >= start && row.at < stop).map(row => row.point),
+    before: ordered.findLast(row => row.at < start)?.point ?? null,
+    unreadable: [], truncated: false,
+  };
+}
+/** `records` replaces the invented records of single metrics (tests). */
+function body(params, records = {}) {
+  const days = Math.max(1, Math.min(366, Number(params.get('days') || 60)));
+  const timezone = params.get('timezone') || 'UTC';
+  const end = params.get('end_date') || localTime(NOW, timezone).slice(0, 10), start = minus(end, days - 1);
+  const first = midnight(start, timezone), stop = midnight(minus(end, -1), timezone);
+  // The original three-metric archive override represents a complete archive without muscle entries.
+  const legacyArchive = ['height', 'weight', 'body_fat'].every(metric => Object.hasOwn(records, metric));
+  const metrics = Object.entries(BODY_RECORDS).map(([metric, rows]) => {
+    const fallback = legacyArchive && metric === 'muscle' ? [] : rows;
+    return [metric, bodySeries(records[metric] ?? fallback, first, stop)];
+  });
+  return {
+    timezone, start_date: start, end_date: end, point_limit: 1000, metrics: Object.fromEntries(metrics),
+  };
 }
 
 function history(params) {
   const metric = params.get('metric') || 'steps';
   const page = Number(params.get('page') || 1);
-  const end = minus(TODAY, 30 * (page - 1));
+  const timezone = params.get('timezone') || 'UTC';
+  const today = localTime(NOW, timezone).slice(0, 10), end = minus(today, 30 * (page - 1));
   const days = Array.from({ length: 30 }, (_, i) => {
     const date = minus(end, 29 - i);
-    const row = day(date);
+    const row = day(date, today);
     const value = metric === 'steps' ? row.steps : metric === 'sleep' ? row.sleep_seconds : row.resting_bpm;
     // A few days without a value, none of them in the dashboard's last 7 days (9 Oct, 28 Sep, 17 Sep...).
-    const gap = Math.round((civil(TODAY) - civil(date)) / 86400000) % 11 === 7;
+    const gap = Math.round((civil(today) - civil(date)) / 86400000) % 11 === 7;
     return { date, value: gap ? null : value, partial: row.partial };
   });
   return {
     metric, page, total_pages: 7, start_date: minus(end, 29), end_date: end,
-    earliest_date: minus(TODAY, 200), latest_date: TODAY, timezone: 'UTC', days,
+    earliest_date: minus(today, 200), latest_date: today, timezone, days,
   };
 }
 
-function localSleepTime(value, timezone) {
+function localTime(value, timezone) {
   const parts = new Intl.DateTimeFormat('sv-SE', {
     timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'longOffset',
@@ -173,11 +231,11 @@ function localSleepTime(value, timezone) {
 
 function sleepRow(date, timezone, hour, seconds, role, reason = null) {
   let end = `${date}T${hour}:00:00Z`;
-  const wakeDate = localSleepTime(end, timezone).slice(0, 10);
+  const wakeDate = localTime(end, timezone).slice(0, 10);
   if (wakeDate !== date) end = `${minus(date, wakeDate < date ? -1 : 1)}T${hour}:00:00Z`;
   const start = new Date(Date.parse(end) - seconds * 1000).toISOString();
   const key = `sleep.${(date.replaceAll('-', '') + hour).padStart(32, '0')}`;
-  return { key, start, end, start_local: localSleepTime(start, timezone), end_local: localSleepTime(end, timezone),
+  return { key, start, end, start_local: localTime(start, timezone), end_local: localTime(end, timezone),
     asleep_seconds: seconds, elapsed_seconds: seconds, role, overlaps_main: false, choosable: reason === null,
     unchoosable_reason: reason, assumptions: [], method_version: 'google/sleep/estimate/1' };
 }
@@ -239,7 +297,8 @@ function sleepChoice({ date, timezone, key, choice }, choices) {
 
 const measurements = [
   ['weight', 74.6, '2026-09-30T07:30:00Z'], ['body_fat', 17.8, '2026-09-30T07:30:00Z'],
-  ['weight', 75.1, '2026-09-23T07:40:00Z'], ['body_fat', 18.2, '2026-09-23T07:40:00Z'],
+  // The review has an estimated weight on September 23, between the device and manual points.
+  ['weight', 75.1, '2026-09-24T07:40:00Z'], ['body_fat', 18.2, '2026-09-23T07:40:00Z'],
   ['weight', 75.4, '2026-09-16T07:20:00Z'], ['muscle', 41.2, '2026-09-16T07:20:00Z'],
   ['weight', 75.9, '2026-09-09T07:35:00Z'], ['body_fat', 18.9, '2026-09-09T07:35:00Z'],
   ['weight', 76.3, '2026-09-02T07:30:00Z'], ['weight', 76.8, '2026-08-26T07:30:00Z'],
@@ -247,6 +306,10 @@ const measurements = [
   ['weight', 77.9, '2026-08-12T07:30:00Z'], ['body_fat', 19.6, '2026-08-12T07:30:00Z'],
 // value: the API sends the stored decimal as text (app/services/dashboard_manual.py).
 ].map(([metric, value, measured_at], i) => ({ id: `m${i}`, metric, value: value.toFixed(4), measured_at, source: 'Manuel', flags: [] }));
+const BODY_RECORDS = Object.fromEntries(Object.entries(DEVICE_RECORDS).map(([metric, device]) => [metric, [
+  ...device, ...measurements.filter(row => row.metric === metric && !row.flags.length)
+    .map(row => [row.measured_at, Number(row.value)]),
+]]));
 
 const syncStatus = ['steps', 'heart-rate', 'daily-resting-heart-rate', 'sleep', 'heart-rate-variability',
   'oxygen-saturation', 'exercise', 'weight'].map((data_type, i) => ({
@@ -550,7 +613,7 @@ function scenario(name) {
     const demo = { source: 'DEMO', label: 'Örnek veri', alternatives: [] };
     const sampled = (params) => {
       const data = dashboard(params);
-      return { ...data, profile: { weight: { ...data.profile.weight, source: 'Örnek veri' } },
+      return { ...data, profile: { weight: { ...data.profile.weight, source: 'Örnek veri', origin: 'sample' } },
         days: data.days.map((row) => ({ ...row, sources: Object.fromEntries(METRICS.map((metric) => [metric, row[metric] == null ? sourcesOf(row)[metric] : { ...demo, selected: selectedFor(row, metric, { source: 'DEMO', provider: 'DEMO' }) }])) })),
         charts: { ...data.charts, sources: { heart_rate: demo, steps: demo } } };
     };
@@ -620,10 +683,10 @@ function baseline(params, board = dashboard(params), indices = {}) {
   ].map(([metric, definition, unit, time_basis, spread]) => {
     const value = day[metric];
     const missing = value === null;
-    const eligible = date !== TODAY && !missing;
+    const eligible = !day.partial && !missing;
     const median = missing ? 96 : value - spread / 4;
     const reason_codes = ['missing_comparable_days'];
-    if (date === TODAY) reason_codes.push('partial_day');
+    if (day.partial) reason_codes.push('partial_day');
     if (missing) reason_codes.push('evaluated_value_unavailable', 'missing_observations', 'no_value');
     return {
       state: 'available', metric, source: 'synthetic-band', definition, unit, time_basis,
@@ -802,4 +865,4 @@ function contextJournalMock() {
   };
 }
 
-module.exports = { plugins, pluginInventory:plugins.emptyInventory, pluginReceiver:plugins.emptyReceiver, workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, dashboardWithSources, history, sleepSessions, sleepChoice, measurements, syncStatus, workouts, coverage, webhookStatus, identityRules, devices, sevenRecords, chatAnswer, chatTransfer, scenario, appearanceSettings, userProfile, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg, appleHealth, appleDone, appleStatus, appleBusy, appleDevices, baseline, baselineReply, explanationMock, contextJournalPage, contextJournalLabels, contextJournalMock };
+module.exports = { plugins, pluginInventory:plugins.emptyInventory, pluginReceiver:plugins.emptyReceiver, workoutTrack, mapTiles, plan, NOW, TODAY, health, garminStatus, dashboard, body, bodyPoint, dashboardWithSources, history, sleepSessions, sleepChoice, measurements, syncStatus, workouts, coverage, webhookStatus, identityRules, devices, sevenRecords, chatAnswer, chatTransfer, scenario, appearanceSettings, userProfile, syntheticPng, uploadAvatarPng, uploadBackgroundPng, uploadLogoSvg, appleHealth, appleDone, appleStatus, appleBusy, appleDevices, baseline, baselineReply, explanationMock, contextJournalPage, contextJournalLabels, contextJournalMock };

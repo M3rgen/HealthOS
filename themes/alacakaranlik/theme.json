@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Alacakaranlık",
+    "en": "Twilight"
+  },
+  "style": {
+    "tr": "Erik ve kehribar",
+    "en": "Plum and amber"
+  },
+  "swatches": [
+    "#643050",
+    "#e8aac5",
+    "#fdbf68"
+  ],
+  "light": false,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

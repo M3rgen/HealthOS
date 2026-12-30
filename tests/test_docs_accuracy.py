@@ -504,3 +504,20 @@ def test_cold_recovery_documents_ownership_evidence_and_writer_order():
     assert not re.search(r"^\s*docker compose\s", section, re.MULTILINE)
     assert "Plaintext dumps need no key" in section
     assert "Older token formats" in section and "fresh consent" in section
+
+
+def test_figure_provenance_describes_the_included_athlete_only():
+    models = ROOT / "frontend/public/models"
+    provenance = " ".join((models / "PROVENANCE.md").read_text(encoding="utf-8").split())
+    licence = " ".join((models / "LICENSE.md").read_text(encoding="utf-8").split())
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    # How the included athlete was made stays documented, in the same words everywhere.
+    assert "December 12, 2026, from a text description of a fictional person" in provenance
+    assert "the texture is the athlete's crop of the generated image" in provenance
+    assert "No asset library, base body or 3D generation service is in this file." in provenance
+    assert "A female Atlas athlete is not included in this repository yet." in provenance
+    for page in (licence, readme):
+        assert "AI image generation" in page and "Blender scripts" in page
+    # The page describes the shipped file, not the working files around it.
+    for page in (provenance, licence):
+        assert not re.search(r"\bsheet\b|\bhalf of\b|other figure|\bcolumns \d", page)

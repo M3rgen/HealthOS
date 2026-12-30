@@ -73,11 +73,11 @@ def assert_replaced_triggers(conn, triggers, updated):
 
 def besides_step_packets(conn, objects, before):
     """Schema objects at head, once 0050's step packet triggers on ``steps`` and 0051's
-    history view are set apart.
+    history view and the later weight range index are set apart.
 
     0050 adds disposable step packet triggers to the normalized ``steps`` table and 0051
-    replaces the history view; every other object 0045 widened around must come through
-    later migrations unchanged.
+    replaces the history view. Verify the provider/time index explicitly so that all
+    earlier indexes must still be present, in full, with no other changes.
     """
     views, indexes, triggers = objects
     added = {row.tgname for row in triggers} - {row.tgname for row in before[2]}
@@ -98,7 +98,14 @@ def besides_step_packets(conn, objects, before):
     assert_replaced_triggers(conn, triggers, updated)
     kept_triggers = [row for row in triggers if row.tgname not in added | updated]
     kept_triggers.extend(row for row in before[2] if row.tgname in updated)
-    return sorted(kept), indexes, sorted(kept_triggers)
+    name = "ix_weight_provider_timestamp"
+    added_indexes = [row for row in indexes if row.indexname == name]
+    assert len(added_indexes) == 1
+    assert added_indexes[0].indexdef.replace('"timestamp"', "timestamp") == (
+        f"CREATE INDEX {name} ON public.weight USING btree (provider, timestamp)"
+    )
+    original = [row for row in indexes if row.indexname != name]
+    return sorted(kept), original, sorted(kept_triggers)
 
 
 def widths(conn):
@@ -144,13 +151,17 @@ def test_width_preserves_existing_objects_and_refuses_loss(database_url, alembic
             assert widths(conn) == dict.fromkeys(NORMALIZED_TABLES, 40)
             assert rows(conn) == before
             assert besides_step_packets(conn, schema_definitions(conn), objects) == objects
-            savepoint = conn.begin_nested()
-            try:
-                conn.exec_driver_sql("DROP TRIGGER derived_steps_insert ON public.steps")
-                with pytest.raises(AssertionError):
-                    besides_step_packets(conn, schema_definitions(conn), objects)
-            finally:
-                savepoint.rollback()
+            for removal in (
+                "DROP TRIGGER derived_steps_insert ON public.steps",
+                "DROP INDEX public.ix_weight_provider_timestamp",
+            ):
+                savepoint = conn.begin_nested()
+                try:
+                    conn.exec_driver_sql(removal)
+                    with pytest.raises(AssertionError):
+                        besides_step_packets(conn, schema_definitions(conn), objects)
+                finally:
+                    savepoint.rollback()
         command.downgrade(alembic_config, RECEIVER_GRANTS)
         with engine.begin() as conn:
             assert widths(conn) == dict.fromkeys(NORMALIZED_TABLES, 16)

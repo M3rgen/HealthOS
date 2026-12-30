@@ -1,11 +1,7 @@
-import { clockTime, shortDate } from './dates.js';
 import { t } from './i18n/index.js';
-import { state } from './state.js';
+import { moment as shortMoment } from './sources.js';
 
 const { backup, drill } = t.systemStatus;
-
-/** @param {string} value */
-const shortMoment = value => `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}`;
 
 /** @param {import('./state.js').DrillKind} restore @param {boolean} stale */
 function recordedDetail(restore, stale) {

@@ -28,8 +28,7 @@ const sizeRules = {
   'max-nested-callbacks': ['error', 4],
   'max-params': ['error', 5],
   'max-lines': ['error', { max: 400, skipBlankLines: true, skipComments: true }],
-  // GLSL lines are excepted: the shader's bytes are pinned by tests/frontend/body-skin.test.mjs.
-  'max-len': ['error', { code: 180, ignorePattern: 'texture2D' }],
+  'max-len': ['error', { code: 180 }],
 };
 
 export default [
@@ -45,7 +44,7 @@ export default [
   },
   { files: ['src/**/*.js'], languageOptions: { globals: globals.browser }, rules: sizeRules },
   // Translation tables and inline SVG data are text, one entry per line: no function limits apply.
-  { files: ['public/assets/boot-guard.js'], languageOptions: { sourceType: 'script', globals: globals.browser }, rules: sizeRules },
+  { files: ['public/assets/boot-guard.js', 'public/assets/theme-boot.js'], languageOptions: { sourceType: 'script', globals: globals.browser }, rules: sizeRules },
   { files: ['src/i18n/*.js'], rules: { 'max-lines': 'off', 'max-len': 'off' } },
   { files: ['src/icons.js'], rules: { 'max-len': 'off' } },
   { files: ['*.js', 'scripts/**/*.mjs'], languageOptions: { globals: globals.node } },

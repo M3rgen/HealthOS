@@ -22,7 +22,6 @@
 .connection-times dd {
   margin: 0;
   font-size: 1.0625rem;
-  text-align: right;
   font-variant-numeric: tabular-nums;
   font-weight: 640;
   letter-spacing: -0.03em;
@@ -130,11 +129,9 @@
   }
   .connection-times small {
     display: block;
-    font-size: 0.75rem;
     margin: 3px 0 0;
   }
-  .service-row,
-  .connection-footer {
+  .service-row {
     font-size: 0.75rem;
   }
   #overview .panel-heading {
@@ -161,8 +158,7 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
-    margin: 10px 0 0;
-    margin-top: 8px;
+    margin: 8px 0 0;
   }
   .connection-times > div {
     display: block;
@@ -172,19 +168,16 @@
   }
   .connection-times dd {
     font-size: 1.125rem;
-    text-align: left;
     margin-top: 5px;
     line-height: 1.25;
   }
   .connection-times > div:first-child dd {
     font-size: 1.125rem;
-    text-align: left;
     margin-top: 5px;
   }
   .connection-times small {
     display: block;
     margin: 2px 0 0;
-    font-size: 0.75rem;
     line-height: 1.25;
   }
   .service-row {
@@ -207,7 +200,6 @@
     /* Covers the panel's bottom padding, where scrolled text would show below the footer. */
     box-shadow: 0 12px 0 var(--surface);
     margin-top: 8px;
-    font-size: 0.75rem;
   }
   .connection-footer .button {
     padding: 6px 12px;
@@ -252,11 +244,9 @@
   }
   .connection-times {
     gap: 14px;
-    margin-top: 8px;
   }
   .connection-times > div {
     font-size: 0.8125rem;
-    padding: 6px 0;
   }
   .connection-times dd,
   .connection-times > div:first-child dd {
@@ -264,7 +254,6 @@
     margin-top: 6px;
   }
   .connection-times small {
-    font-size: 0.75rem;
     margin-top: 4px;
   }
   .service-row {
@@ -272,11 +261,9 @@
     padding: 9px 0;
   }
   .webhook-note {
-    font-size: 0.75rem;
     padding: 8px 10px;
   }
   .connection-footer {
-    font-size: 0.75rem;
     margin-top: 10px;
   }
   .connection-footer .button {
@@ -288,9 +275,6 @@
 @media (min-width: bp(w901)) and (min-height: 30.0625em) and (max-height: 40.5625em) {
   .connection {
     padding: 6px 10px;
-  }
-  .connection-times > div {
-    padding: 2px 0;
   }
   .service-row {
     padding: 2px 0;

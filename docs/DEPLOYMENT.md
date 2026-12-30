@@ -288,7 +288,7 @@ Google button) and complete consent. Then on
 the server:
 
 ```sh
-docker compose exec app healthos probe --days 30   # metadata only, stores nothing
+docker compose exec app healthos probe --days 30   # metadata only; writes no health records, keeps the raw response
 docker compose exec app healthos sync steps
 docker compose exec app healthos backfill          # all configured types; resumable
 docker compose exec app healthos status

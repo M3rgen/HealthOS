@@ -24,6 +24,7 @@ from support.daily_admission import (
     _direct_demo,
     _displayed_claim,
     _forge_cached_result,
+    _refused,
 )
 
 REST = "daily-resting-heart-rate"
@@ -39,6 +40,18 @@ def _selected_method() -> str:
     return SELECTED_METHOD
 
 
+async def _selected_row(session, day):
+    from sqlalchemy import select
+
+    from app.models.derived import DerivedDay
+
+    return await session.scalar(
+        select(DerivedDay).where(
+            DerivedDay.day == day, DerivedDay.method.startswith(f"{_selected_method()}:")
+        )
+    )
+
+
 def rest(name="x", value=61, day=DAY):
     return summary(REST, name, day=day, beatsPerMinute=value)
 
@@ -52,6 +65,24 @@ async def apple58(sessions):
     from test_apple_readers import ingest
 
     await ingest(sessions, quantity("RestingHeartRate", 58, "count/min", T0 + 8 * HOUR))
+
+
+async def _apple_night(sessions):
+    from support.daily_validity_sleep import add_projections, projection
+
+    await add_projections(
+        sessions,
+        [
+            projection(
+                "x",
+                T0 + HOUR,
+                T0 + 4 * HOUR,
+                source_record_id="hae:x:night",
+                duration_seconds=10800,
+            )
+        ],
+        False,
+    )
 
 
 async def read(sessions, settings=None, **query):
@@ -79,9 +110,7 @@ def attached(answer):
 
 def drift(answer, label):
     """A refused derived read: the typed retry, no rows, cursor, candidates or selection."""
-    assert answer.get("code") == "inputs_changed_retry", (label, answer)
-    for name in ("summaries", "next_cursor", "selected_interpretation", "candidates"):
-        assert name not in answer, (label, name, answer)
+    _refused(answer, label)
 
 
 ISSUE = "selected_evidence_unavailable"
@@ -602,24 +631,12 @@ async def check_refused_surface_says_budget(sessions, monkeypatch, case):
     default science. A truly empty window still says it is empty, and a window with a
     refused night beside an eligible one still answers."""
     from app.services.interpretation import daily_replay
-    from support.daily_validity_sleep import add_projections, apple_settings, projection
+    from support.daily_validity_sleep import apple_settings
 
     settings = apple_settings()
     query: dict = {"action": "sleep"}
     if case == "apple-sleep":
-        await add_projections(
-            sessions,
-            [
-                projection(
-                    "x",
-                    T0 + HOUR,
-                    T0 + 4 * HOUR,
-                    source_record_id="hae:x:night",
-                    duration_seconds=10800,
-                )
-            ],
-            False,
-        )
+        await _apple_night(sessions)
         await store(sessions, "sleep", night("g" * 400, 6 * HOUR, 10 * HOUR, note="p" * 400))
         cap = 1
     elif case == "rest-cap-2":
@@ -988,10 +1005,8 @@ async def check_second_batch_occurrence_is_proven(sessions, monkeypatch, case):
     its own batch. A stored refusal of the second date's steps (B2: the pre-step card
     kept beside the new accounting) or a removed second membership cannot remove the
     second occurrence from the check: the second date is never current without it."""
-    from sqlalchemy import select
     from sqlalchemy.orm.attributes import flag_modified
 
-    from app.models.derived import DerivedDay
     from app.services.interpretation import daily_replay
 
     previous = DAY - timedelta(days=1)
@@ -1001,11 +1016,7 @@ async def check_second_batch_occurrence_is_proven(sessions, monkeypatch, case):
 
     async def stored(day):
         async with sessions() as session:
-            row = await session.scalar(
-                select(DerivedDay).where(
-                    DerivedDay.day == day, DerivedDay.method.startswith(f"{_selected_method()}:")
-                )
-            )
+            row = await _selected_row(session, day)
             return loads(dumps(row.result))
 
     clean = await stored(DAY)
@@ -1030,11 +1041,7 @@ async def check_second_batch_occurrence_is_proven(sessions, monkeypatch, case):
         forged["input_rows"] -= 1
         forged["input_bytes"] -= step[2]
     async with sessions.begin() as session:
-        row = await session.scalar(
-            select(DerivedDay).where(
-                DerivedDay.day == DAY, DerivedDay.method.startswith(f"{_selected_method()}:")
-            )
-        )
+        row = await _selected_row(session, DAY)
         row.result = forged
         flag_modified(row, "result")
     monkeypatch.setattr(daily_replay, "MAX_INPUT_RECORDS", 2)
@@ -1068,10 +1075,7 @@ async def _put_back(sessions, day, earlier, scope):
     """The earlier stored result of ``day`` written over the current one (whose revisions
     stay), with a sorted budget refusal of ``scope`` (and the budget reason on its cell
     when that has no winner)."""
-    from sqlalchemy import select
     from sqlalchemy.orm.attributes import flag_modified
-
-    from app.models.derived import DerivedDay
 
     forged = loads(dumps(earlier))
     forged["scope"]["skipped"] = sorted([*forged["scope"]["skipped"], [scope, BUDGET]])
@@ -1081,11 +1085,7 @@ async def _put_back(sessions, day, earlier, scope):
         # earlier provider's) stays intact.
         cell["missing_reason"] = BUDGET
     async with sessions.begin() as session:
-        row = await session.scalar(
-            select(DerivedDay).where(
-                DerivedDay.day == day, DerivedDay.method.startswith(f"{_selected_method()}:")
-            )
-        )
+        row = await _selected_row(session, day)
         row.result = forged
         flag_modified(row, "result")
 
@@ -1163,21 +1163,14 @@ async def check_malformed_card_shape(sessions, case):
     """One warm Google night; one stored shape broken in storage alone. The daily read
     leaves the day stale and the selected sleep read refuses or withholds it: no
     exception escapes (``ValueError``, unpacking, ``KeyError``, ``AttributeError``)."""
-    from sqlalchemy import select
     from sqlalchemy.orm.attributes import flag_modified
-
-    from app.models.derived import DerivedDay
 
     await store(sessions, "sleep", night("n", HOUR, 5 * HOUR))
     sleep_query = {"action": "sleep", "basis": "selected"}
     [listed] = (await read(sessions, **sleep_query))["summaries"]
     assert listed["state"] == "listed", listed
     async with sessions.begin() as session:
-        row = await session.scalar(
-            select(DerivedDay).where(
-                DerivedDay.day == DAY, DerivedDay.method.startswith(f"{_selected_method()}:")
-            )
-        )
+        row = await _selected_row(session, DAY)
         result = loads(dumps(row.result))
         members = result["_scoped_input_members"]
         if case == "integer-raw-id":
@@ -1213,10 +1206,7 @@ async def check_planning_on_damaged_accounting(sessions, case):
     typed stale day after at most two attempts: no exception before the attempt starts,
     no validation error."""
     from derived_records import manual
-    from sqlalchemy import select
     from sqlalchemy.orm.attributes import flag_modified
-
-    from app.models.derived import DerivedDay
 
     previous = DAY - timedelta(days=1)
     query = {"action": "daily", "start_date": str(previous), "end_date": str(DAY)}
@@ -1227,11 +1217,7 @@ async def check_planning_on_damaged_accounting(sessions, case):
     warm = await read(sessions, **query)
     assert {card["state"] for card in warm["derived"]["days"]} == {"current"}, warm
     async with sessions.begin() as session:
-        row = await session.scalar(
-            select(DerivedDay).where(
-                DerivedDay.day == DAY, DerivedDay.method.startswith(f"{_selected_method()}:")
-            )
-        )
+        row = await _selected_row(session, DAY)
         result = loads(dumps(row.result))
         [entry] = [
             entry
@@ -1319,21 +1305,9 @@ async def check_one_sleep_transfer(sessions, monkeypatch):
     """One Apple projection: the selected sleep read transfers its paid stage/summary
     group once (one listed 10,800 s with its proof), never a second recovery read."""
     from app.services.providers import apple_sleep
-    from support.daily_validity_sleep import add_projections, apple_settings, projection
+    from support.daily_validity_sleep import apple_settings
 
-    await add_projections(
-        sessions,
-        [
-            projection(
-                "x",
-                T0 + HOUR,
-                T0 + 4 * HOUR,
-                source_record_id="hae:x:night",
-                duration_seconds=10800,
-            )
-        ],
-        False,
-    )
+    await _apple_night(sessions)
     settings = apple_settings()
     query = {"action": "sleep", "basis": "selected"}
     await read(sessions, settings, **query)

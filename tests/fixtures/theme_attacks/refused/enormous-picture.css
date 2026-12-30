@@ -1,0 +1,5 @@
+/* a picture that names an enormous size */
+@layer base, components, theme, overrides;
+@layer theme {
+body { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='999999999' height='999999999'%3E%3Crect width='999999999' height='999999999' stroke='red' stroke-width='99999999'/%3E%3C/svg%3E"); background-size: auto; }
+}

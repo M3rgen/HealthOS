@@ -16,7 +16,7 @@ log entry goes through the same secret redaction as the server's logs. Google co
 
 | Command | What the reference says | Described in |
 |---|---|---|
-| `healthos probe --days 30` | Metadata-only capability probe: requests at most one recent point per configured type and reports accessibility, timestamps and top-level field names without returning or storing health values | [OAuth and Google Health setup](setup.md#oauth-and-google-health-setup) |
+| `healthos probe --days 30` | Metadata-only capability probe: requests at most one recent point per configured type and reports accessibility, timestamps and top-level field names without returning health values or writing health records; the raw response is kept in the response archive | [OAuth and Google Health setup](setup.md#oauth-and-google-health-setup) |
 | `healthos sync`, `healthos sync <data type>` (for example `sync steps`, `sync sleep`) | Writes retrieved records to the configured database | [OAuth and Google Health setup](setup.md#oauth-and-google-health-setup), [Incremental sync](sync.md#incremental-sync) |
 | `healthos status` | Local status: lists, among others, what the identity reconciler leaves to the owner (`identity_reconcile`, `identity_review_suggested`, deferred deletions) and `failed_nights` | [Record identity](identity-and-versions.md#record-identity), [Reconciliation](reconciliation.md#reconciliation) |
 | `healthos backfill` (`--data-type <type>`, `--reset-abandoned`) | Starts a persisted backfill and waits; `--reset-abandoned` requeues abandoned windows, then runs | [Historical backfill](sync.md#historical-backfill) |
@@ -62,3 +62,14 @@ with the installed HealthOS CLI. Creating and sharing projects use local Git. Se
 
 The operator and server commands require a configured plugin runtime or supervisor.
 Without that binding they exit with `plugin_runtime_unavailable`.
+
+## Theme commands
+
+| Command | Effect |
+|---|---|
+| `theme add FILE [ID]...` | Installs every theme of a `themes.json` file, or only the named ones, without a network or the database; `-` reads standard input. The checks are the store's. All are installed or none: one refused theme stops the run, and a storage failure undoes it or names the themes that stayed changed. `--downgrade` also replaces a newer installed version. Prints the installed ids and versions as JSON; a refusal names every broken rule by its number in the [theme standard](../plugins/THEMES.md#the-rules). |
+| `theme list` | Prints the installed themes with their versions as JSON, and under `unusable` the ids of damaged copies that are not served. |
+| `theme remove ID...` | Removes installed themes, damaged copies included; the [way out](../plugins/THEMES.md#when-a-theme-makes-the-page-unusable) of a theme that makes the page unusable. None is removed when one is not installed (exit 2). The stored choice in the database stays. |
+
+Run these commands as the service's own user; another account is refused with
+`theme_storage_unavailable` (exit 1) and changes nothing.

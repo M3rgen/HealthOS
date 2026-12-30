@@ -54,10 +54,15 @@ def retry_after(
     """
     if header is None or (strict and not header):
         return None
-    if not strict:
-        try:
-            delay = float(header)
-        except ValueError:
+    try:
+        delay = float(header)
+    except ValueError:
+        if strict:
+            try:
+                delay = (parse_date(header) - now()).total_seconds()
+            except (TypeError, ValueError, OverflowError, OSError):
+                return None
+        else:
             try:
                 moment = parse_date(header)
             except (TypeError, ValueError, OverflowError, OSError):
@@ -70,16 +75,6 @@ def retry_after(
                 delay = (moment - current).total_seconds()
             except (TypeError, ValueError, OverflowError, OSError):
                 return None
-        except OverflowError:
-            return None
-        return max(0.0, delay) if isfinite(delay) else None
-    try:
-        delay = float(header)
-    except ValueError:
-        try:
-            delay = (parse_date(header) - now()).total_seconds()
-        except (TypeError, ValueError, OverflowError, OSError):
-            return None
     except OverflowError:
         return None
     return max(0.0, delay) if isfinite(delay) else None

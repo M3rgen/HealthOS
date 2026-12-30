@@ -167,10 +167,6 @@ def _public_code(
     return value if value in allowed else signer.label(domain, value)
 
 
-def _public_kind(value: str, signer: ArchiveEvidence) -> str:
-    return _public_code("kind", value, ("quantity",), signer)
-
-
 _PRIVATE_CODE: Final = re.compile("kind-[0-9a-f]{64}")
 
 

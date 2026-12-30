@@ -1,5 +1,6 @@
 import { focusVisible } from './accessibility.js';
 import { ApiError, errorText, request } from './api.js';
+import { element } from './dom.js';
 import { duration, num, percent } from './format.js';
 import { en as metricsEn, tr as metricsTr } from './i18n/baseline.js';
 import { en, tr } from './i18n/dashboard-explanation.js';
@@ -98,13 +99,6 @@ export function appendAlternatives(record, page, offset) {
   if (record.next_offset !== offset || record.alternatives.length !== offset ||
     page.alternatives_total !== record.alternatives_total || !validPage(page, offset)) return null;
   return { ...record, alternatives: [...record.alternatives, ...page.alternatives], next_offset: page.next_offset };
-}
-
-/** @template {keyof HTMLElementTagNameMap} Tag @param {Tag} tag @param {string} [value] */
-function element(tag, value) {
-  const node = document.createElement(tag);
-  if (value !== undefined) node.textContent = value;
-  return node;
 }
 
 /** @param {string} title */

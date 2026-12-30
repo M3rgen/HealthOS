@@ -1,11 +1,7 @@
+import { element as el } from '../dom.js';
 import { failure, t } from './strings.js';
 
-/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [text] */
-export function el(tag, text) {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+export { el };
 
 /** @param {HTMLElement} parent @param {string} label @param {string | number} value */
 export function fact(parent, label, value) {

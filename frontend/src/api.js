@@ -2,6 +2,7 @@
 // what went wrong, so no caller can mistake a failed answer for an empty archive.
 import { language, t } from './i18n/index.js';
 import { SERVER_CODES, SERVER_MESSAGES, SERVER_PATTERNS } from './i18n/server-messages.js';
+import { plainLook } from './plain-look.js';
 
 /** @typedef {'network'|'timeout'|'unauthorized'|'server'|'rejected'|'malformed'} ApiFailure */
 
@@ -30,6 +31,7 @@ let redirecting = false;
 export function redirectToLogin() {
   if (redirecting) return;
   redirecting = true;
+  plainLook('login');
   location.assign(`/login?${new URLSearchParams({ next: `${location.pathname}${location.search}${location.hash}` })}`);
 }
 
@@ -50,7 +52,7 @@ const isTimeout = error => (/** @type {{name?: string} | null} */ (error))?.name
  * The user-facing message for a fetch that failed before a usable response arrived.
  * @param {unknown} error
  */
-export function failureMessage(error) {
+function failureMessage(error) {
   return isTimeout(error) ? TIMEOUT_MESSAGE : UNREACHABLE_MESSAGE;
 }
 

@@ -3,6 +3,7 @@
 import base64
 import binascii
 import hashlib
+import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -47,6 +48,16 @@ type Channel = Literal["google", "garmin", "fit", "apple", "demo", "manual", "pl
 
 class ArchiveRefusal(Exception):
     """Fixed wire code for a bounded archive refusal."""
+
+
+def page_size(page: dict) -> int:
+    return len(json.dumps(page, ensure_ascii=False, allow_nan=False).encode())
+
+
+def checked_page(page: dict) -> dict:
+    if page_size(page) > PAGE_BYTES:
+        raise ArchiveRefusal("response_budget_exceeded")
+    return page
 
 
 class StreamOrder(BaseModel):
@@ -241,3 +252,12 @@ class ArchiveCipher:
     def sealed_length(position: Position) -> int:
         """The length ``seal`` gives this position, without sealing it."""
         return len(_PREFIX) + len(_urlsafe(bytes(28 + len(position.model_dump_json().encode()))))
+
+
+def open_cursor(settings: Settings, cursor: str | None) -> tuple[ArchiveCipher, Position | None]:
+    try:
+        cipher = ArchiveCipher.from_settings(settings)
+    except Exception:
+        code = "invalid_cursor" if cursor is not None else "archive_record_unavailable"
+        raise ArchiveRefusal(code) from None
+    return cipher, cipher.open(cursor) if cursor else None

@@ -53,12 +53,15 @@ from scripts.package_target import OfflineInstallation
 
 HEAD = verifier.HEADS[-1]
 # Revisions whose packages carry the receipt table (0061 added it; 0062 and 0063 add guards and
-# an unexported index only).
+# an unexported index only, 0064 another table, 0065 no change to the catalogue, 0066 an index).
 RECEIPT_HEADS = frozenset(
     {
         "20261208_0061_package_imports",
         "20261211_0062_plugin_no_replace",
         "20261213_0063_daily_validity",
+        "20261227_0064_token_placeholder",
+        "20261227_0065_token_rewrite",
+        "20261227_0066_weight_provider",
     }
 )
 # Every test replaces reserve_target, so no installation is ever opened.
@@ -1329,7 +1332,7 @@ def test_retained_row_production_charges():
             assert admission._bounds(destination, layout).row_base == expected
             counts.add(len(destination.c))
             tables.add(name)
-    assert len(tables) == 84
+    assert len(tables) == 85
     assert max(counts) == 32
     assert seen_fixed == fixed
     assert bare == {("context_journal_entries", "score")}

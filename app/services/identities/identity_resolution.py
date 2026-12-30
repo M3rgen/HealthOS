@@ -363,10 +363,9 @@ def link_written(
         shown = (group.reading, group.identity.shape)
         newly[(group.identity.match, chains.device(group.source), shown)].append((group, row))
     for (key, device, value), entries in sorted(newly.items(), key=lambda item: item[0][:2]):
-        # google id -> (fingerprint, end, stored row or None, the page's group or None)
-        members: dict[str, tuple[str, str | None, StoredRow | None, Group | None]] = {}
+        members: dict[str, tuple[str, StoredRow | None, Group | None]] = {}
         for group, row in entries:
-            members[ids[group.indexes[0]]] = (group.source, group.identity.shape, row, group)
+            members[ids[group.indexes[0]]] = (group.source, row, group)
         for other in stored.of_match.get(key, ()):
             if (
                 other.google_data_point_id in members
@@ -378,21 +377,20 @@ def link_written(
             ):
                 continue
             writer = page.claimed.get(other.raw_id)
-            shape = writer.identity.shape if writer is not None else other.identity.shape
-            members[other.google_data_point_id] = (other.identity.source, shape, other, writer)
+            members[other.google_data_point_id] = (other.identity.source, other, writer)
         if len(members) < 2:
             continue
 
         def rank(item) -> tuple:
-            google_id, (source, _, _, group) = item
+            google_id, (source, _, group) = item
             # A fingerprint first seen in this page is the newest form of all.
             first = first_seen.get(source)
             return (group is not None, first.isoformat() if first else "~", google_id)
 
-        holder_id, (holder_source, _, holder_row, holder_group) = max(members.items(), key=rank)
+        holder_id, (holder_source, holder_row, holder_group) = max(members.items(), key=rank)
         digest, record = _link_content(holder_group, holder_row, stored)
         beyond = {row.raw_id for row in stored.beyond(holder_row)} if holder_row else set()
-        for google_id, (source, _, row, group) in sorted(members.items()):
+        for google_id, (source, row, group) in sorted(members.items()):
             if google_id == holder_id or source == holder_source:
                 continue
             if row is not None and row.raw_id in beyond:

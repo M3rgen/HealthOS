@@ -409,24 +409,19 @@ async def _presence_record_count(
     candidates = summary_coverage_candidates(session, spec.name, window) if metric else None
     if candidates is not None:
         return await session.scalar(select(func.count()).select_from(candidates))
-    elif model is not None and metric is not None and metric.read == "steps":
+    if model is not None and metric is not None and metric.read == "steps":
         # Step readers now select current raw intervals. Bound that same candidate
         # set, including corrections whose retained normalized interval moved away.
         return await step_rows(session, lower, upper)
-    elif model is not None and metric is not None:
-        if metric.read == "sleep":
-            # Current wake dates, including missing starts; never retained old dates.
-            bounds = (
-                Raw.data_type == spec.name,
-                *sleep_wake_window(Raw.source_end_time, lower, upper),
-            )
-        else:
-            # Weight presence reads current source timestamps, including invalid
-            # corrections moved away from their preserved normalized timestamp.
-            bounds = condition
-        return await session.scalar(select(func.count()).select_from(Raw).where(*bounds))
-    else:
-        return await session.scalar(select(func.count()).select_from(Raw).where(*condition))
+    if model is not None and metric is not None and metric.read == "sleep":
+        # Current wake dates, including missing starts; never retained old dates.
+        condition = (
+            Raw.data_type == spec.name,
+            *sleep_wake_window(Raw.source_end_time, lower, upper),
+        )
+    # Weight presence reads current source timestamps, including invalid
+    # corrections moved away from their preserved normalized timestamp.
+    return await session.scalar(select(func.count()).select_from(Raw).where(*condition))
 
 
 async def presence(

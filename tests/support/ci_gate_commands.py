@@ -76,6 +76,7 @@ REQUIRED_COMMANDS = {
     ),
     "browser": (
         r"npm ci$",
+        r"--python 3\.12\.16 python scripts/third_party_licenses\.py --check$",
         r"npm run lint$",
         r"npx vite build ",
         r"npm run test:browser$",

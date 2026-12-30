@@ -573,7 +573,7 @@ def test_the_civil_index_repair_confirms_its_target_first():
     first = flat(steps.split("\n2. ", 1)[0])
     assert "1. Before any DDL, confirm the target" in first
     assert "`docker compose ls`" in first and "system_identifier, current_database()" in first
-    assert f"must print `{REVISION} (head)`" in first
+    assert f"must print `{REVISION} (head)`, or a later revision" in first
     assert "Never run these steps on 0062" in first
     # The confirmation comes before the extractor install, the first DDL.
     assert steps.index("Before any DDL") < steps.index("civil-extractor.sql")

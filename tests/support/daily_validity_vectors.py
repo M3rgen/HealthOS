@@ -54,6 +54,11 @@ VECTORS = (
     ('"1e-10000"', (True, True), False),
 )
 
+_GARMIN_SCALAR_FIELDS = {
+    "hrv_ms": ("hrv-summaries", "lastNightAvg", HeartRateVariability, "rmssd", "hrv"),
+    "spo2": ("spo2", "averageSpO2", OxygenSaturation, "spo2", "spo2"),
+}
+
 GARMIN_SCALAR_BINDINGS = (
     (None, 50, 50),
     ("false", 50, None),
@@ -238,10 +243,7 @@ async def check_garmin_step_underflow(sessions, token, expected):
 
 
 async def check_garmin_scalar_binding(sessions, metric, projected, token, stored, expected):
-    kind, field, model, column, prefix = {
-        "hrv_ms": ("hrv-summaries", "lastNightAvg", HeartRateVariability, "rmssd", "hrv"),
-        "spo2": ("spo2", "averageSpO2", OxygenSaturation, "spo2", "spo2"),
-    }[metric]
+    kind, field, model, column, prefix = _GARMIN_SCALAR_FIELDS[metric]
     key = f"{prefix}:{DAY}"
     normalized_key = f"synthetic:{key}"
     async with sessions.begin() as session:
@@ -289,10 +291,7 @@ def garmin_scalar_publications():
 
 
 async def check_garmin_scalar_publication(sessions, metric, state, body, expected):
-    kind, model, column, prefix = {
-        "hrv_ms": ("hrv-summaries", HeartRateVariability, "rmssd", "hrv"),
-        "spo2": ("spo2", OxygenSaturation, "spo2", "spo2"),
-    }[metric]
+    kind, _, model, column, prefix = _GARMIN_SCALAR_FIELDS[metric]
     key = f"{prefix}:{DAY}"
     normalized_key = f"synthetic:{key}"
     row_id = UUID(int=1)
@@ -479,10 +478,7 @@ async def check_garmin_scalar_identity(sessions, metric, identity, pending, expe
 
     from app.services.providers.garmin_normalize import normalize_window
 
-    kind, field, model, column, prefix = {
-        "hrv_ms": ("hrv-summaries", "lastNightAvg", HeartRateVariability, "rmssd", "hrv"),
-        "spo2": ("spo2", "averageSpO2", OxygenSaturation, "spo2", "spo2"),
-    }[metric]
+    kind, field, model, column, prefix = _GARMIN_SCALAR_FIELDS[metric]
     key = f"{prefix}:{DAY}"
     if pending:
         await store_page(sessions, kind, [{"calendarDate": str(DAY), field: 50}], NOW)

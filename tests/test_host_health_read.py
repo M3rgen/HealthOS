@@ -154,7 +154,21 @@ async def test_untraced_dashboard_selects_and_bytes_match_base(sqlite_sessions):
     # the three Apple scalar reads by D; the Google daily summary relation by B, D, E2 (civil-day
     # candidates) and F (the remote arm reads google_summary_discordant_days; a remote summary
     # counts only under its own key). Putting the 19 originals back gives the earlier digest.
-    assert sql_digest == "cc0e6e6398ad53b0722976c8b6ec242d16278bb8a9769c4d4e18affaac9739dc"
+    # Body series (19 Dec 2026): the profile's sample and Apple weight reads select only time and
+    # kilograms and both break a tie at one instant by record key (the sample read had no tie
+    # order); the other 31 statements are unchanged. The two originals give the earlier digest.
+    # Apple weight must read the entire newest group to detect conflicts. Restoring LIMIT
+    # and OFFSET to that statement alone gives the earlier digest (c0254af6533e3914…).
+    # Body read bounds: the two scalar quarantine probes carry OFFSET 0 and the
+    # weight lookup uses a correlated EXISTS. The remaining 30 statements, the
+    # query count and the dashboard bytes are unchanged (was b22ea374ec242980…).
+    # The two scalar reads compute eligibility inside the ordered time window and
+    # filter outside it to preserve the first source at a tie (was fe05306dcd382f3d…).
+    # The five body reads give the record name and share one order, which no plan can change; the
+    # two scalar reads need no ordered window for it. The other 28 statements, the query count
+    # and the dashboard bytes are unchanged (was cdf5c0a0969b4e85…).
+    # All of them but the single-row sample read ask for one page (was df44244e180ff392…).
+    assert sql_digest == "dedb2a6c0eab57efe8e32031651811c9e9230614c09f82515c4524808b53f3e0"
 
 
 RESTING = "daily-resting-heart-rate"

@@ -62,12 +62,17 @@ class DashboardSources:
             ~deleted_and_held.exists(),
         )
 
-    def raw(self, data_types):
+    def raw(self, data_types, *, probe_quarantine: bool = False):
         if self.include_source_deleted:
             # A quarantine on either side still hides the record (only deletion is let in).
             return and_(
                 RawHealthData.is_quarantined.is_(False),
                 ~self.any_superseded,
-                *(~clause for clause in normalized_quarantined(RawHealthData, data_types)),
+                *(
+                    ~clause
+                    for clause in normalized_quarantined(
+                        RawHealthData, data_types, probe_quarantine=probe_quarantine
+                    )
+                ),
             )
-        return raw_counted(data_types=data_types)
+        return raw_counted(data_types=data_types, probe_quarantine=probe_quarantine)

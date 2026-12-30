@@ -99,7 +99,7 @@ from support.daily_validity_vectors import (
     garmin_scalar_publications,
 )
 from support.g_method_partition import check_retained_method_partition
-from support.migration_chain import HEAD, PLUGIN_NO_REPLACE
+from support.migration_chain import DAILY_VALIDITY, PLUGIN_NO_REPLACE
 from test_pg_selected_input_invalidation import _until_fence_waiter
 
 from app.models.derived import DerivedDay
@@ -465,7 +465,9 @@ def test_pg_daily_0063_expiry_survives_impossible_counters(database_url, alembic
 def test_pg_daily_0063_refuses_locked_returning_day(
     database_url, alembic_config, monkeypatch, forward
 ):
-    start, target = (PLUGIN_NO_REPLACE, HEAD) if forward else (HEAD, PLUGIN_NO_REPLACE)
+    start, target = (
+        (PLUGIN_NO_REPLACE, DAILY_VALIDITY) if forward else (DAILY_VALIDITY, PLUGIN_NO_REPLACE)
+    )
     operation = command.upgrade if forward else command.downgrade
     method = (NEW_METHODS if forward else OLD_METHODS)[0]
     command.upgrade(alembic_config, start)
@@ -513,7 +515,9 @@ ORDER BY 1, 2, 3
 def test_pg_daily_0063_refuses_a_held_stamp_row(database_url, alembic_config, monkeypatch, forward):
     """A locking read of the Alembic stamp makes 0063 refuse before its first change, both
     ways, instead of waiting at the final revision bump while writers are excluded."""
-    start, target = (PLUGIN_NO_REPLACE, HEAD) if forward else (HEAD, PLUGIN_NO_REPLACE)
+    start, target = (
+        (PLUGIN_NO_REPLACE, DAILY_VALIDITY) if forward else (DAILY_VALIDITY, PLUGIN_NO_REPLACE)
+    )
     operation = command.upgrade if forward else command.downgrade
     command.upgrade(alembic_config, start)
     engine = create_engine(database_url.replace("+asyncpg", "+psycopg"))

@@ -12,7 +12,6 @@ from collections.abc import Collection
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -63,7 +62,6 @@ from app.services.readers import (
     daily_window,
     sleep_wake_filter,
 )
-from app.services.shared import finite_number
 
 from .garmin_daily_input import binding_day, daily_input_rows, preflight_daily_inputs
 from .garmin_daily_values import SCALARS, paid_scalar_values, scalar_values
@@ -75,10 +73,6 @@ from .garmin_versions import current_row
 from .garmin_workout_values import workout_values
 
 _DAILY_SCALARS = {"steps": (Steps, Steps.count, "steps", (("steps", ()),)), **SCALARS}
-
-
-def _float(value: Decimal | None) -> float | None:
-    return finite_number(value) if value is not None else None
 
 
 @dataclass(frozen=True)

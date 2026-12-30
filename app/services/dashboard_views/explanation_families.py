@@ -36,7 +36,6 @@ from app.schemas.dashboard_explanation import Metric
 
 from .explanation_metadata import CellKey
 
-type Family = tuple[str, ...]
 _METRIC_MODELS = {
     "steps": Steps,
     "sleep_seconds": SleepSession,

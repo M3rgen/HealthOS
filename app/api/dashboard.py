@@ -28,6 +28,7 @@ from app.db.contracts import SessionFactory
 from app.db.dialect import database
 from app.db.session import SessionLocal, get_session
 from app.schemas.dashboard import (
+    BodyMeasurements,
     Dashboard,
     DashboardBaseline,
     History,
@@ -48,6 +49,7 @@ from app.services.dashboard_views import (
     selected_read,
     sleep_sessions,
 )
+from app.services.dashboard_views.dashboard_body import body_measurements
 from app.services.dashboard_views.dashboard_history import (
     HistoryPageNotFound,
     HistoryReading,
@@ -237,7 +239,12 @@ async def dashboard_http(
     capture = explanation_capture.BoardCapture()
     async with database(session).readonly(session, repeatable=True):
         result = await dashboard_data(
-            session, query=query, settings=settings, include_selected_sources=True, capture=capture
+            session,
+            query=query,
+            settings=settings,
+            include_selected_sources=True,
+            capture=capture,
+            profile_origin=True,
         )
     response.headers[dashboard_explanation.BOARD_HEADER] = dashboard_explanation.publish(
         owner, capture.board
@@ -263,7 +270,11 @@ async def dashboard(
 ) -> Dashboard:
     query, _ = _dashboard_query(days, end_date, timezone)
     return await dashboard_data(
-        session, query=query, settings=settings, include_selected_sources=True
+        session,
+        query=query,
+        settings=settings,
+        include_selected_sources=True,
+        profile_origin=True,
     )
 
 
@@ -276,6 +287,26 @@ def _dashboard_query(
     if end_date > today:
         raise HTTPException(422, "Gelecek tarih seçilemez.")
     return DashboardQuery(end_date, days, timezone), today
+
+
+@dataclass(frozen=True)
+class BodyParameters:
+    days: int = Query(60, ge=1, le=366)
+    end_date: date | None = None
+    timezone: str = "UTC"
+
+
+@router.get("/body", response_model=BodyMeasurements)
+async def body(
+    params: Annotated[BodyParameters, Depends()],
+    session: AsyncSession = Depends(get_session),
+    settings: Annotated[Settings | None, Depends(dashboard_settings)] = None,
+) -> BodyMeasurements:
+    """Every counted height, weight, body fat and muscle record of the civil days, per metric
+    oldest first, and the newest one before them (docs/reference/api.md). Records only."""
+    query, _ = _dashboard_query(params.days, params.end_date, params.timezone)
+    async with database(session).readonly(session, repeatable=True):
+        return await body_measurements(session, query, settings=settings)
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,22 @@
+/* Honest theme 3: terminal, one green, scan lines. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #050805; --surface: #0a100a; --surface-2: #0f180f; --inset: #060a06;
+    --text: #c8ffc8; --muted: #7fbf7f; --amber: #39ff6a; --button-ink: #021;
+    --radius-panel: 0px; --radius-control: 0px;
+    --figure-model-light: #c8ffc8; --figure-floor-width: narrow;
+  }
+  body { font-family: "JetBrains Mono", ui-monospace, monospace; }
+  .brand-wordmark::after { content: "_"; }
+  .panel-heading h2::before { content: "$ "; }
+  .panel { border: 1px dashed var(--line); }
+  body::after {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, #0000 0 1px, #00000020 1px 3px);
+  }
+  .metric-top strong { text-shadow: 0 0 8px #39ff6a55; letter-spacing: 1px; }
+  .chart svg { filter: drop-shadow(0 0 4px #39ff6a) brightness(1.1); }
+  .nav-button.active { background: var(--amber); color: var(--button-ink); }
+}

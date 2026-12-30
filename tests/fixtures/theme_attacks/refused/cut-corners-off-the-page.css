@@ -1,0 +1,5 @@
+/* round corners of 999px on what clips: the corners of the page and the controls in them are cut away */
+@layer base, components, theme, overrides;
+@layer theme {
+main, .page, .system-group { border-radius: 999px; }
+}

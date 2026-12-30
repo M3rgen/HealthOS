@@ -46,7 +46,7 @@ from .dashboard_daily import (
     prefetch_dashboard,
     set_status,
 )
-from .dashboard_profile import dashboard_profile
+from .dashboard_profile import BodyScope, dashboard_profile
 from .explanation_capture import BoardCapture, BoardDecisions, ReaderOutcomes
 from .explanation_history import HistoryWindow
 from .selected_read import (
@@ -157,6 +157,7 @@ async def dashboard_data(
     include_selected_sources: bool = False,
     capture: BoardCapture | None = None,
     direct: LiveDirect | None = None,
+    profile_origin: bool = False,  # only the dashboard's own route asks (ProfileMeasurement)
 ) -> Dashboard:
     """The civil-day read model: per day the five values, each the *selected* source's value
     under the precedence policy (app/services/identities/source_precedence.py) with the other
@@ -204,9 +205,8 @@ async def dashboard_data(
         policy,
         selection,
     )
-    profile = await dashboard_profile(
-        session, window.stop, sources, apple_enabled=APPLE_ARCHIVE in selection.archives
-    )
+    scope = BodyScope.of(selection.archives, policy)
+    profile = await dashboard_profile(session, window.stop, sources, scope, origin=profile_origin)
     set_status(rows)
     result: Dashboard = {
         "timezone": query.timezone,
@@ -328,7 +328,7 @@ async def _heart_chart(
         source = combined[0].summary_source if combined else None
         return hours, {
             "source": source,
-            "label": _label(source),
+            "label": label(source),
             "alternatives": [],
             "activity_windows": None,
         }
@@ -352,8 +352,8 @@ async def _heart_chart(
     ranked = sorted(series, key=lambda code: (policy.rank(code, "health"), code))
     return hours, {
         "source": ranked[0],
-        "label": _label(ranked[0]),
-        "alternatives": [{"source": code, "label": _label(code)} for code in ranked[1:]],
+        "label": label(ranked[0]),
+        "alternatives": [{"source": code, "label": label(code)} for code in ranked[1:]],
         "activity_windows": next(
             (read.activity_source for read in combined if read.activity_windows), None
         ),
@@ -368,7 +368,3 @@ def hourly_means(samples: list[tuple[datetime, float]], zone: ZoneInfo) -> list[
         buckets.setdefault(moment.astimezone(zone).hour, []).append(bpm)
     means = [finite_mean(buckets.get(hour, [])) for hour in range(24)]
     return [round(value, 1) if value is not None else None for value in means]
-
-
-def _label(source: str | None) -> str | None:
-    return label(source)

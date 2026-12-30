@@ -16,7 +16,7 @@ each day once instead of once per row.
 import re
 from collections.abc import Iterable
 
-from app.db.guards import GuardSet
+from app.db.guards import GuardSet, trigger_refs
 from app.db.postgres import BUILD_LOCK
 
 from .derived_apple_inputs import SELECTED_KEY, apple_raw_statement, wake_scope
@@ -268,11 +268,7 @@ def statements():
     for table, (operations, columns, affected) in SPECS.items():
         for operation in operations:
             name = f"derived_{table}_{operation.lower()}"
-            refs = (
-                ("OLD", "NEW")
-                if operation == "UPDATE"
-                else (("OLD",) if operation == "DELETE" else ("NEW",))
-            )
+            refs = trigger_refs(operation)
             predicate = " OR ".join(f"({affected(ref)})" for ref in refs)
             changed = " OR ".join(
                 f"NEW.{column} IS DISTINCT FROM OLD.{column}" for column in columns
@@ -385,9 +381,7 @@ def _legacy_selected_table(table: str, operation: str, refs: tuple[str, ...], pg
 def _selected_predicate(table: str, operation: str, pg: bool) -> str:
     if table not in DIRECT_COLUMNS:
         return f"{SELECTED_KEY} AND ({_extra_selected(table, operation)})"
-    refs = (
-        ("OLD", "NEW") if operation == "UPDATE" else ("OLD",) if operation == "DELETE" else ("NEW",)
-    )
+    refs = trigger_refs(operation)
     selected = " OR ".join(normalized_scope(table, ref, pg) for ref in refs)
     legacy = _legacy_selected_table(table, operation, refs, pg)
     return f"CASE WHEN {SELECTED_KEY} THEN ({selected}) ELSE ({legacy}) END"

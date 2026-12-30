@@ -13,6 +13,7 @@ from support.migration_chain import (
     PACKAGE_IMPORT_MIGRATION,
     PLUGIN_NO_REPLACE_MIGRATION,
     SELECTED_MIGRATION,
+    TOKEN_PLACEHOLDER_MIGRATION,
 )
 
 import app.models
@@ -21,6 +22,7 @@ from app.db.base import Base
 from app.models import (
     apple,
     apple_packages,
+    archive_redactions,
     context_journal,
     coverage_invalidation,
     heart_invalidation,
@@ -104,6 +106,13 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
     assert len(receipt_pg) == len(receipt_triggers) == 2 and len(receipt_sqlite) == 3
     assert receipt_pg.items() <= pg.items() and set(receipt_triggers) <= set(triggers)
     assert receipt_sqlite.items() <= sqlite.items()
+    ledger_pg, ledger_functions, ledger_triggers = guards.definitions(archive_redactions.GUARDS)
+    ledger_sqlite = sqlite_guards.definitions(archive_redactions.GUARDS)
+    assert ledger_pg == TOKEN_PLACEHOLDER_MIGRATION.PG_TRIGGER_SQL and not ledger_functions
+    assert ledger_sqlite == TOKEN_PLACEHOLDER_MIGRATION.SQLITE_TRIGGER_SQL
+    assert len(ledger_pg) == len(ledger_triggers) == 2 and len(ledger_sqlite) == 3
+    assert ledger_pg.items() <= pg.items() and set(ledger_triggers) <= set(triggers)
+    assert ledger_sqlite.items() <= sqlite.items()
     selected_names = {
         "derived_apple_raw_records_insert",
         "derived_garmin_daily_projections_insert",
@@ -136,6 +145,7 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
             | package_pg
             | journal_pg
             | receipt_pg
+            | ledger_pg
         )
         and name not in selected_names
     }
@@ -151,6 +161,7 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
         - set(package_triggers)
         - set(journal_triggers)
         - set(receipt_triggers)
+        - set(ledger_triggers)
         - {trigger for trigger in triggers if trigger[1] in selected_names}
     )
     assert len(original) == len(old_triggers) == 109
@@ -172,6 +183,7 @@ def test_archive_guard_counts_and_registered_functions_are_unchanged():
         - package_sqlite.keys()
         - journal_sqlite.keys()
         - receipt_sqlite.keys()
+        - ledger_sqlite.keys()
         - selected_names
         - replacement_guards.keys()
         - plugin_replacement_guards.keys()

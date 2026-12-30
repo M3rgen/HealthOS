@@ -1,8 +1,9 @@
-import { shortDate } from './dates.js';
+import { shortDate, todayKey } from './dates.js';
 import { escape } from './format.js';
 import { setAttr, setText } from './dom.js';
 import { t } from './i18n/index.js';
 import { METRICS, measurementText } from './measurement-metrics.js';
+import { profileSource } from './profile-source.js';
 
 /** @param {{iconMarkup: (name: string) => string, getZone: () => string}} parts */
 export function setupProfileValues({ iconMarkup, getZone }) {
@@ -22,18 +23,23 @@ export function setupProfileValues({ iconMarkup, getZone }) {
     return { key, label, button, note: /** @type {HTMLElement} */ (row.querySelector('small')) };
   });
   return {
-    /** @param {Record<string, import('./state.js').Measurement | undefined>} profile */
-    update(profile) {
+    /**
+     * @param {Record<string, import('./state.js').Measurement | undefined>} profile
+     * @param {string} shown the shown civil day (the API's end_date)
+     */
+    update(profile, shown) {
+      const text = t.overview.profile;
       for (const { key, label, button, note } of rows) {
         const item = profile[key];
         const value = item ? measurementText(key, item.value) : '—';
         setText(button, value);
-        setAttr(button, 'aria-label', t.overview.profile.addMeasurement(label, value));
-        setText(note, item
-          ? shortDate(item.measured_at, getZone())
-          : key === 'muscle'
-            ? t.overview.profile.manualOnly
-            : t.overview.profile.noMeasurement);
+        const { kind, origin } = profileSource(item, shown, getZone());
+        const when = kind === 'today'
+          ? shown === todayKey(getZone()) ? text.today : text.thatDay
+          : item ? shortDate(item.measured_at, getZone()) : '';
+        const detail = kind === 'none' ? '' : origin ? text.note(text.origin[origin], when) : when;
+        setAttr(button, 'aria-label', text.addMeasurement(label, value, detail));
+        setText(note, kind === 'none' ? key === 'muscle' ? text.manualOnly : text.noMeasurement : detail);
       }
     },
   };

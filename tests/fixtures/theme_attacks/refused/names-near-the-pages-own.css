@@ -1,0 +1,5 @@
+/* the page's own measure through a longer name */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --figure-h-: #fff; --figure-hh: #fff; }
+}

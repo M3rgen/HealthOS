@@ -500,6 +500,7 @@ class ColdAttempt(Attempt):
     phase = "reserved"
     revisions: tuple[str, ...] = ()
     reason: str | None = None
+    detail: tuple[str, ...] = ()
     content = "unchecked"
     plugin = "unchecked"
     selected: dict | None = None
@@ -515,6 +516,7 @@ class ColdAttempt(Attempt):
             operation="cold",
             phase=self.phase,
             reason=self.reason,
+            detail=self.detail,
             before_migration=self.revisions,
             content=self.content,
             plugin=self.plugin,

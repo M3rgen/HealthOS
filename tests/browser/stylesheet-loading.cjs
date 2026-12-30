@@ -54,21 +54,25 @@ run(async () => {
           panelRadius: style('.profile-panel').borderTopLeftRadius,
           bodyBackground: style('body').backgroundColor,
           pageBackground: style('html').backgroundColor,
+          // The tokens of the theme on the page (HEALTHOS_TEST_THEME; Nil without it).
+          radiusToken: style('html').getPropertyValue('--radius-panel').trim(),
+          pageToken: `rgb(${[1, 3, 5].map(at => parseInt(style('html').getPropertyValue('--page').trim().slice(at, at + 2), 16)).join(', ')})`,
           sheets: [...document.styleSheets].map(sheet => sheet.cssRules.length),
           artwork: urls.map(url => new URL(url).pathname),
           brandStroke: style('.brand .brand-mark').stroke,
           overflow: document.scrollingElement.scrollHeight > innerHeight || document.scrollingElement.scrollWidth > innerWidth,
         };
       });
-      assert.match(state.fontFamily, /Inter Variable/);
+      const theme = process.env.HEALTHOS_TEST_THEME;
+      assert.match(state.fontFamily, theme === 'fosfor' ? /ui-monospace/ : /Inter Variable/);
       assert.equal(state.fontsLoaded, true, 'bundled Turkish font subsets must load');
       assert.equal(state.modelPosition, 'relative');
-      assert.equal(state.panelRadius, '14px', 'visual polish must override the base panel radius');
+      assert.equal(state.panelRadius, state.radiusToken, 'visual polish must override the base panel radius');
       assert.ok(stylesheets.length > 0, 'the built stylesheet must be fetched');
       assert.ok(state.sheets.length > 0 && state.sheets.every(rules => rules > 0), 'every stylesheet must parse');
       assert.equal(state.bodyBackground, 'rgba(0, 0, 0, 0)', 'asset canvas must override the polish background');
-      assert.equal(state.pageBackground, 'rgb(24, 24, 20)', 'the root canvas keeps the --page colour');
-      assert.deepEqual(state.artwork, ['/assets/bg/grain-tile.webp', '/assets/bg/vignette.webp'],
+      assert.equal(state.pageBackground, state.pageToken, 'the root canvas keeps the --page colour');
+      assert.deepEqual(state.artwork, ['/assets/bg/grain-tile.webp', ...(theme === 'baski' ? [] : ['/assets/bg/vignette.webp'])],
         'the root background must not reset the grain tile (no `background` shorthand on :root)');
       assert.equal(state.brandStroke, 'none', 'appearance must preserve the full-colour header artwork');
       assert.equal(state.overflow, false);

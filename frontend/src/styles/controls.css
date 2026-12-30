@@ -102,7 +102,7 @@
   color: var(--amber);
 }
 .bad {
-  color: var(--heart-icon);
+  color: var(--bad);
 }
 .dialog-heading {
   display: flex;
@@ -128,7 +128,7 @@ form > label {
 }
 .form-error {
   font-size: 0.8125rem;
-  color: #ffafbd;
+  color: color-mix(in srgb, var(--bad) 50%, var(--text));
   margin-top: 10px;
 }
 .button-icon {
@@ -218,7 +218,7 @@ form > label {
     color var(--dur-fast);
 }
 .icon-button:hover {
-  background: rgb(255 255 255 / 0.06);
+  background: var(--edge);
   color: var(--text);
 }
 .icon-button span,
@@ -279,9 +279,6 @@ dialog[open] {
   animation: dialog-in var(--dur) var(--ease-out);
 }
 @media (max-width: bp(w540)) {
-  .fine-print {
-    font-size: 0.75rem;
-  }
   .panel-heading h2 {
     font-size: 1.375rem;
   }
@@ -305,9 +302,6 @@ dialog[open] {
 @media (min-width: bp(w901)) and (min-height: 51.3125em) {
   .panel-heading h2 {
     font-size: 1.5rem;
-  }
-  .status-text {
-    font-size: 0.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {

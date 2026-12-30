@@ -12,7 +12,7 @@ packed: callers keep source-deleted and traced reads on the raw reader.
 """
 
 from collections.abc import AsyncGenerator, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -41,10 +41,9 @@ from app.models.state import RawHealthData
 from app.models.step_projection import StepHour, StepProjectionState, packable
 
 from .health_evidence import raw_reference
-from .measurement_windows import LONG_STEPS_VALID, step_is_long
+from .measurement_windows import LONG_STEPS_VALID, step_is_long, utc_hour
 
 METHOD = "google-steps-raw/1"
-TABLES = {StepHour.__tablename__, StepProjectionState.__tablename__}
 HOUR = timedelta(hours=1)
 # Hour packets per fetch: one hour holds about a hundred documents.
 _BATCH = 24
@@ -52,10 +51,6 @@ _BATCH = 24
 
 class PacketsUnusable(Exception):
     """The packets cannot serve this read; the raw reader can."""
-
-
-def utc_hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
 
 def sha256_hex(value: ColumnElement[Any] | QueryableAttribute[Any]):
@@ -192,14 +187,28 @@ def statement(
         # payload hash, including when a correction reused the same raw row ID.
         entries = func.jsonb_array_elements(packet.samples).table_valued("entry").render_derived()
         raw_id = cast(entries.c.entry.op("->>")(0), Uuid)
+        raw = RawHealthData
+        key = cast(raw.id, Text)
         hashes = (
-            select(func.jsonb_object_agg(cast(RawHealthData.id, Text), RawHealthData.payload_hash))
+            select(func.jsonb_object_agg(key, raw.payload_hash))
             .select_from(entries)
-            .join(RawHealthData, RawHealthData.id == raw_id)
             .correlate(packet)
+        )
+        # A digest proves the packet body, not its raw references. Use the original
+        # UUID lookup for carry-in and whenever the range misses any entry.
+        by_id = hashes.join(raw, raw.id == raw_id).scalar_subquery()
+        hourly = (
+            hashes.join(raw, key == entries.c.entry.op("->>")(0))
+            .where(
+                raw.data_type == "steps",
+                raw.source_start_time >= packet.bucket,
+                raw.source_start_time < packet.bucket + HOUR,
+            )
+            .having(func.count() == func.jsonb_array_length(packet.samples))
             .scalar_subquery()
         )
-        query = query.add_columns(case((intact, hashes)).label("hashes"))
+        current = func.coalesce(case((packet.bucket != lo, hourly)), by_id)
+        query = query.add_columns(case((intact, current)).label("hashes"))
     return query
 
 

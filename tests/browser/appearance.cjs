@@ -1,5 +1,5 @@
 // Synthetic fixtures; no live account records.
-// Appearance settings: preset selection persists across reloads, "Varsayılana dön"
+// Appearance settings: preset selection persists across reloads, "Tümünü varsayılana döndür"
 // restores defaults, uploads are validated, and an uploaded SVG is only ever shown
 // through a blob: URL (its markup and script never reach the DOM).
 // Run with `cd frontend && npm run test:browser`, or against your own Vite server:
@@ -136,8 +136,23 @@ async function mock(page, problems) {
       await page.locator('input[name="appearance-logo"][value="upload"]').waitFor({ state: 'detached' });
       assert.equal(await page.locator('[data-appearance-kind="logo"] [data-remove]').isHidden(), true);
 
+      // Another tab, open since before the logo was chosen here, changes only its own choice.
+      const other = await context.newPage();
+      other.on('pageerror', e => problems.push(`pageerror: ${e.message}`));
+      await mock(other, problems);
+      await other.goto(BASE);
+      await other.waitForFunction(() => document.documentElement.dataset.appearanceReady === '');
+      const choose = (tab, name, id) => tab.locator(`input[name="appearance-${name}"][value="${id}"]`).evaluate(input => input.click());
+      await choose(page, 'logo', 'dial');
+      await choose(other, 'umay', 'umay-alt');
+      await other.close();
+      await load();
+      s = await state();
+      assert.match(s.customMark ?? '', /logo\/dial\/mark\.svg$/, 'a choice in another tab must not take the logo back');
+      assert.match(s.avatar, /umay-alt\.webp$/, 'the choice of the other tab');
+
       assert.deepEqual(problems, []);
-      console.log(`PASS ${width}x${height}: preset persistence, keyboard selection, validation, safe SVG upload, reset, remove`);
+      console.log(`PASS ${width}x${height}: preset persistence, keyboard selection, validation, safe SVG upload, reset, remove, a second tab`);
       await context.close();
     }
   } finally { await browser.close(); }

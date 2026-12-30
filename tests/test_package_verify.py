@@ -87,6 +87,8 @@ def projected_names(head, derived, omit):
         names -= {"context_journal_entries", "context_journal_labels"}
     if head in verifier.HEADS[:6]:
         names.discard("package_imports")
+    if head in verifier.HEADS[:9]:
+        names.discard("archive_redactions")
     if not derived:
         names -= set(verifier.SCHEMAS["derived"]) - verifier.NORMALIZED
     if omit:

@@ -76,6 +76,9 @@ HEADS = (
     "20261208_0061_package_imports",
     "20261211_0062_plugin_no_replace",
     "20261213_0063_daily_validity",
+    "20261227_0064_token_placeholder",
+    "20261227_0065_token_rewrite",
+    "20261227_0066_weight_provider",
 )
 # The digest pins the ordered columns (including storage types, scales and nullability)
 # and foreign keys of each PostgreSQL projection. The class is checked separately.
@@ -129,6 +132,7 @@ SCHEMAS = {
         "webhook_notifications": "53bebde3b034bdf85784f419ab5ec3c2e8fa197fed7687c5d1d330b3fab19fc5",
     },
     "provenance": {
+        "archive_redactions": "6b57b1c806ab00b4e2cf2292175308be0908caddf37f1e6056e9d143d29fcf24",
         "package_imports": "040a1953b0d9702bf02b14503c4dfb5c658958e59291ecf08b7dc3ff031f0fcd",
         "apple_import_package_members": (
             "522aa7d439a7a9888bcb45499ba628c347561f09bb6050f05e5101a1c0c453f1"
@@ -323,7 +327,6 @@ SEMVER = re.compile(
     r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
     r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
-EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 MESSAGES = {
     "zip": "Invalid ZIP / Geçersiz ZIP",
     "limit": "Cannot verify: exceeds the verifier's limit / Doğrulayıcı sınırı aşıldı",
@@ -684,6 +687,8 @@ def _catalogue(head, options):
         classes.pop("package_imports")
     if head < 8:
         classes.pop("google_summary_discordant_days")
+    if head < 9:
+        classes.pop("archive_redactions")
     selected = classes.keys() - set().union(*EXCLUDED_TABLES.values())
     if options["omit_gps_files_and_tracks"]:
         selected -= WHOLE_LOCATION
@@ -2239,18 +2244,11 @@ def _webhook_evidence(db, row, totals):
         db.execute("INSERT INTO webhook_notifications VALUES (?, ?, ?)", (element, exact, stored))
 
 
-def _webhook_object(pairs):
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError
-    return value
-
-
 def _webhook_elements(archive, db, body, directory):
     require(body.size <= WEBHOOK_BODY_BYTES, "limit")
     try:
         payload = json.loads(
-            b"".join(_body_blocks(archive, db, body)), object_pairs_hook=_webhook_object
+            b"".join(_body_blocks(archive, db, body)), object_pairs_hook=_unique_members
         )
     except (ValueError, RecursionError, OverflowError):
         yield hashlib.sha256(f"unparsed:{body.digest}".encode()).hexdigest(), None
@@ -3670,13 +3668,7 @@ def _recipe_values(row, span):
     # The wire uses microseconds even when the SDK budget counted whole-second timestamps.
     require(span.size <= PROJECTION_BYTES + 32, "checks")
     try:
-
-        def unique(items):
-            result = dict(items)
-            require(len(items) == len(result), "checks")
-            return result
-
-        return json.loads(row.data(span, PROJECTION_BYTES + 32), object_pairs_hook=unique)
+        return json.loads(row.data(span, PROJECTION_BYTES + 32), object_pairs_hook=_unique_members)
     except (ValueError, RecursionError):
         raise VerificationError("checks") from None
 

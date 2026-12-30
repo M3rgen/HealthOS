@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from alembic import command
 from sqlalchemy import create_engine, text
-from support.migration_chain import HEAD, assert_known_heads_merge
+from support.migration_chain import HEAD, assert_known_heads_merge, assert_weight_index_cycle
 
 pytestmark = pytest.mark.integration
 
@@ -57,6 +57,7 @@ def test_fresh_upgrade_downgrade_and_reupgrade(database_url, alembic_config) -> 
                 )
             )
 
+        assert_weight_index_cycle(alembic_config, engine)
         command.upgrade(alembic_config, "head")
         version, statuses, index = _state(engine)
         assert version == HEAD

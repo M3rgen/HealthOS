@@ -1,0 +1,143 @@
+/* Baskı (Sanzo Wada 339): paper and ink, the light theme. Serif headings, double rules, indigo table
+   heads. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: light;
+    --page: #ebe7de;
+    --surface: #fffaf0;
+    --surface-2: #f2ecdf;
+    --inset: #f8f3e8;
+    --line: #cbc5b8;
+    --border: #d5d0c3;
+    --control-border: #7b7f8c;
+    --text: #222b43;
+    --muted: #4a5467;
+    --amber: #973a17;
+    --success: #175c39;
+    --bad: #96183a;
+    --missing: #7a5200;
+    --step-icon: #a63d11;
+    --sleep-icon: #245572;
+    --heart-icon: #693850;
+    --step-chart: #a63d11;
+    --heart-chart: #693850;
+    --sleep-light: #316d92;
+    --sleep-dark: #1f516f;
+    --ongoing: #cfe3d3;
+    --button-ink: #fffefa;
+    --today: #e4dcc8;
+    --disabled-ink: #777a83;
+    --disabled-fill: #e1dbcd;
+    --disabled-line: #bdb7a9;
+    --edge: #40456a2e;
+    --edge-strong: #40456a6b;
+    --veil: #40456a1f;
+    --halo: #d1d9dd;
+    --mist: #d8a37b2b;
+    --bg-blend: screen;
+    --surface-sheen: none;
+    --shadow-1: 0 4px 10px #56473113;
+    --shadow-2: 0 2px 6px #22294026, 0 24px 60px -20px #22294040;
+    --radius-panel: 5px;
+    --radius-control: 4px;
+    --radius-pill: 4px;
+    /* The figure's colours: its lit side and its shadow, the floor, the stripes and the light on a region. */
+    --figure-model-light: #ffffff;
+    --figure-model-shadow: #534d60;
+    --figure-floor: #d96629;
+    --figure-contact: #222940;
+    --figure-streak-a: #a53d18;
+    --figure-streak-b: #316d92;
+    --figure-streak-c: #2c6182;
+    --figure-streak-d: #d8a37b;
+    --figure-streak-core: #40456a;
+    /* The lit head takes two tones of the theme's own indigo, Violet Blue #40456a (Wada 339), and the value
+       beside it that indigo itself (.region-tag below). */
+    --figure-steps-ink: #ffc593;
+    --figure-steps-core: #a14d0b;
+    --figure-sleep-ink: #a6afee;
+    --figure-sleep-core: #343b7a;
+    --figure-heart-ink: #ffabc7;
+    --figure-heart-core: #a85229;
+  }
+  /* Corners that do not come from the radius tokens. */
+  dialog,
+  #assistant-dialog,
+  #assistant-form,
+  .assistant-send,
+  .chat-message,
+  .assistant-typing,
+  #date-calendar,
+  .calendar-control,
+  .calendar-day,
+  .profile-sex-menu,
+  .profile-sex-options button,
+  #profile-sex,
+  .panel-tabs,
+  .panel-tab,
+  .metric-icon,
+  .measure-icon,
+  .preset-tile,
+  .table-scroll,
+  .metric-history-tabs,
+  .metric-history-tabs button,
+  #metric-history-pages button,
+  #metric-history-days li,
+  .device-kind,
+  .workout-detail-choice,
+  .sleep-day {
+    border-radius: var(--radius-control);
+  }
+  /* No vignette: it darkens the edges, which paper does not. An uploaded image keeps its veil. */
+  body::before {
+    background-image: linear-gradient(var(--bg-dim, transparent), var(--bg-dim, transparent));
+  }
+  select {
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%234a5467' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+  }
+  /* Under the preset's dark tick. */
+  .preset-tile:has(.tile-input:checked)::after {
+    background-color: #d96629;
+  }
+  h1,
+  h2,
+  .brand-wordmark,
+  .metric-top strong,
+  .measurement button {
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  #body-model canvas {
+    filter: sepia(0.16) contrast(1.1) drop-shadow(3px 4px 5px #34375035);
+  }
+  /* The value beside the lit head takes the light's indigo (see --figure-sleep-ink), not the icon's blue. */
+  .region-tag[data-region="sleep"] {
+    --tag: #40456a;
+  }
+  #overview .history th,
+  .history.expanded th {
+    background: #40456a;
+    color: #fffaf0;
+  }
+  .history .th-icon {
+    color: inherit;
+  }
+  tbody tr:nth-child(even):not(.today-row, :hover),
+  .history tr:nth-child(even):not(.today-row, :hover) td:first-child:not([colspan]) {
+    background: #f8f3ea;
+  }
+  .panel-tab[aria-selected="true"],
+  .metric-history-tabs button[aria-pressed="true"] {
+    --focus: #fff;
+    background: #40456a;
+    color: #fff;
+  }
+  /* The double rules need two pixels more each, which only the larger screens have. */
+  @media (min-width: 56.3125em) and (min-height: 51.3125em) {
+    .topbar,
+    #overview .history-heading {
+      border-bottom: 3px double #40456a70;
+    }
+  }
+}

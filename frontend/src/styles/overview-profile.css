@@ -13,8 +13,6 @@
 .body-column h2 {
   position: absolute;
   z-index: 1;
-  top: 0;
-  left: 4px;
 }
 #body-model {
   height: 398px;
@@ -59,13 +57,11 @@
   display: block;
   background: none;
   border: 0;
-  text-align: left;
   font-size: 1.5625rem;
   font-weight: 640;
   letter-spacing: -0.025em;
   border-radius: 6px;
   padding: 1px 6px;
-  margin-inline: -6px;
   transition:
     color var(--dur-fast),
     background var(--dur-fast);
@@ -75,9 +71,6 @@
   margin-top: 3px;
   font-size: 0.75rem;
   color: var(--muted);
-}
-.profile-values > .fine-print {
-  margin-top: 11px;
 }
 .model-fallback {
   height: 100%;
@@ -99,22 +92,50 @@
   inset: 0;
   height: auto;
   pointer-events: none;
-  transition:
-    opacity 0.45s ease,
-    visibility 0s linear 0.45s;
+  transition: opacity 0.45s ease;
 }
 #body-model .model-loading svg {
   height: min(280px, 82%);
   width: auto;
   opacity: 0.55;
+}
+/* The pulse means loading: it ends with a drawn or failed model, and a lost GPU context (body.js)
+  shows the silhouette still. */
+#body-model:not([data-model-loaded], [data-model-failed], [data-context-lost])
+  .model-loading
+  svg {
   animation: model-loading 1.6s ease-in-out infinite alternate;
 }
+/* Hidden once it has faded out. Only this direction waits: with the figure gone, the silhouette and
+  its note fade in from the first frame. */
 #body-model[data-model-loaded] .model-loading {
   opacity: 0;
   visibility: hidden;
+  transition:
+    opacity 0.45s ease,
+    visibility 0s linear 0.45s;
 }
-#body-model[data-model-failed] .model-loading svg {
-  animation: none;
+/* The silhouette as a still picture (no figure for this profile, no WebGL): framed below the
+   heading like the athlete, and out of the flow, so it never adds to the panel. */
+#body-model .model-fallback:not(.model-loading) {
+  position: absolute;
+  inset: 1.5rem 0 4px;
+  height: auto;
+  gap: 8px;
+}
+#body-model .model-fallback:not(.model-loading) svg {
+  flex: 1 1 0;
+  min-height: 0;
+  opacity: 0.55;
+}
+.figure-note {
+  display: none;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: center;
+}
+#body-model[data-figure-missing] .figure-note {
+  display: block;
 }
 .profile-values #add-measurement {
   margin-top: 16px;
@@ -134,13 +155,10 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   position: relative;
   background: radial-gradient(
       70% 60% at 28% 58%,
-      rgb(240 196 120 / 0.045),
+      var(--halo),
       transparent 70%
     ),
     var(--surface-sheen), var(--surface);
-}
-#overview .body-column {
-  position: relative;
 }
 #overview .body-column h2 {
   left: 0;
@@ -182,11 +200,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
 @media (max-width: bp(w900)), (max-height: 30em) {
   .profile-panel {
     grid-template-columns: 50% 50%;
-    min-height: 460px;
-  }
-  #body-model {
-    height: 365px;
-    min-height: 330px;
   }
   .profile-values {
     padding: 10px 10px 0;
@@ -202,9 +215,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     height: auto;
     flex: 1 1 auto;
     min-height: 280px;
-  }
-  #overview .profile-values {
-    justify-content: safe center;
   }
   #overview .overview-grid[data-tabbed] .profile-panel {
     height: 100%;
@@ -256,7 +266,8 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     row-gap: 0.125em;
     align-items: start;
   }
-  #overview .overview-grid[data-tabbed] .measurement label {
+  #overview .overview-grid[data-tabbed] .measurement label,
+  #overview .overview-grid[data-tabbed] .measurement small {
     min-width: 0;
     line-height: 1.35;
   }
@@ -267,29 +278,10 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     max-width: 100%;
     text-align: left;
   }
-  #overview .overview-grid[data-tabbed] .measurement small {
-    min-width: 0;
-    line-height: 1.35;
-  }
 }
 @media (max-width: bp(w540)) {
   .profile-panel {
-    padding: 17px 11px;
-    min-height: 424px;
     grid-template-columns: 47% 53%;
-  }
-  .body-column h2 {
-    font-size: 1.5625rem;
-  }
-  #body-model {
-    min-height: 318px;
-    height: 340px;
-  }
-  .measurement {
-    padding: 10px 0;
-  }
-  .measurement button {
-    font-size: 1.4375rem;
   }
   .profile-values {
     padding-left: 7px;
@@ -320,7 +312,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     line-height: 1.2;
   }
   #overview .measurement small {
-    font-size: 0.75rem;
     margin-top: 1px;
   }
   #overview .profile-values #add-measurement {
@@ -344,9 +335,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   .body-column {
     min-height: 0;
   }
-  .body-column h2 {
-    font-size: 1.625rem;
-  }
   #body-model {
     height: auto;
     min-height: 0;
@@ -367,10 +355,8 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   .measurement button {
     font-size: 1.4375rem;
     line-height: 1.25;
-    min-height: 0;
   }
   .measurement small {
-    font-size: 0.75rem;
     margin-top: 2px;
     line-height: 1.25;
   }
@@ -393,9 +379,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   .measurement button {
     font-size: 1.25rem;
   }
-  .measurement small {
-    font-size: 0.75rem;
-  }
 }
 /* Laptops with browser chrome: the panel scrolls inside itself rather than pushing the page. */
 @media (min-width: bp(w901)) and (min-height: 30.0625em) and (max-height: 40.5625em) {
@@ -416,9 +399,6 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   #overview .overview-grid[data-tabbed] .profile-values {
     padding-top: 0;
   }
-  #overview .overview-grid[data-tabbed] .profile-values #add-measurement {
-    margin-top: 6px;
-  }
 }
 /* The profile's sex under the figure: one quiet line, the choices in a popover (profile-sex.js).
    The line takes its height from the figure, which shrinks; the popover sits in the top layer
@@ -426,10 +406,12 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
 .profile-sex {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 4px 6px;
   padding-top: 4px;
 }
-#profile-sex {
+.profile-sex button {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -439,7 +421,7 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
   min-height: 32px;
   padding: 3px 12px;
   border: 1px solid var(--line-soft);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--text);
   font-size: 0.8125rem;
@@ -449,48 +431,22 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
     color var(--dur-fast),
     background var(--dur-fast);
 }
-#profile-sex:hover,
-#profile-sex[aria-expanded="true"],
-#figure-pose:hover,
-#figure-pose[aria-expanded="true"] {
+.profile-sex button:hover,
+#profile-sex[aria-expanded="true"] {
   color: var(--amber);
   background: var(--amber-soft);
 }
-#profile-sex .profile-sex-label {
+#profile-sex .profile-sex-label,
+#profile-sex[data-not-set] #profile-sex-value {
   color: var(--muted);
   font-weight: 500;
 }
 #profile-sex .profile-sex-label::after {
   content: ":";
 }
-#profile-sex[data-not-set] #profile-sex-value {
-  color: var(--muted);
-  font-weight: 500;
-}
 #profile-sex .profile-sex-icon svg {
   width: 14px;
   height: 14px;
-}
-/* The figure's pose: a round button in the figure's top corner, over the canvas, so it takes no
-   height from the figure (pose-picker.js). Its menu is the sex menu's. */
-#figure-pose {
-  position: absolute;
-  z-index: 1;
-  top: 0;
-  right: 0;
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-  border: 1px solid var(--line-soft);
-  border-radius: 50%;
-  background: none;
-  color: var(--muted);
-}
-#figure-pose svg {
-  width: 1.125rem;
-  height: 1.125rem;
 }
 .profile-sex-menu {
   position: fixed;
@@ -549,16 +505,31 @@ main:has(#overview-state[data-state="empty"]) .profile-values {
 /* Phones: a 44 px touch target; the figure's column is narrow, so the answer may take a second
    line and the chevron goes. */
 @media (max-width: bp(w900)), (max-height: 30em) {
-  #overview .overview-grid[data-tabbed] #profile-sex {
+  #overview .overview-grid[data-tabbed] .profile-sex button {
     min-height: 2.75rem;
     padding: 3px 10px;
-    border-radius: 14px;
+    border-radius: min(var(--radius-pill), var(--radius-panel));
   }
   #overview .overview-grid[data-tabbed] #profile-sex .profile-sex-icon {
     display: none;
   }
-  #overview .overview-grid[data-tabbed] #figure-pose {
-    width: 2.75rem;
-    height: 2.75rem;
+}
+/* Without any answer from the server there is no change to look at. */
+main:has(#overview-state[data-state="error"]) #body-review-open {
+  display: none;
+}
+/* On a phone both controls share one row, so the figure keeps its height: the change view shows
+   its icon only (its name says the rest) and the answer takes a second line. */
+@media (max-width: bp(w540)) {
+  #overview .overview-grid[data-tabbed] .profile-sex {
+    gap: 4px 2px;
+    margin-inline: -6px;
+  }
+  #overview .overview-grid[data-tabbed] .profile-sex button {
+    flex: 0 1 min-content;
+    min-width: 2.75rem;
+  }
+  #body-review-open span:last-child {
+    display: none;
   }
 }

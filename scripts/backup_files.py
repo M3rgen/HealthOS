@@ -29,7 +29,17 @@ MAX_SYSTEM_ID = 2**64 - 1
 SNAPSHOT = re.compile(rb"[0-9A-F]{8}-[0-9A-F]{8}-[1-9][0-9]{0,9}")
 CHUNK_SIZE = 64 * 1024
 COMMAND_TIMEOUT = 30
-QUERY_TIMEOUT = 910
+# All inventory queries share one limit: the base plus the rate for each GiB started of the source
+# database (30 GiB: 2710 s, 60 GiB: 4510 s, 90 GiB: 6310 s). The counts of about 30 GiB took
+# 475 s when measured. The base alone holds until the size is read. This is the `snapshot`
+# step of recovery_limits.py, which counts the same rows after a restore; this file cannot
+# import it, because the root backup unit runs only the files it has checked. A test keeps this
+# limit from being the lower one.
+GIB = 1024**3
+INVENTORY_BASE = 910
+INVENTORY_PER_GIB = 60
+# 23 days. PostgreSQL's statement_timeout counts milliseconds in 31 bits.
+INVENTORY_MAX = 2_000_000
 FALLBACK = 75
 PUBLICATION_FAILED = 3
 EMPTY_CIPHERTEXT = 4
@@ -437,6 +447,25 @@ def _client(command: list[str], **pipes) -> Iterator[subprocess.Popen]:
                         process.wait()
 
 
+def inventory_seconds(database_bytes: int) -> int:
+    grown = INVENTORY_BASE + INVENTORY_PER_GIB * -(-database_bytes // GIB)
+    return min(grown, INVENTORY_MAX)
+
+
+@contextmanager
+def _named_limit(english: str, turkish: str, seconds: float) -> Iterator[None]:
+    """Name the time limit that cost the backup its inventory; the dump is already published."""
+    try:
+        yield
+    except (TimeoutError, subprocess.TimeoutExpired):
+        print(
+            f"backup: time limit reached: {english} did not finish in {seconds} s / "
+            f"Süre sınırı aşıldı: {turkish} {seconds} saniyede bitmedi",
+            file=sys.stderr,
+        )
+        raise
+
+
 def _remaining(deadline: float) -> float:
     remaining = deadline - monotonic()
     if remaining <= 0:
@@ -465,13 +494,16 @@ class _Exporter:
 
     def query(self, sql: str, deadline: float) -> bytes:
         if self.bound_statements:
-            millis = max(1, int(_remaining(deadline) * 1000))
+            # Rounded up: a statement the server cancels has then reached the deadline here too.
+            millis = int(_remaining(deadline) * 1000) + 1
             sql = f"SET LOCAL statement_timeout = {millis}; {sql.lstrip()}"
         _write_pipe(self.process.stdin, (sql + "\n").encode(), deadline)
         while b"\0" not in self.buffer:
             if not select([self.process.stdout], [], [], _remaining(deadline))[0]:
                 raise TimeoutError("snapshot exporter timed out")
             chunk = os.read(self.process.stdout.fileno(), CHUNK_SIZE)
+            if not chunk:
+                _remaining(deadline)  # psql leaves when the server cancels its statement.
             if not chunk or len(self.buffer) + len(chunk) > INVENTORY_LIMIT + 1:
                 raise EvidenceUnavailable("incomplete or oversized exporter result")
             self.buffer += chunk
@@ -549,30 +581,37 @@ def _collect_inventory(
     stamp: str,
     dump: tuple[str, int],
 ) -> bytes:
-    deadline = monotonic() + QUERY_TIMEOUT
+    started = monotonic()
     exporter.bound_statements = True
-    relations = _source_relations(exporter, deadline)
-    source = _json(exporter.query(IDENTITY_SQL, deadline))
+    deadline = started + INVENTORY_BASE
+    with _named_limit("reading the database size", "veritabanı boyutunun okunması", INVENTORY_BASE):
+        relations = _source_relations(exporter, deadline)
+        source = _json(exporter.query(IDENTITY_SQL, deadline))
     if source["source_database_name"] != database:
         raise EvidenceUnavailable("source database mismatch")
-    if (
-        exporter.query(
-            "SELECT t.spcname = 'pg_default' FROM pg_catalog.pg_database d "
-            "JOIN pg_catalog.pg_tablespace t ON t.oid = d.dattablespace "
-            "WHERE d.datname = current_database();",
-            deadline,
+    if not _integer(source["source_database_bytes"], 1):
+        raise EvidenceUnavailable("unreadable source database size")
+    seconds = inventory_seconds(source["source_database_bytes"])
+    deadline = started + seconds
+    with _named_limit("the inventory counts", "envanter sayımı", seconds):
+        if (
+            exporter.query(
+                "SELECT t.spcname = 'pg_default' FROM pg_catalog.pg_database d "
+                "JOIN pg_catalog.pg_tablespace t ON t.oid = d.dattablespace "
+                "WHERE d.datname = current_database();",
+                deadline,
+            )
+            != b"t"
+        ):
+            raise EvidenceUnavailable("unsupported database tablespace")
+        tables = _inventory_tables(exporter, relations, deadline)
+        heads = _json(
+            exporter.query(
+                "SELECT coalesce(json_agg(version_num), '[]'::json) FROM public.alembic_version;",
+                deadline,
+            )
         )
-        != b"t"
-    ):
-        raise EvidenceUnavailable("unsupported database tablespace")
-    tables = _inventory_tables(exporter, relations, deadline)
-    heads = _json(
-        exporter.query(
-            "SELECT coalesce(json_agg(version_num), '[]'::json) FROM public.alembic_version;",
-            deadline,
-        )
-    )
-    exporter.finish(deadline)
+        exporter.finish(deadline)
     timestamp = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").isoformat() + "Z"
     return _encode_inventory(
         {
@@ -659,6 +698,8 @@ def _snapshot_export(compose: list[str], env: BackupEnvironment):
                         *client,
                         "PGCLIENTENCODING=UTF8",
                         "PGCONNECT_TIMEOUT=10",
+                        # This statement_timeout covers only the snapshot export: every inventory
+                        # query sets its own from the limit that grows with the database.
                         "PGOPTIONS=-c search_path=pg_catalog -c row_security=off "
                         "-c lock_timeout=15000 -c statement_timeout=900000",
                         "psql",
@@ -707,15 +748,16 @@ def _write_inventory(raw: bytes, encrypt: list[str], dump: Path, env: BackupEnvi
     partial = create_partial(target)
     try:
         with partial.open("wb") as ciphertext:
-            subprocess.run(
-                encrypt,
-                input=raw,
-                stdout=ciphertext,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=COMMAND_TIMEOUT,
-                env=env.crypto,
-            )
+            with _named_limit("inventory encryption", "envanteri şifreleme", COMMAND_TIMEOUT):
+                subprocess.run(
+                    encrypt,
+                    input=raw,
+                    stdout=ciphertext,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=COMMAND_TIMEOUT,
+                    env=env.crypto,
+                )
         _publish_inventory(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -743,8 +785,15 @@ def _record_dump(dump: Path) -> bool:
         _send_record(str(dump))
         _send_record(str(os.getpid()))
         deadline = monotonic() + COMMAND_TIMEOUT
-        while not acknowledged and monotonic() < deadline:
-            sleep(0.02)
+        with (
+            suppress(TimeoutError),
+            _named_limit(
+                "recording the finished dump", "biten yedeğin kaydedilmesi", COMMAND_TIMEOUT
+            ),
+        ):
+            while not acknowledged:
+                _remaining(deadline)
+                sleep(0.02)
         return acknowledged
     finally:
         signal.signal(signal.SIGUSR1, previous)

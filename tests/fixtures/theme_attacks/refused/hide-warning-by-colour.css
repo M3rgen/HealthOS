@@ -1,0 +1,5 @@
+/* hide the consent warning with color */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { color: transparent; }
+}

@@ -8,7 +8,7 @@ import { clock, indexAt } from './workout-track.js';
 const NS = 'http://www.w3.org/2000/svg';
 const LEFT = 46, RIGHT = 10, TOP = 8, BOTTOM = 6;
 /** @type {Record<import('./workout-track.js').SeriesKey, string>} */
-export const COLORS = {
+const COLORS = {
   speed: 'var(--amber)', pace: 'var(--amber)', heart_rate: 'var(--heart-icon)', altitude: 'var(--step-chart)',
   cadence: 'var(--sleep-icon)', power: 'var(--step-icon)', temperature: 'var(--missing)',
 };
@@ -37,7 +37,7 @@ export function valueText(key, value) {
 }
 
 /** An x position as text: elapsed time or kilometres. @param {import('./workout-track.js').Axis} axis @param {number} x */
-export const xText = (axis, x) => (axis === 'time' ? clock(x) : `${num(x / 1000, 2)} ${text.units.km}`);
+const xText = (axis, x) => (axis === 'time' ? clock(x) : `${num(x / 1000, 2)} ${text.units.km}`);
 
 /** Round tick steps: about one per 90 px. @param {import('./workout-track.js').Axis} axis @param {number} span @param {number} width */
 function tickStep(axis, span, width) {
@@ -243,7 +243,7 @@ export function createCharts(host, onCursor) {
  * workout (a tenth with Shift or the Page keys), so a few thousand samples stay walkable.
  * @param {KeyboardEvent} event @param {number} index current sample, -1 before the first move @param {number} count
  */
-export function stepKeys(event, index, count) {
+function stepKeys(event, index, count) {
   if (count < 1) return null;
   if (event.key === 'Home' || event.key === 'End') return event.key === 'Home' ? 0 : count - 1;
   const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 };

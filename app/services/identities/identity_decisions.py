@@ -146,7 +146,7 @@ def check(
     recorded = (first, second) in chains.links
     if decision in ("reject", "confirm") and not recorded:
         raise DecisionRefused(f"there is no chain {first[:12]} -> {second[:12]} to {decision}")
-    pair = _pair(first, second)
+    pair = ordered_pair(first, second)
     if decision in ("link", "confirm"):
         _check_link(chains, first, second, pair)
     if decision == "distinct" and chains.same_device(first, second):
@@ -319,7 +319,7 @@ def _check_link(chains: Chains, first: str, second: str, pair: tuple[str, str]):
         for one in chains.members(first)
         for other in chains.members(second)
         if (one, other) != (first, second)
-        and _pair(one, other) != pair
+        and ordered_pair(one, other) != pair
         and chains.pair_distinct(one, other)
     )
     if apart and not chains.same_device(first, second):
@@ -354,10 +354,6 @@ def _live_path(chains: Chains, first: str, second: str) -> list[tuple[str, str]]
                 paths[following] = [*paths[current], link]
                 frontier.append(following)
     return paths.get(second) or [(first, second)]
-
-
-def _pair(first: str, second: str) -> tuple[str, str]:
-    return ordered_pair(first, second)
 
 
 @dataclass

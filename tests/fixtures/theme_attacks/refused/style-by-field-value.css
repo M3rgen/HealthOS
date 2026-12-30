@@ -1,0 +1,5 @@
+/* style by the exact value of a field */
+@layer base, components, theme, overrides;
+@layer theme {
+body:has(input[value="100"]) { --page: #010203; background-color: #010203; }
+}

@@ -1,0 +1,5 @@
+/* color-mix that vanishes in text */
+@layer base, components, theme, overrides;
+@layer theme {
+p { color: color-mix(in srgb, #000 1%, #fff 1%); }
+}

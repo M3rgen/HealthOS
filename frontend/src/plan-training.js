@@ -10,7 +10,7 @@ const dayName = day => format.civilParts(format.shiftDay('2026-01-04', day), { w
 const isCurrent = (row, week) => week !== null && week >= row.week_start && week <= row.week_end;
 
 /** @param {import('./plan-types').Training} training @param {number | null} week */
-export function progressions(training, week) {
+function progressions(training, week) {
   const node = el('div');
   for (const progression of training.progressions ?? []) {
     const grid = table(progression.name, [text.weeks, text.steps, text.duration], progression.rows.map(row =>
@@ -28,7 +28,7 @@ export function progressions(training, week) {
 }
 
 /** @param {import('./plan-types').Session} session @param {import('./plan-types').Training} training @param {number | null} week */
-export function sessionRow(session, training, week) {
+function sessionRow(session, training, week) {
   return disclosure(session.name, () => {
     const detail = el('div');
     detail.append(table(session.name, [text.movement, text.sets, text.note], session.exercises.map(exercise =>

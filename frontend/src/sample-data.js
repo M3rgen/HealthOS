@@ -3,25 +3,25 @@
 // removed in one click. Sample rows carry their own source code, DEMO (app/core/providers.py), so
 // the dashboard itself says when it shows them. Sistem › Bağlantı lists ways to get data.
 import { errorText, request } from './api.js';
-import { $, setText } from './dom.js';
+import { $, element, setText } from './dom.js';
 import { t } from './i18n/index.js';
 import { sourceEnabled } from './sources.js';
 import { state } from './state.js';
 
 const text = t.sample;
-export const SAMPLE_SOURCE = 'DEMO';
+const SAMPLE_SOURCE = 'DEMO';
 // Where a Garmin owner creates the Personal API key the server reads (docs/reference/garmin.md).
 export const GARMIN_KEY_PAGE = 'https://developer.garmin.com/gc-developer-program/personal/personal-api';
 
 /** The dashboard on screen holds sample values. @param {import('./state.js').DashboardData | null} data */
-export const showsSample = data =>
+const showsSample = data =>
   Boolean(data?.days.some(day => Object.values(day.sources ?? {}).some(source => source?.source === SAMPLE_SOURCE)));
 
 /**
  * No source can fill the archive from here: Google is not connected and Garmin is not selected.
  * @param {import('./state.js').Health | null} health
  */
-export const sampleOffered = health =>
+const sampleOffered = health =>
   Boolean(health) && !sourceEnabled(health, 'garmin') && !(sourceEnabled(health, 'google') && health?.configuration === 'healthy');
 
 let busy = false;
@@ -56,8 +56,7 @@ const toggle = (button, status) => () => change(showsSample(state.data) ? 'DELET
 /** One way to get data: its name, what to do, and an optional link or button. @param {string} name @param {string} how @param {HTMLElement} [action] */
 function way(name, how, action) {
   const item = document.createElement('li');
-  const title = document.createElement('strong');
-  title.textContent = name;
+  const title = element('strong', name);
   item.append(title, ` ${how} `);
   if (action) item.append(action);
   return item;
@@ -78,8 +77,7 @@ function buildGuide() {
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
   button.addEventListener('click', toggle(button, status));
-  const title = document.createElement('p');
-  title.textContent = text.guideTitle;
+  const title = element('p', text.guideTitle);
   const list = document.createElement('ol');
   const sample = way(text.name, text.sample, button);
   sample.append(status);

@@ -86,6 +86,13 @@
     cursor: help;
     pointer-events: auto;
   }
+  /* Where the number is a full touch target the button starts at the drawn mark, not at the number:
+     the ring goes into the gap between them. Elsewhere it is inside, clear of both. */
+  @media (pointer: coarse), (max-width: bp(w900)) {
+    .baseline-mark:focus-visible {
+      --focus-at: 1px;
+    }
+  }
 
   #overview .metric-top strong:is(:not([data-baseline]), [data-baseline-cramped]) + .baseline-mark {
     display: none;

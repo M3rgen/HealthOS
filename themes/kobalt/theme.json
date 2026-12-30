@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Kobalt",
+    "en": "Cobalt"
+  },
+  "style": {
+    "tr": "Teknik çizim",
+    "en": "Technical drawing"
+  },
+  "swatches": [
+    "#0a3688",
+    "#6ccaff",
+    "#ffcf7e"
+  ],
+  "light": false,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

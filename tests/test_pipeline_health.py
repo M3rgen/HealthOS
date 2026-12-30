@@ -229,3 +229,18 @@ async def test_latest_health_write_counts_pages_returned_unchanged(sessions):
     assert len(pages) == 2 and written is not None and as_utc(pages[-1]) > written
     summary = await _service(sessions).refresh_freshness(now=as_utc(pages[-1]))
     assert summary.latest_health_write == as_utc(pages[-1])
+
+
+async def test_notification_totals_ignore_completed_and_rejected_history(sessions):
+    from app.core.webhook_types import NotificationStatus
+
+    async with sessions.begin() as session:
+        for index, status in enumerate(NotificationStatus):
+            session.add(
+                WebhookNotification(
+                    element_hash=f"{index:064x}", raw_json={}, is_valid=True, status=status
+                )
+            )
+    snapshot = await _service(sessions).inspect()
+    assert snapshot.pending_notifications == 2
+    assert snapshot.failed_notifications == 2

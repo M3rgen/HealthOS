@@ -1,0 +1,5 @@
+/* hide the warning although the core pins it with !important: the parent's filter, a cover and a token */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll::before { content: ""; position: absolute; width: 90%; height: 26px; pointer-events: none; background: var(--surface); }
+}

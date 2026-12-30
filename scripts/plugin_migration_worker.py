@@ -441,6 +441,15 @@ async def handle(
         return migrate_tree(engine, config, request, approved, artifact.root)
 
 
+def _send_result(
+    channel: socket.socket, request: HelperRequest, applied: tuple[AppliedRevision, ...]
+) -> None:
+    result = (
+        {"retired": True} if isinstance(request, RetirementRequest) else {"applied": list(applied)}
+    )
+    send(channel, result, RESULT_BYTES)
+
+
 def child(channel_fd: int, config: HelperConfig) -> None:
     """One disposable process per request; the listener never imports plugin code."""
     with socket.socket(fileno=channel_fd) as channel:
@@ -449,13 +458,7 @@ def child(channel_fd: int, config: HelperConfig) -> None:
             request = decode_request(receive(channel, REQUEST_BYTES))
             engine = helper_engine(config.credential_file)
             applied = asyncio.run(handle(config, engine, request))
-            send(
-                channel,
-                {"retired": True}
-                if isinstance(request, RetirementRequest)
-                else {"applied": list(applied)},
-                RESULT_BYTES,
-            )
+            _send_result(channel, request, applied)
         except (HelperError, PluginCodeError) as error:
             code = str(error)
             send(
@@ -584,13 +587,7 @@ def serve_connection(channel: socket.socket, uid: int, config: HelperConfig) -> 
         send(channel, {"ready": True}, REQUEST_BYTES)
         request = decode_request(receive(channel, REQUEST_BYTES))
         graph = run_child(config, request)
-        send(
-            channel,
-            {"retired": True}
-            if isinstance(request, RetirementRequest)
-            else {"applied": list(graph)},
-            RESULT_BYTES,
-        )
+        _send_result(channel, request, graph)
     except (HelperError, OSError, struct.error, subprocess.TimeoutExpired) as error:
         code = str(error)
         try:

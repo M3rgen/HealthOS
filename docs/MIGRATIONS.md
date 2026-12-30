@@ -443,7 +443,7 @@ NULL `raw_json` exists, `alembic downgrade 20261025_0020` is refused, changing n
 ## Shared display preferences — 20261102_0022
 
 Adds the single-row `display_preferences` table (`id = 1`, a `schema_version` and a JSON value), so
-the time zone choice and body model rotation apply on every device instead of one browser. A new
+the time zone choice and body model rotation (`motion`, since called figure animation) apply on every device instead of one browser. A new
 table only: no lock on an existing table. Downgrade drops it even when the row exists: it is one display setting,
 not received data.
 
@@ -538,7 +538,7 @@ fails with nothing changed. Duration does not depend on the size of the archive.
 A merge revision with parents `20261108_0028` (installs of `main`) and `20261109_p001` (the bridge for
 v0.2.2 stamps). Its own identity is unchanged. It runs no SQL in either direction.
 `alembic upgrade head` from either line passes through it, and
-`alembic current` then prints `20261211_0062_plugin_no_replace (head)` ([Plugin append-only insert guards](#plugin-append-only-insert-guards--20261211_0062_plugin_no_replace)). [Package import receipts](#package-import-receipts--20261208_0061_package_imports) were added in `0061`. [Context journal](#context-journal--20261203_0056_context_journal) was added in `0056`. [Apple file packages](#apple-file-packages--20261203_0055_apple_packages) were added in `0055`. [Main sleep choices](#main-sleep-choices--20261203_0054_sleep_main_choices) were added in `0054`. [Pending source misses](#pending-source-misses--20261128_0053_pending_misses) were added in `0053`. [Coverage hour cells](#coverage-hour-cells--20261128_0052_coverage_cells) were added in `0052`. [Raw record sightings](#raw-record-sightings--20261128_0051_raw_seen) were added in `0051`. [Google step packets](#google-step-packets--20261128_0050_step_projection) were added in `0050`. [Plugin metric history](#plugin-metric-history--20261126_0049_metric_history) was added in `0049`. [Apple archive](#apple-archive--20261125_0048_apple_core) was added in `0048`. [Plugin sending](#plugin-sending--20261122_0047) was added in `0047`. [Managed plugin work](#managed-plugin-work--20261122_0046) was added in `0046`. Earlier revisions widen [projection providers](#plugin-provider-width--20261121_0045) and record [receiver grant evidence](#receiver-grant-evidence--20261121_0044). Earlier revisions add [plugin state and archive](#plugin-state-and-archive--20261121_0043) and the [user profile](#user-profile--20261120_0042); [reader indexes](#reader-indexes--20261116_0041) documents `20261116_0041`; [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
+`alembic current` then prints `20261227_0066_weight_provider (head)` ([Weight ranges by provider](#weight-ranges-by-provider--20261227_0066_weight_provider)). The preceding step is the [table rewrite after the placeholder](#table-rewrite-after-the-placeholder--20261227_0065_token_rewrite). [Token body placeholder](#token-body-placeholder--20261227_0064_token_placeholder) was added in `0064`. [Daily validity method generation](#daily-validity-method-generation--20261213_0063_daily_validity) was added in `0063`. [Plugin append-only insert guards](#plugin-append-only-insert-guards--20261211_0062_plugin_no_replace) were added in `0062`. [Package import receipts](#package-import-receipts--20261208_0061_package_imports) were added in `0061`. [Context journal](#context-journal--20261203_0056_context_journal) was added in `0056`. [Apple file packages](#apple-file-packages--20261203_0055_apple_packages) were added in `0055`. [Main sleep choices](#main-sleep-choices--20261203_0054_sleep_main_choices) were added in `0054`. [Pending source misses](#pending-source-misses--20261128_0053_pending_misses) were added in `0053`. [Coverage hour cells](#coverage-hour-cells--20261128_0052_coverage_cells) were added in `0052`. [Raw record sightings](#raw-record-sightings--20261128_0051_raw_seen) were added in `0051`. [Google step packets](#google-step-packets--20261128_0050_step_projection) were added in `0050`. [Plugin metric history](#plugin-metric-history--20261126_0049_metric_history) was added in `0049`. [Apple archive](#apple-archive--20261125_0048_apple_core) was added in `0048`. [Plugin sending](#plugin-sending--20261122_0047) was added in `0047`. [Managed plugin work](#managed-plugin-work--20261122_0046) was added in `0046`. Earlier revisions widen [projection providers](#plugin-provider-width--20261121_0045) and record [receiver grant evidence](#receiver-grant-evidence--20261121_0044). Earlier revisions add [plugin state and archive](#plugin-state-and-archive--20261121_0043) and the [user profile](#user-profile--20261120_0042); [reader indexes](#reader-indexes--20261116_0041) documents `20261116_0041`; [FIT workout track links](#fit-workout-track-links--20261115_0040) documents `20261115_0040`; [Garmin FIT tracks](reference/garmin-tracks.md) documents `20261115_0039`; [Garmin original activity files](#garmin-original-activity-files--20261115_0038) documents `20261115_0038`; [plan document](#plan-document--20261115_0037) documents the preceding `20261115_0037`; [Google heart projection](reference/heart-projection.md) documents the preceding `20261114_0036` with its disposable packets and resumable fill; [Garmin time evidence](reference/garmin.md#time-evidence-and-recovery) documents `20261112_0035`.
 
 
 ## Garmin record observations — 20261111_0030
@@ -1389,3 +1389,164 @@ kurar) ve ona bağlı nesneleri kaldırır ve eski uygulamanın okurken yeniden 
 `source-daily/12` ve `source-daily/13:` gününü eskitir. Canlı bir arşivde geri dönüş yolu, her
 revizyonda olduğu gibi, yükseltmeden önce alınan yedektir
 ([Going back to v0.3.0](RUNBOOK.md#going-back-to-v030)).
+
+## Token body placeholder — 20261227_0064_token_placeholder
+
+Until 8 November 2026 HealthOS stored the answer of a Garmin token exchange, the bearer token, in
+`garmin_api_responses`. Later rows keep `[redacted: garmin bearer token]` instead. Revision 0064
+gives the earlier rows the same placeholder and records each one. It is the only time a stored
+body was replaced (maintainer decision, 27 December 2026).
+
+- **Which rows.** `kind = 'token'` rows whose body is not the placeholder and is proven to be what
+  was received: its length is `body_size` and its SHA-256 is `body_sha256`. Only `body` changes.
+  `body_sha256` and `body_size` still describe the bytes Garmin sent. A token row without that
+  proof stays as it is and `healthos verify` keeps reporting it as `exchange-placeholder`. No row
+  of another kind is touched.
+- **The trace.** The new append-only table `archive_redactions` holds one row per changed row: table
+  name, row ID, time, revision, the kept digest and size, and the reason. The application never
+  writes to it. Exported packages carry it. An import leaves token exchanges out, so in an imported
+  archive the row IDs name rows that are not there.
+- **The guard.** On PostgreSQL the trigger `garmin_api_responses_append_only` is off only inside the
+  migration's transaction, only when there is a row to change, and is `ENABLE ALWAYS` again before
+  the transaction ends; the migration checks this and fails otherwise. No guard definition
+  changes. The SQLite test engine drops and restores its UPDATE trigger in the same way.
+- **Locks.** The migration waits at most 2 s for a SHARE ROW EXCLUSIVE lock on
+  `garmin_api_responses` and keeps it until it commits: writers wait, readers and `pg_dump` do not.
+  Only the token rows' bodies are read.
+- **If it fails**, everything is rolled back: no body changed, no table, the trigger on. Run
+  `docker compose run --rm migrate` again. The migration prints one line with the number of
+  replaced bodies, and `0` when there was none.
+- **The old bytes.** No query returns a replaced body any more, but PostgreSQL keeps the previous
+  version of the row in the table's files. The next revision removes it:
+  [Table rewrite after the placeholder](#table-rewrite-after-the-placeholder--20261227_0065_token_rewrite).
+- **Downgrade.** The bodies cannot be brought back. `alembic downgrade
+  20261213_0063_daily_validity` changes no archive row; it drops an empty `archive_redactions` and
+  refuses while the table holds a row. Offline downgrade is refused.
+
+### Türkçe · Belirteç gövdesi yer tutucusu
+
+HealthOS 8 Kasım 2026'ya kadar Garmin belirteç alışverişinin yanıtını, yani belirtecin kendisini
+`garmin_api_responses` tablosunda saklıyordu. Sonraki satırlar onun yerine
+`[redacted: garmin bearer token]` tutar. 0064 eski satırlara da aynı yer tutucuyu koyar ve her
+birini kaydeder. Saklanan bir gövdenin değiştirildiği tek yer budur (bakımcı kararı, 27 Aralık 2026).
+
+- **Hangi satırlar.** Gövdesi yer tutucu olmayan ve alındığı gibi durduğu kanıtlanan
+  `kind = 'token'` satırları: gövdenin uzunluğu `body_size`, SHA-256 özeti `body_sha256` ile
+  aynıdır. Yalnız `body` değişir; `body_sha256` ve `body_size` Garmin'in gönderdiği baytları
+  göstermeyi sürdürür. Bu kanıtı taşımayan belirteç satırı olduğu gibi kalır ve `healthos verify`
+  onu `exchange-placeholder` olarak bildirmeye devam eder. Başka türden hiçbir satıra dokunulmaz.
+- **İz.** Yalnız eklenen yeni `archive_redactions` tablosu değişen her satır için bir kayıt tutar:
+  tablo adı, satır kimliği, zaman, revizyon, korunan özet ve boyut, neden. Uygulama bu tabloya
+  yazmaz. Dışa aktarılan paketler tabloyu taşır. İçe aktarma belirteç alışverişlerini almaz; içe
+  aktarılmış bir arşivde bu kimliklerin gösterdiği satırlar bulunmaz.
+- **Koruma.** PostgreSQL'de `garmin_api_responses_append_only` tetikleyicisi yalnız göçün işlemi
+  içinde ve yalnız değişecek satır varsa kapanır, işlem bitmeden yeniden `ENABLE ALWAYS` olur; göç
+  bunu denetler, değilse hata verir. Hiçbir koruma tanımı değişmez.
+- **Kilit.** Göç `garmin_api_responses` için SHARE ROW EXCLUSIVE kilidini en çok 2 saniye bekler ve
+  işlem bitene kadar tutar: yazanlar bekler, okuyanlar ve `pg_dump` beklemez.
+- **Hata olursa** her şey geri alınır: gövdeler değişmez, tablo oluşmaz, tetikleyici açık kalır.
+  `docker compose run --rm migrate` komutunu yeniden çalıştırın. Göç, değiştirdiği gövde sayısını
+  tek satırla yazar.
+- **Eski baytlar.** Değiştirilen gövdeyi artık hiçbir sorgu döndürmez, ama PostgreSQL satırın önceki
+  sürümünü tablonun dosyalarında tutar. Onu bir sonraki revizyon kaldırır:
+  [Table rewrite after the placeholder](#table-rewrite-after-the-placeholder--20261227_0065_token_rewrite).
+- **Geri alma** gövdeleri geri getiremez ve arşiv satırı değiştirmez; boş `archive_redactions`
+  tablosunu kaldırır, tabloda satır varsa reddeder.
+
+## Table rewrite after the placeholder — 20261227_0065_token_rewrite
+
+If 0064 replaced a body, 0065 runs `VACUUM FULL garmin_api_responses`. The table, its TOAST table and
+its indexes are written to new files without the previous row versions, so the replaced tokens are
+no longer in the live database files. If 0064 changed nothing, nothing is rewritten.
+
+- **Why a revision of its own.** `VACUUM FULL` cannot run in a transaction. The step first commits
+  everything before it, 0064 with its stamp included. If the upgrade stops during the rewrite, the
+  database stays at `20261227_0064_token_placeholder` with every body replaced and recorded once;
+  run `docker compose run --rm migrate` again and only the rewrite is repeated.
+- **What it waits for.** PostgreSQL copies the previous versions as well while a transaction from
+  before the change is open. The step waits for such transactions without holding a lock, with two
+  limits. A session (a backup, an open `psql`, a long read; also a writing one in another database
+  of the same server), a prepared transaction or a replication slot may never end: after 10 s the
+  step fails with a message that says so. Do not upgrade while the nightly backup runs. If only
+  autovacuum workers are left, for example while they analyze the new tables after a restore, they
+  end by themselves: the step waits up to 30 minutes and prints one line after 30 s. Then it waits at
+  most 2 s for the table's ACCESS EXCLUSIVE lock. While the table is rewritten, its readers wait
+  too. The rewrite needs free disk space for a second copy of this one table.
+- **The guards** stay on throughout. The step checks afterwards that both append-only triggers of the
+  table are unchanged and `ENABLE ALWAYS`, and that the table really has a new file.
+- **What it does not reach.** Backups taken before the upgrade still hold the bodies, in their
+  encrypted dumps. WAL segments can hold them until PostgreSQL recycles them. The disk blocks of the
+  old files are only freed: until something is written over them, someone with access to the raw
+  disk could read them. Each of these tokens expired 24 hours after it was issued.
+- **SQLite.** Not done in the SQLite test engine: its upgrade is one transaction, in which `VACUUM`
+  cannot run, and no installation keeps its archive there.
+- **Offline script.** `alembic upgrade --sql` cannot look at the rows, so it always contains the
+  `VACUUM FULL`, without the wait for older transactions and without the checks.
+- **Downgrade.** `alembic downgrade 20261227_0064_token_placeholder` changes nothing but the stamp.
+
+### Türkçe · Yer tutucudan sonra tablonun yeniden yazılması
+
+0064 bir gövde değiştirdiyse 0065 `VACUUM FULL garmin_api_responses` çalıştırır. Tablo, TOAST tablosu ve
+dizinleri satırların önceki sürümleri olmadan yeni dosyalara yazılır; değiştirilen belirteçler
+veritabanının canlı dosyalarında kalmaz. 0064 hiçbir şey değiştirmediyse yeniden yazma olmaz.
+
+- **Neden ayrı revizyon.** `VACUUM FULL` işlem içinde çalışmaz. Adım önce kendinden öncekileri,
+  0064'ü damgasıyla birlikte işler. Yükseltme yeniden yazma sırasında durursa veritabanı
+  `20261227_0064_token_placeholder` sürümünde kalır: gövdeler değişmiş ve birer kez kaydedilmiştir.
+  `docker compose run --rm migrate` komutunu yeniden çalıştırın; yalnız yeniden yazma yinelenir.
+- **Neyi bekler.** Değişiklikten eski bir işlem açıkken PostgreSQL önceki sürümleri de kopyalar.
+  Adım böyle işlemleri kilit tutmadan, iki ayrı sınırla bekler. Bir oturum (yedek, açık bir `psql`,
+  uzun bir okuma; aynı sunucunun başka bir veritabanındaki yazma işlemi de), hazırlanmış bir işlem
+  ya da çoğaltma yuvası hiç bitmeyebilir: 10 saniye sonra adım nedenini söyleyen bir hatayla
+  durur. Gece yedeği çalışırken yükseltmeyin. Geriye yalnız autovacuum işçileri kaldıysa (örneğin
+  geri yüklemeden sonra yeni tabloları çözümlerken) onlar kendiliğinden biter: adım en çok 30
+  dakika bekler ve 30 saniyeden sonra tek satır yazar. Ardından tablonun ACCESS EXCLUSIVE kilidini
+  en çok 2 saniye bekler. Yeniden yazma sürerken tabloyu okuyanlar da bekler. Diskte bu tablonun
+  ikinci bir kopyası kadar boş yer gerekir.
+- **Korumalar** hiç kapanmaz. Adım sonunda iki tetikleyicinin aynı ve `ENABLE ALWAYS` olduğunu,
+  tablonun gerçekten yeni bir dosyaya geçtiğini denetler.
+- **Ulaşmadığı yerler.** Yükseltmeden önce alınan yedekler gövdeleri şifreli dökümlerinde taşır. WAL
+  parçaları PostgreSQL onları geri dönüştürene kadar taşıyabilir. Eski dosyaların disk blokları
+  yalnız serbest bırakılır: üzerine yazılana kadar ham diske erişen biri okuyabilir. Bu
+  belirteçlerin her biri verildikten 24 saat sonra geçersiz oldu.
+- **SQLite'ta yapılmaz.** SQLite test motorunda yükseltme tek işlemdir ve `VACUUM` işlem içinde
+  çalışmaz; hiçbir kurulum arşivini orada tutmaz.
+- **Çevrimdışı betik.** `alembic upgrade --sql` satırlara bakamaz; `VACUUM FULL` betikte her zaman yer
+  alır, eski işlemleri beklemez ve denetim yapmaz.
+- **Geri alma** yalnız sürüm damgasını değiştirir.
+
+## Weight ranges by provider — 20261227_0066_weight_provider
+
+After the token rewrite, this revision creates `ix_weight_provider_timestamp` on
+`weight (provider, timestamp)`. The dashboard can look up an interval for one provider even
+when that provider has no measurements. The migration changes no row, trigger or exportable
+table.
+
+**Locks.** PostgreSQL's regular index build takes a `SHARE` lock on `weight` until the migration
+commits: writers wait, readers and `pg_dump` do not. The migration waits at most 2 s for that lock.
+Behind a transaction that has written to the table and is still open (a sync page, an import, a
+forgotten `psql`) it fails with `canceling statement due to lock timeout` and nothing of it is kept:
+the database stays at `20261227_0065_token_rewrite`, or at the revision the upgrade started from
+when 0065 had nothing to rewrite. Writers that queued behind it waited those 2 s at most. The
+one-shot `migrate` service then exits and the app does not start: let the transaction end, then run
+`docker compose run --rm migrate` and `docker compose up -d` again.
+
+A downgrade to `20261227_0065_token_rewrite` drops only this index. It needs an `ACCESS EXCLUSIVE`
+lock, for which readers of the table count too, with the same 2 s limit.
+
+### Türkçe
+
+Bu adım, 0065 tamamlanınca `weight` tablosuna sağlayıcı ve zaman sütunlarıyla bir dizin ekler.
+Pano, seçilen sağlayıcının ölçümü olmayan dönemleri de bu dizinden arayabilir. PostgreSQL dizini
+oluştururken tabloyu okuyanlar ve `pg_dump` çalışmaya devam eder, yazanlar bekler. Kayıtlar,
+tetikleyiciler ve dışa aktarılan tablolar değişmez.
+
+Göç bu kilidi en çok 2 saniye bekler. Tabloya yazmış ve hâlâ açık bir işlem varsa (bir eşitleme
+sayfası, içe aktarma, unutulmuş bir `psql`) `canceling statement due to lock timeout` hatasıyla durur
+ve geride bir şey bırakmaz: veritabanı `20261227_0065_token_rewrite` sürümünde, 0065'in yeniden
+yazacağı bir şey yoksa yükseltmenin başladığı sürümde kalır. Arkasında bekleyen yazıcılar en çok bu 2
+saniyeyi bekler. `migrate` hizmeti o zaman çıkar ve uygulama başlamaz: işlem bitince
+`docker compose run --rm migrate` ve `docker compose up -d` komutlarını yeniden çalıştırın.
+
+0065'e geri dönmek yalnızca bu dizini kaldırır. Bunun için tabloyu okuyanların da bitmesi gerekir;
+sınır yine 2 saniyedir.

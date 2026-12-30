@@ -1,0 +1,5 @@
+/* relative colour */
+@layer base, components, theme, overrides;
+@layer theme {
+p { color: rgb(from #000 r g b / 0); }
+}

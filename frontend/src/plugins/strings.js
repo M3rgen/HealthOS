@@ -3,7 +3,7 @@ const labels = {
   transfer: ['Aktarılıyor', 'Transferring'], processing: ['İşleniyor', 'Processing'], complete: ['Tamamlandı', 'Completed'],
   development: ['Geliştirme sürümü', 'Development version'], sourceData: ['Kaynak verisi', 'Source data'], available: ['Kullanılabilir', 'Available'],
   openPage: ['Sayfayı aç', 'Open page'],
-  plugins: ['Eklentiler', 'Plugins'], market: ['Mağaza', 'Marketplace'], installed: ['Yüklü', 'Installed'],
+  plugins: ['Eklentiler', 'Plugins'], market: ['Mağaza', 'Marketplace'], installed: ['Yüklü', 'Installed'], themes: ['Temalar', 'Themes'],
   id: ['Eklenti kimliği', 'Plugin ID'], age: ['Katalog yaşı', 'Catalog age'], replacement: ['Önerilen sürüm', 'Suggested release'],
   limits: ['Erişim', 'Access'], extensions: ['Eklenti özellikleri', 'Extensions'], secretAccess: ['Gizli anahtarlara erişim', 'Secret access'],
   resetDraft: ['Taslak anahtar değişikliğini geri al', 'Reset draft secret override'],

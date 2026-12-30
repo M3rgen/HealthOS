@@ -1,12 +1,15 @@
 // Bind published browser releases to the visible, fixed dashboard rectangles.
 import { $ } from '../dom.js';
+import { replaceRoute } from '../pages.js';
+import { plainLook } from '../plain-look.js';
 import { language, t } from '../i18n/index.js';
 import { state } from '../state.js';
 import { createPluginAPI } from './api.js';
 import { watchPluginGeneration } from './navigation.js';
-import { isPluginRoute, managerHash, operationFromHash, pluginPageFromHash } from './routes.js';
+import { isManagerRoute, isPluginRoute, managerHash, operationFromHash, pluginPageFromHash, themesHash } from './routes.js';
 import { mountPluginManager } from './registry.js';
 import { mountPluginSlot } from './slots.js';
+import '../styles/theme-store.css'; // The Themes tab shows the gallery's cards.
 import './styles.css';
 
 /** @typedef {import('./host.js').ActiveRelease} Release */
@@ -143,11 +146,13 @@ class PluginShell {
     this.rendered = route; this.unmount();
     // A tab on any page can own a retired namespace or sleep through a restart.
     if (!this.guard) void this.discover().catch(() => {});
-    if (route === managerHash || operationFromHash(route)) {
-      this.manager = mountPluginManager(this.workspace, {api:this.api, locale:language, operation:operationFromHash(route), onComplete:() => this.announce(),
-        onOperation: id => {
-          const next = id ? managerHash + '/operations/' + id : managerHash;
-          if (next !== location.hash) history.replaceState(null,'',next);
+    if (isManagerRoute(route)) {
+      this.cleanup.push(plainLook('plugins'));
+      this.manager = mountPluginManager(this.workspace, {api:this.api, locale:language, operation:operationFromHash(route), themes:route === themesHash,
+        onComplete:() => this.announce(),
+        onView: view => {
+          const next = view.kind === 'operation' ? managerHash + '/operations/' + view.op.id : view.kind === 'themes' ? themesHash : managerHash;
+          if (next !== location.hash) replaceRoute(next);
           this.rendered = next;
         }});
     } else if (['overview','system'].includes(route) || pluginPageFromHash(route)) {

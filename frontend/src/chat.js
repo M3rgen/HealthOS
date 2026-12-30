@@ -6,6 +6,7 @@ import { createChatMessages } from './chat-messages.js';
 import { createChatPlacement } from './chat-placement.js';
 import { $ } from './dom.js';
 import { t } from './i18n/index.js';
+import { settleLook } from './plain-look.js';
 
 /** The status line while connected, or the given offline text. @param {{connected: boolean, busy: boolean}} flags @param {string} text */
 const statusText = ({ connected, busy }, text) => {
@@ -90,7 +91,9 @@ export function setupChat(getTimezone) {
 
   /** @param {boolean} open */
   function setOpen(open) {
+    settleLook(open); // A question may be waiting in it: the look first, then the panel.
     dialog.hidden = !open;
+    settleLook();
     placement.setOpen(open);
     launcher.setAttribute('aria-expanded', String(open));
   }

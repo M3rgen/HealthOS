@@ -1,0 +1,5 @@
+/* currentColor chain */
+@layer base, components, theme, overrides;
+@layer theme {
+p { color: currentColor; } p span { color: currentColor; background: currentColor; }
+}

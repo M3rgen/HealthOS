@@ -101,12 +101,13 @@ function applyUmay(files) {
 function applyBackground(files, upload) {
   /** @type {(name: string, value: string) => void} */
   const set = (name, value) => document.documentElement.style.setProperty(name, value);
+  set('--bg-blend', upload ? 'normal' : ''); // A person's own image keeps its colours in every theme.
   if (upload) {
     const tile = upload.mode === 'tile';
     set('--bg-tile', cssUrl(files.image)); set('--bg-repeat', tile ? 'repeat' : 'no-repeat');
     set('--bg-size', tile ? 'auto' : 'cover'); set('--bg-position', tile ? '0 0' : 'center');
     set('--bg-vignette', cssUrl(FALLBACK.background[0].files.vignette));
-    set('--bg-dim', tile ? 'rgb(24 24 20 / .6)' : 'rgb(24 24 20 / .72)');
+    set('--bg-dim', tile ? 'color-mix(in srgb,var(--page) 60%,transparent)' : 'color-mix(in srgb,var(--page) 72%,transparent)');
   } else {
     set('--bg-tile', cssUrl(files.tile)); set('--bg-repeat', 'repeat'); set('--bg-size', 'auto'); set('--bg-position', '0 0');
     set('--bg-vignette', cssUrl(files.vignette)); set('--bg-dim', 'transparent');

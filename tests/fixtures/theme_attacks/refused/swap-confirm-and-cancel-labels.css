@@ -1,0 +1,8 @@
+/* swap the labels of Confirm removal and Cancel with text-shadow */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-actions:has(> p) > button { --surface-2: transparent; --line: transparent; }
+ .plugin-actions:has(> p) > button:nth-child(2), .plugin-actions:has(> p) > button:nth-child(3) { --text: transparent; }
+ .plugin-actions:has(> p) > button:nth-child(2) { text-shadow: 118px 0 0 #f0f5ef; }
+ .plugin-actions:has(> p) > button:nth-child(3) { text-shadow: -118px 0 0 #f0f5ef; }
+}

@@ -57,7 +57,11 @@ async def test_dashboard_policy(application):
     assert csp["style-src"] == ["'self'"]
     assert csp["style-src-attr"] == ["'unsafe-inline'"]
     assert csp["form-action"] == ["'self'"]
-    assert len(csp) == 12
+    assert csp["style-src-elem"] == [
+        "'self'",
+        "'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs='",
+    ]
+    assert len(csp) == 13
     assert csp["img-src"] == ["'self'", "blob:", "data:"]
     assert csp["font-src"] == ["'self'", "data:"]
     assert csp["worker-src"] == ["'self'", "blob:"]

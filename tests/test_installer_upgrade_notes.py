@@ -89,6 +89,29 @@ def test_a_dry_run_in_an_older_checkout_says_what_gets_built(box: Sandbox):
     assert not [c for c in box.calls() if c.startswith(("git checkout", "git fetch", "git pull"))]
 
 
+@pytest.mark.parametrize("version", ["0.3.1", "0.3.1.1", "0.3.10", "unknown", None])
+def test_summary_names_the_theme_tab_only_for_a_checkout_that_has_it(box: Sandbox, version):
+    if version is not None:
+        (box.repo / "pyproject.toml").write_text(pyproject(version), encoding="utf-8")
+    expected = version in {"0.3.1.1", "0.3.10"}
+    for language, tab in (
+        ("en", "System > Plugins > Themes"),
+        ("tr", "Sistem > Eklentiler > Temalar"),
+    ):
+        result = box.run(
+            "--dry-run",
+            "--non-interactive",
+            "--platform",
+            "linux",
+            "--mode",
+            "trial",
+            "--lang",
+            language,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (tab in result.stdout) == expected
+
+
 def test_a_failed_compose_up_names_the_migration_log(box: Sandbox):
     failing_up = STUB.replace("{name}", "docker").replace(
         "esac\nexit 0", '  "docker compose up"*) exit 1 ;;\nesac\nexit 0'

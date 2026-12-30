@@ -61,23 +61,17 @@ class Sent:
         """Pull a live worker byte stream through the worker's nested handler."""
         return await self.host.read_worker_stream(self.handler, descriptor or self.raw["stream"])
 
+    async def _pull(self, kind: Kind, data: Payload) -> Frame:
+        assert self.handler is not None
+        return await self.host.pull_worker(self.handler, kind, data)
+
     async def read_value(self, descriptor: Payload, limit: int = 1 << 30) -> Json:
         """Pull a finite worker transfer, such as a CALL result, as a JSON value."""
-
-        async def pull(kind: Kind, data: Payload) -> Frame:
-            assert self.handler is not None
-            return await self.host.pull_worker(self.handler, kind, data)
-
-        return await pull_value(descriptor, limit, pull)
+        return await pull_value(descriptor, limit, self._pull)
 
     async def read_bytes(self, descriptor: Payload, limit: int = 1 << 30) -> bytes:
         """Pull a finite worker byte transfer, such as a large payload attachment."""
-
-        async def pull(kind: Kind, data: Payload) -> Frame:
-            assert self.handler is not None
-            return await self.host.pull_worker(self.handler, kind, data)
-
-        return await pull_bytes(descriptor, limit, pull)
+        return await pull_bytes(descriptor, limit, self._pull)
 
 
 class FakeChannel:

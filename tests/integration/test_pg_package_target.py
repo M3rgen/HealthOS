@@ -17,6 +17,7 @@ import pytest
 from alembic import command
 from psycopg import sql
 from sqlalchemy.engine import make_url
+from support.migration_chain import HEAD
 
 from app.core.config import get_settings
 from scripts import package_fingerprint as fingerprint
@@ -25,7 +26,6 @@ from scripts import package_target as target
 # Holds package reservations, which two tests in test_pg_package_load.py end server-wide.
 pytestmark = [pytest.mark.integration, pytest.mark.server_wide("reserves")]
 PIN = "1" * 64
-HEAD = "20261213_0063_daily_validity"
 MUTATIONS = [
     (
         "INSERT INTO public.raw_api_responses "
@@ -359,6 +359,7 @@ def test_independent_virgin_catalogues_cover_all_shipped_revisions(
         with target.inspection_connection(make_url(database_url)) as reader:
             with pytest.raises(psycopg.errors.LockNotAvailable):
                 reader.execute("SELECT version_num FROM public.alembic_version")
+    assert HEAD == HEADS[-1]
     assert _reference(reference_url, HEAD) == references[HEAD]
 
 
@@ -1591,6 +1592,10 @@ def test_a_rewritten_never_populated_table_is_refused(
     _upgrade(alembic_config, monkeypatch, reference_url, HEAD)
     _upgrade(alembic_config, monkeypatch, database_url, HEAD)
     configured = _configured(database_url, {HEAD: _reference(reference_url, HEAD)}, journal)
+    with _reserve(configured, tmp_path) as held:
+        held.recheck()
+    # The table migration 0065 rewrites has no such column: its rewrite changes nothing here.
+    _execute(database_url, "VACUUM FULL public.garmin_api_responses")
     with _reserve(configured, tmp_path) as held:
         held.recheck()
     assert _missing(database_url) == 2

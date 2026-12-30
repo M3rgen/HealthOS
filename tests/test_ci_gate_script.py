@@ -15,7 +15,7 @@ from test_github_publication import push
 from test_github_publication import repo as repo
 
 FAKE_ACT = """#!/bin/sh
-if [ "$1" = "--version" ]; then echo "act version fake"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "act version fake"; exit "${FAKE_VERSION_EXIT:-0}"; fi
 printf '%s\\n' "$@" > "$HOME/act-args"
 previous=""
 for arg in "$@"; do
@@ -122,6 +122,15 @@ def test_failed_job_writes_no_receipt(gate_repo: Repo) -> None:
     commit = gate_repo.git("rev-parse", "github-main")
     result = run_gate(gate_repo, FAKE_ACT_EXIT="1")
     assert result.returncode == 1 and "no receipt" in result.stderr
+    assert not receipt(gate_repo, commit).exists()
+
+
+@pytest.mark.parametrize("failure", ["FAKE_ACT_EXIT", "FAKE_VERSION_EXIT"])
+def test_failed_rerun_cannot_leave_a_valid_receipt(gate_repo: Repo, failure: str) -> None:
+    commit = gate_repo.git("rev-parse", "github-main")
+    assert run_gate(gate_repo).returncode == 0
+    assert receipt(gate_repo, commit).exists()
+    assert run_gate(gate_repo, **{failure: "1"}).returncode != 0
     assert not receipt(gate_repo, commit).exists()
 
 

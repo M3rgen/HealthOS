@@ -22,7 +22,7 @@
 // Sports whose speed reads better as a pace (min/km). Anything else shows km/h first.
 const PACE_SPORTS = new Set(['WALKING', 'RUNNING', 'RUN_WALK', 'TREADMILL_RUNNING', 'HIKING']);
 // Slower than this is standing still: a pace of an hour per kilometre would flatten the chart.
-export const SLOWEST_PACE = 30 * 60;
+const SLOWEST_PACE = 30 * 60;
 const CHANNELS = /** @type {const} */ (['heart_rate', 'altitude', 'cadence', 'power', 'temperature']);
 
 /** @param {string | null | undefined} type */

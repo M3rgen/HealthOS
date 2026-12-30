@@ -10,7 +10,7 @@
   color: var(--text);
   z-index: 30;
   scrollbar-width: thin;
-  scrollbar-color: var(--line) #282824;
+  scrollbar-color: var(--line) transparent;
   background: var(--surface-2);
   border-radius: 16px;
   box-shadow: var(--shadow-2);
@@ -45,7 +45,7 @@
 }
 .calendar-heading .calendar-control {
   border-color: var(--control-border);
-  background: #30302b;
+  background: var(--inset);
   color: var(--text);
 }
 .calendar-control span {
@@ -54,7 +54,7 @@
   height: 22px;
 }
 .calendar-control:hover:not(:disabled) {
-  background: #383832;
+  background: var(--disabled-fill);
   color: var(--text);
 }
 .calendar-control:disabled,
@@ -122,16 +122,16 @@
   color: var(--muted);
 }
 .calendar-day:hover:not(:disabled):not(.selected) {
-  background: #3b3b34;
+  background: var(--disabled-fill);
 }
 .calendar-day.is-today:not(.selected) {
-  border-color: #f77e62;
+  border-color: var(--amber);
 }
 .calendar-day.selected {
-  background: #f77e62;
-  color: #161612;
+  background: var(--amber);
+  color: var(--button-ink);
   font-weight: 650;
-  box-shadow: 0 6px 16px -8px #f77e62;
+  box-shadow: 0 6px 16px -8px var(--amber);
 }
 .calendar-footer {
   display: flex;
@@ -141,7 +141,7 @@
 }
 #calendar-today {
   border: 1px solid var(--control-border);
-  background: #35352f;
+  background: var(--inset);
   color: var(--text);
   padding: 8px 14px;
   font-size: 0.875rem;
@@ -150,7 +150,7 @@
   transition: background var(--dur-fast);
 }
 #calendar-today:hover {
-  background: #41413a;
+  background: var(--disabled-fill);
 }
 #date-calendar:popover-open {
   animation: dialog-in var(--dur) var(--ease-out);

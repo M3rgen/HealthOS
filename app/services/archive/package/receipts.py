@@ -105,6 +105,7 @@ _AT_0055 = frozenset(
 )
 _AT_0056 = _AT_0055 | _JOURNAL
 _AT_0061 = _AT_0056 | _RECEIPT
+_AT_0064 = _AT_0061 | {"archive_redactions"}
 RECEIPT_TABLES = MappingProxyType(
     {
         "20261203_0055_apple_packages": _AT_0055,
@@ -116,6 +117,9 @@ RECEIPT_TABLES = MappingProxyType(
         "20261208_0061_package_imports": _AT_0061,
         "20261211_0062_plugin_no_replace": _AT_0061,
         "20261213_0063_daily_validity": _AT_0061,
+        "20261227_0064_token_placeholder": _AT_0064,
+        "20261227_0065_token_rewrite": _AT_0064,
+        "20261227_0066_weight_provider": _AT_0064,
     }
 )
 # Today's exportable catalogue, for the pin: every table of the newest set and no other.

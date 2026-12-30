@@ -67,6 +67,7 @@ case "$1" in
     fi
     if [ "$tool" = psql ] && [ -f "$BARRIER.pause-inventory" ]; then
       "$FILTER_PYTHON" -u "$BARRIER.filter" | "${client[@]}" -d "$SOURCE_DB" "$@"
+      exit
     else
       exec "${client[@]}" -d "$SOURCE_DB" "$@"
     fi
@@ -335,6 +336,66 @@ def test_stop_during_inventory_query_preserves_restorable_dump(
     finally:
         source.dispose()
         restored.dispose()
+
+
+def _producer_with_limits(tmp_path, base, per_gib):
+    """A copy of the producer whose inventory limit is short enough to run out in a test."""
+    scripts = tmp_path / "checkout" / "scripts"
+    shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    helper = scripts / "backup_files.py"
+    code = helper.read_text()
+    for shipped, short in (
+        ("\nINVENTORY_BASE = 910\n", f"\nINVENTORY_BASE = {base}\n"),
+        ("\nINVENTORY_PER_GIB = 60\n", f"\nINVENTORY_PER_GIB = {per_gib}\n"),
+    ):
+        assert code.count(shipped) == 1
+        code = code.replace(shipped, short)
+    helper.write_text(code)
+    return scripts / "backup.sh"
+
+
+@pytest.mark.parametrize(("per_gib", "completes"), [(0, False), (60, True)])
+def test_inventory_limit_grows_with_the_database_and_names_itself(
+    database_url, restore_client_tools, tmp_path, per_gib, completes
+):
+    if BASH is None:
+        _skip_or_fail("Bash is required")
+    source = create_engine(make_url(database_url).set(drivername="postgresql+psycopg"))
+    try:
+        with source.begin() as connection:
+            for query in SEED:
+                connection.execute(text(query))
+    finally:
+        source.dispose()
+    env = _environment(tmp_path, restore_client_tools, str(tmp_path))
+    _crypto("age", env, tmp_path)
+    barrier = Path(env["BARRIER"])
+    barrier.with_suffix(".release").touch()
+    barrier.with_suffix(".pause-inventory").touch()
+    # One count takes 6 s, longer than the base limit and shorter than the grown one.
+    barrier.with_suffix(".filter").write_text(
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    slow = 'count(*) FROM pg_sleep(6), ONLY'\n"
+        "    if 'manual_measurements' in line:\n"
+        "        line = line.replace('count(*) FROM ONLY', slow)\n"
+        "    print(line, end='')\n"
+    )
+    script = _producer_with_limits(tmp_path, 4, per_gib)
+    result = subprocess.run(
+        [BASH, str(script)], env=env, text=True, capture_output=True, timeout=90
+    )
+    assert result.returncode == 0, result.stderr
+    dump = Path(result.stdout.strip())
+    assert dump.is_file()
+    assert inventory_path(dump).exists() is completes, result.stderr
+    named = (
+        "backup: time limit reached: the inventory counts did not finish in 4 s / "
+        "Süre sınırı aşıldı: envanter sayımı 4 saniyede bitmedi\n"
+        "backup: inventory unavailable / yedek envanteri oluşturulamadı\n"
+    )
+    assert (named in result.stderr) is not completes
+    assert ("inventory unavailable" in result.stderr) is not completes
 
 
 def _stop_during_query(source, env):

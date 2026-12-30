@@ -56,9 +56,9 @@ MUTATIONS = (
     ),
     Mutation(
         "HTTPS webhook host",
-        "app/core/host_validation.py",
-        'endpoint.scheme == "https" and endpoint.path == WEBHOOK_PATH',
-        "endpoint.path == WEBHOOK_PATH",
+        "app/core/receiver_endpoints.py",
+        'or url.scheme != "https"',
+        "or False",
         ("test_only_an_https_webhook_endpoint_opens_a_public_host",),
     ),
 )

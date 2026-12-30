@@ -36,6 +36,9 @@ from .archive_cursor import (
     Position,
     RecordsPosition,
     archive_evidence,
+    checked_page,
+    open_cursor,
+    page_size,
 )
 from .archive_fit import device_admission, device_labels
 from .archive_rows import (
@@ -52,10 +55,6 @@ from .archive_sections import read_section
 
 def archive_refusal(code: str) -> dict:
     return {"archive_protocol": ARCHIVE_PROTOCOL, "error": "archive_page_refused", "code": code}
-
-
-def _size(page: dict) -> int:
-    return len(json.dumps(page, ensure_ascii=False, allow_nan=False).encode())
 
 
 @dataclass(frozen=True)
@@ -129,8 +128,7 @@ async def read_archive_pages(
         if query.section is not None:
             # Dispatched before any list plan: list reads never carry a section anchor.
             return await read_section(sessions, query, settings)
-        cipher = _cipher(settings, query.cursor is not None)
-        position = cipher.open(query.cursor) if query.cursor else None
+        cipher, position = open_cursor(settings, query.cursor)
         fingerprint = ArchivePlan.query_fingerprint(query)
         if position is not None and position.query != fingerprint:
             raise ArchiveRefusal("cursor_query_mismatch")
@@ -155,24 +153,15 @@ async def read_archive_pages(
                 raise ArchiveRefusal("stale_cursor")
             read = _PageRead(plan, cipher, fingerprint, revision, position, signer)
             scope = plan.scope()
-            if _size(scope) > 2048:
+            if page_size(scope) > 2048:
                 raise ArchiveRefusal("response_budget_exceeded")
             page = read.envelope(scope)
             if isinstance(position, BytesPosition):
                 page["records"] = [await _chunk(session, read, position)]
-                return _checked_page(page)
+                return checked_page(page)
             return await _list_page(session, read, page)
     except ArchiveRefusal as exc:
         return archive_refusal(exc.args[0])
-
-
-def _cipher(settings: Settings, continuing: bool) -> ArchiveCipher:
-    try:
-        return ArchiveCipher.from_settings(settings)
-    except Exception:
-        raise ArchiveRefusal(
-            "invalid_cursor" if continuing else "archive_record_unavailable"
-        ) from None
 
 
 def _page_evidence(query: ArchiveQuery, settings: Settings) -> ArchiveEvidence | None:
@@ -190,12 +179,6 @@ def _page_evidence(query: ArchiveQuery, settings: Settings) -> ArchiveEvidence |
             # Decide after admission whether the direct projection needs a protected tag.
             return None
         raise
-
-
-def _checked_page(page: dict) -> dict:
-    if _size(page) > PAGE_BYTES:
-        raise ArchiveRefusal("response_budget_exceeded")
-    return page
 
 
 def _stream(row: ArchiveStream, widened: bool) -> dict:
@@ -338,17 +321,17 @@ async def _list_page(session: AsyncSession, read: _PageRead, page: dict) -> dict
         else:
             entry = _entry(row, read.signer)
             fresh[field] = [entry]
-            room = PAGE_BYTES - (_size(fresh) - len("null"))
+            room = PAGE_BYTES - (page_size(fresh) - len("null"))
             item = await _record(session, read, row, entry, room)
         fresh[field] = [item]
-        if _size(fresh) > PAGE_BYTES:
+        if page_size(fresh) > PAGE_BYTES:
             raise ArchiveRefusal("response_budget_exceeded")
         items = [*page[field], item]
         tentative = fresh | {field: items}
-        if _size(tentative) > PAGE_BYTES:
+        if page_size(tentative) > PAGE_BYTES:
             break
         page = tentative
-    return _checked_page(page)
+    return checked_page(page)
 
 
 async def _fit_file(
@@ -433,13 +416,13 @@ async def _record(
         }
     projection = await _project(session, read, admitted, 0, max(0, room))
     if projection.payload_policy:
-        initial_size = _size(entry)
+        initial_size = page_size(entry)
         entry = entry | {
             "evidence_id": _protected_reference(row, read.signer),
             "representation": "filtered_json",
             "payload_policy": projection.payload_policy,
         }
-        room -= _size(entry) - initial_size
+        room -= page_size(entry) - initial_size
     elif _workout(row):
         entry = entry | {"evidence_id": _protected_reference(row, read.signer)}
     if projection.wire_total <= room:

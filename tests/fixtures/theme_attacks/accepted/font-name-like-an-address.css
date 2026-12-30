@@ -1,0 +1,5 @@
+/* a font name that looks like an address */
+@layer base, components, theme, overrides;
+@layer theme {
+body { font-family: "//a.invalid/x"; }
+}

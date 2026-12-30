@@ -1,10 +1,10 @@
 // The overview's "Veri bağlantısı" panel and the System page's connection list, from /health.
 import { $ } from './dom.js';
-import { clockTime, fullDate, shortDate } from './dates.js';
+import { clockTime, fullDate } from './dates.js';
 import { escape, num } from './format.js';
 import { t } from './i18n/index.js';
 import { paintLoginWarning } from './login-warning.js';
-import { garminPull, paintSources, sourceDetails, sourceEnabled } from './sources.js';
+import { garminPull, moment, paintSources, sourceDetails, sourceEnabled } from './sources.js';
 import { state } from './state.js';
 
 const { connection } = t.overview;
@@ -22,7 +22,7 @@ export function setupRecoveryDrill(detail) {
 }
 
 /** @param {string | null | undefined} value */
-const shortMoment = value => (value ? `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}` : '—');
+const shortMoment = value => (value ? moment(value) : '—');
 
 /** @param {string | null | undefined} value */
 function timeHtml(value) {
@@ -30,7 +30,7 @@ function timeHtml(value) {
 }
 /** @param {string} id @param {string} text @param {boolean} good */
 function setState(id, text, good) {
-  const element = /** @type {HTMLElement} */ (document.getElementById(id));
+  const element = $(id);
   element.textContent = text;
   element.className = good ? 'good' : 'warning';
 }

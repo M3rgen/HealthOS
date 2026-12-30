@@ -33,6 +33,7 @@ async function open(browser, viewport, routes = {}, font = null) {
     if (p === '/health') return json(fx.health);
     if (p === '/api/dashboard') return json(fx.dashboard);
     if (p === '/api/dashboard/history') return json(fx.history);
+    if (p === '/api/dashboard/body') return json(fx.body);
     if (p === '/api/dashboard/measurements') return json(fx.measurements);
     if (p === '/api/dashboard/workouts') return json(fx.workouts);
     if (p === '/api/sync/coverage') return json(fx.coverage);
@@ -139,7 +140,7 @@ const audit = page => page.evaluate(() => {
 // truncated label, no chart-axis labels running together. Rows that scroll sideways (navigation,
 // tabs) may overflow along their axis; a box in a scrolling panel may run past the panel's edge.
 const layoutAudit = page => page.evaluate(() => {
-  const CTRL = 'a.brand, #header-date, .nav-button, .panel-tab, .history-handle, .button, #sync-button, #add-measurement, select, input:not([type=hidden])';
+  const CTRL = 'a.brand, #themes-open, #header-date, .nav-button, .panel-tab, .history-handle, .button, #sync-button, #add-measurement, select, input:not([type=hidden])';
   const LABEL = 'h1, h2, h3, .status-text, .metric-top strong, .metric-note, .service-row > span, #queue-state, .chart-axis > *, .brand-wordmark, .connection-times dt, .connection-times dd';
   const ROWS = '.topbar > nav, .panel-tabs';
   const visible = el => {
@@ -220,6 +221,84 @@ async function hideLauncherOverlap(page, label) {
       .map(el => el.id || el.textContent.trim());
   });
   assert.deepEqual(bad, [], `${label}: the assistant launcher covers controls`);
+}
+
+async function assertReview(page, label, { width, height, font }) {
+  await assertFits(page, label);
+  const result = await layoutAudit(page), { small, targets } = await audit(page);
+  // The top bar's own wordmark meets the first menu button at 768 px, with or without a review.
+  if (width === 768) result.overlap = result.overlap.filter(pair => !/\.nav-button:.*brand|brand.*\.nav-button:/.test(pair));
+  assert.deepEqual({ ...result, small }, { clipped: [], overlap: [], truncated: [], runs: [], small: [] }, label);
+  const least = width <= 900 ? 44 : 24;
+  assert.deepEqual(targets.filter(target => target.h < least || target.w < least), [], `${label}: small targets`);
+  const panel = await page.locator('.profile-panel').evaluate(el => {
+    const box = el.getBoundingClientRect(), at = el.scrollTop, unreached = [];
+    const parts = [...el.querySelectorAll('#body-review :is(h2, button, input, .review-figures, .review-day, .review-message p, #review-note)')].filter(part => part.checkVisibility());
+    for (const part of parts) {
+      part.scrollIntoView({ block: 'center' });
+      const r = part.getBoundingClientRect();
+      // A long text under a large font is read by scrolling; 76 px at the bottom are kept for the launcher.
+      const tall = r.height > box.height - 84;
+      if (r.left < box.left - 1 || r.right > box.right + 1 || (!tall && (r.top < box.top - 1 || r.bottom > box.bottom + 1))) unreached.push(part.className || part.id || part.tagName);
+    }
+    el.scrollTop = at;
+    return { unreached, parts: parts.length, x: el.scrollWidth - el.clientWidth, y: el.scrollHeight - el.clientHeight };
+  });
+  assert.deepEqual([panel.unreached, panel.x], [[], 0], `${label}: out of reach`);
+  assert.ok(panel.parts >= 3, `${label}: ${panel.parts} parts`);
+  if (!font && (width > 900 || height >= 660)) assert.ok(panel.y <= 0, `${label}: the panel scrolls by ${panel.y} px`);
+}
+
+/** A review that scrolls inside its panel is a Tab stop there, like the project's other scrollers. */
+const assertScrollStop = (page, label) => page.waitForFunction(() => {
+  const panel = document.querySelector('.profile-panel');
+  return (panel.getAttribute('tabindex') === '0') === (panel.scrollHeight > panel.clientHeight || panel.scrollWidth > panel.clientWidth);
+}, null, { timeout: 5000 }).catch(() => assert.fail(`${label}: the scrolling panel is not a Tab stop`));
+
+async function openReview(page, state) {
+  if (await tabbed(page)) await show(page, 'tab:profile');
+  await page.locator('#body-review-open').click();
+  await page.locator(`#body-review[data-state="${state}"]`).waitFor();
+}
+
+/** Loading, a recorded day, an estimated day, playing and closed again; then a failed and an empty one. */
+async function reviewStates(browser, size) {
+  const { width, height, font } = size, name = `${width}x${height}${font ? ` at ${font}px` : ''} review`;
+  let release;
+  const { page, errors } = await open(browser, { width, height }, {}, font);
+  await page.route('**/api/dashboard/body?*', async route => {
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: fx.body(new URL(route.request().url()).searchParams) });
+  });
+  await openReview(page, 'loading');
+  await assertReview(page, `${name} loading`, size);
+  while (!release) await page.waitForTimeout(20);
+  release();
+  await page.locator('#body-review[data-state="ready"]').waitFor();
+  for (const [day, state] of [[44, 'recorded'], [37, 'estimated'], [50, 'carried']]) {
+    await page.locator('#body-review input').fill(String(day));
+    assert.equal(await page.locator('[data-review-metric="weight"]').getAttribute('data-state'), state);
+    await assertScrollStop(page, `${name} ${state}`);
+    await assertReview(page, `${name} ${state}`, size);
+    if (state === 'recorded') assert.ok(await page.locator('#body-model').evaluate(el => el.clientHeight) >= 140, `${name}: the figure has room`);
+  }
+  await page.locator('[data-act="first"]').click();
+  await page.locator('[data-act="play"]').click();
+  await assertReview(page, `${name} playing`, size);
+  await page.locator('[data-act="close"]').click();
+  await assertFits(page, `${name} closed`);
+  await page.waitForFunction(() => !document.querySelector('.profile-panel').hasAttribute('tabindex'));
+  assert.deepEqual(errors, []);
+  await page.close();
+  for (const [state, answer] of [['failed', { status: 503, json: { detail: 'Sentetik hata' } }],
+    ['empty', { json: fx.body(new URLSearchParams({ days: '61' }), { height: [], weight: [], body_fat: [] }) }]]) {
+    const other = await open(browser, { width, height }, {}, font);
+    await other.page.route('**/api/dashboard/body?*', route => route.fulfill(answer));
+    await openReview(other.page, state);
+    await assertReview(other.page, `${name} ${state}`, size);
+    await other.page.close();
+  }
+  console.log(`PASS ${name}: every state fits and every value is reachable`);
 }
 
 run(async () => {
@@ -604,5 +683,11 @@ run(async () => {
       await page.close();
       console.log('PASS Overview empty');
     }
+
+    // The 60-day review in each of its states: the page keeps to one screen, nothing is cut or
+    // overlaps, and what a small panel cannot show at once is reached by scrolling the panel.
+    const large = LARGE_FONTS.flatMap(font => FONT_VIEWPORTS.map(([width, height]) => [width, height, font]));
+    for (const [width, height, font] of [...SIZES.map(([w, h]) => [w, h, null]), [768, 1024, null], [320, 700, null], [320, 568, null], ...large])
+      await reviewStates(browser, { width, height, font });
   } finally { await browser.close(); }
 });

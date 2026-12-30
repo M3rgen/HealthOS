@@ -9,6 +9,7 @@ from app.core.plugin_byte_stream import StreamFailure
 from app.core.plugin_evidence_codec import binary64
 from app.core.plugin_metric_contract import PreparedResult, decode_prepared, encode_prepared
 from app.core.plugin_sdk_schema import CALLBACK_OBJECTS
+from app.core.plugin_sdk_transfer import unique_object
 from app.core.plugin_sdk_values import array, exact, nullable
 from app.core.plugin_types import DEFAULT_BUDGETS, ImportSummary, MetricResult
 from app.core.plugin_validation import bounded_value
@@ -65,16 +66,9 @@ def http_json_out(value: object, *, request: bool = False) -> str:
     return encoded
 
 
-def _unique(pairs: list[tuple[str, Json]]) -> dict[str, Json]:
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise WireError()
-    return data
-
-
 def _parse_json(text: str) -> Json:
     try:
-        return json.loads(text, object_pairs_hook=_unique)
+        return json.loads(text, object_pairs_hook=unique_object)
     except (ValueError, RecursionError):
         raise WireError() from None
 

@@ -37,12 +37,14 @@ export function setupScrollFocus() {
 
   function update() {
     pending = false;
+    const marked = new Set(document.querySelectorAll('[data-scroll-focus]'));
     for (const element of observed) {
-      if (element.isConnected) continue;
+      if (marked.has(element)) continue;
       resize.unobserve(element);
       observed.delete(element);
+      element.removeAttribute('tabindex'); // the panel stays, its review has closed (body-review.js)
     }
-    for (const element of document.querySelectorAll('[data-scroll-focus]')) {
+    for (const element of marked) {
       if (!observed.has(element)) {
         observed.add(element);
         resize.observe(element);

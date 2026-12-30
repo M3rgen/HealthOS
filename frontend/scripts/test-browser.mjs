@@ -18,6 +18,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import installedThemes from '../preview/installed-themes.cjs';
 
 const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TESTS = path.resolve(FRONTEND, '../tests/browser');
@@ -56,6 +57,8 @@ function freePort() {
 function stubBackend() {
   return new Promise((resolve, reject) => {
     const server = http.createServer((request, response) => {
+      const theme = request.method === 'GET' && installedThemes.themeAnswer(new URL(request.url, 'http://127.0.0.1').pathname);
+      if (theme) { response.writeHead(theme.status, theme.headers); response.end(theme.body); return; }
       response.writeHead(503, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ detail: `browser test: ${request.method} ${request.url} is not mocked` }));
     });
@@ -69,7 +72,8 @@ function stubBackend() {
 async function startServer(dev) {
   const vite = await import('vite');
   const port = await freePort();
-  // Stand-in backend: unmocked API calls get a quick 503 instead of reaching a real backend.
+  // Stand-in backend: it has the themes of themes/ installed, and every other unmocked API call gets a
+  // quick 503 instead of reaching a real backend.
   const backend = await stubBackend();
   const dead = `http://127.0.0.1:${backend.address().port}`;
   const proxy = {

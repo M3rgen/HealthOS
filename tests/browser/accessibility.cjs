@@ -192,7 +192,7 @@ async function system(page, state) {
   await page.keyboard.press('Space');
   await press(page, '#appearance-open');
   await dialogOpen(page, 'appearance-dialog');
-  assert(await active(page, 'input[name="appearance-logo"]:checked'));
+  assert(await active(page, '.theme-card[aria-current="true"]'));
   await trap(page, 'appearance-dialog', 18);
   // Playwright arms file-chooser interception by an unawaited message when the listener is added,
   // so listen well before the press that opens the chooser (see apple-import.cjs).

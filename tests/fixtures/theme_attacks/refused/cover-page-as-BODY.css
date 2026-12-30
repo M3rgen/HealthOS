@@ -1,0 +1,5 @@
+/* opaque cover: an element name in capitals is not `body` to the checker */
+@layer base, components, theme, overrides;
+@layer theme {
+body::after { content: ""; position: fixed; inset: 0; z-index: 999; pointer-events: none; } BODY::after { background-color: #101918; }
+}

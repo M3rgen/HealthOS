@@ -1,0 +1,88 @@
+/* Kehribar: dark grey surfaces and an amber accent. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #181814;
+    --surface: #20201c;
+    --surface-2: #262622;
+    --inset: #242420;
+    --line: #373731;
+    --border: #262421;
+    --control-border: #858278;
+    --text: #f8f8f8;
+    --muted: #b9b7ae;
+    --amber: #f0c478;
+    --success: #48d88c;
+    --bad: #ff7a8a;
+    --missing: #f0dc38;
+    --step-icon: #a6c8e6;
+    --sleep-icon: #a09aff;
+    --heart-icon: #ff7a8a;
+    --step-chart: #48f8b0;
+    --heart-chart: #51ffda;
+    --sleep-light: #7891fe;
+    --sleep-dark: #5d67cc;
+    --ongoing: #184838;
+    --button-ink: #141413;
+    --today: #383028;
+    --disabled-ink: #8f8d84;
+    --disabled-fill: #33332d;
+    --disabled-line: #4a4943;
+    --edge: #ffffff0f;
+    --edge-strong: #ffffff1a;
+    --veil: #ffffff08;
+    --halo: #f0c4780b;
+    --mist: #f0c4780d;
+    --bg-blend: normal;
+    /* The figure's colours: its lit side and its shadow, the floor, the stripes and the light on a region. */
+    --figure-model-light: #fff9ee;
+    --figure-model-shadow: #4a4334;
+    --figure-floor: #f0c478;
+    --figure-contact: #040405;
+    --figure-streak-a: #f0c478;
+    --figure-streak-b: #a6c8e6;
+    --figure-streak-c: #a09aff;
+    --figure-streak-d: #48f8b0;
+    /* The theme's own icon colours, over the nearest deep colours (sleep: --sleep-dark). */
+    --figure-steps-ink: #a6c8e6;
+    --figure-steps-core: #405e99;
+    --figure-sleep-ink: #a09aff;
+    --figure-sleep-core: #5d67cc;
+    --figure-heart-ink: #ff7a8a;
+    --figure-heart-core: #b2285e;
+  }
+  select {
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23b9b7ae' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+  }
+  /* The calendar marks days in coral, not in the accent. */
+  .calendar-day.is-today:not(.selected) {
+    border-color: #f77e62;
+  }
+  .calendar-day.selected {
+    background: #f77e62;
+    box-shadow: 0 6px 16px -8px #f77e62;
+  }
+  .calendar-heading .calendar-control {
+    background: #30302b;
+  }
+  #calendar-today {
+    background: #35352f;
+  }
+  #calendar-today:hover {
+    background: #41413a;
+  }
+  .notice.error {
+    color: #ffc7d1;
+  }
+  .form-error {
+    color: #ffafbd;
+  }
+  #assistant-status:not([data-presence="offline"]) {
+    color: #87c9a2;
+  }
+  .assistant-typing span {
+    background: #87c9a2;
+  }
+}

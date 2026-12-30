@@ -737,21 +737,20 @@ class PluginConfiguration:
         mutation: Mutation,
         change: Callable[[], None] | None = None,
     ) -> None:
-        async with state_transaction(self.sessions, scope.plugin_id) as session:
+        async def check(session: AsyncSession) -> None:
             await self.check_scope(session, scope)
             if mutation.purge is not None and mutation.purge != await self.purge_inventory(
                 session, scope.plugin_id
             ):
                 raise PluginSettingsError("purge_confirmation_changed")
+
+        async with state_transaction(self.sessions, scope.plugin_id) as session:
+            await check(session)
             save_mutation(directory, scope, mutation, replace_file=False)
             mutation_audit(session, scope, mutation, "attempt", audit_id=mutation.id)
         try:
             async with state_transaction(self.sessions, scope.plugin_id) as session:
-                await self.check_scope(session, scope)
-                if mutation.purge is not None and mutation.purge != await self.purge_inventory(
-                    session, scope.plugin_id
-                ):
-                    raise PluginSettingsError("purge_confirmation_changed")
+                await check(session)
                 if mutation.action == "secret_remove":
                     check_remaining_secrets(scope, mutation, mutation.keys)
                 mutation = replace(mutation, started=True)
@@ -970,7 +969,6 @@ def mutation_audit(
     result: str,
     *,
     audit_id: str,
-    error: str | None = None,
 ) -> None:
     candidate = scope.candidate
     append_audit(
@@ -982,7 +980,6 @@ def mutation_audit(
         AuditDetails(
             id=audit_id,
             changed_keys=mutation.keys,
-            error_code=error,
             archive_sha256=candidate["archive_digest"] if candidate else None,
         ),
     )

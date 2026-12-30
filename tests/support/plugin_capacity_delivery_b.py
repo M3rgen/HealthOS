@@ -11,14 +11,12 @@ from test_plugin_archive import seed_plugins
 from app.core.plugin_wire import ROOT_CALL_LIMIT
 from app.services.dashboard_views.dashboard import dashboard_data
 from app.services.providers.plugin_ingress import IngressError
-from app.services.providers.plugin_webhooks import PluginWebhooks, ReceiverPolicy
 from app.services.readers.dashboard_queries import DashboardQuery
 from support.plugin_dispatch_ingress import (
-    BODY,
     CALLBACK,
-    ENVELOPE,
-    FIXTURE_TOKEN,
     OWNER,
+    _assert_delivered,
+    _receiver,
     _stored,
     deadline,
     dispatcher,
@@ -56,19 +54,7 @@ async def exercise_capacity(sessions, capacity, tmp_path, worker):
     worker.registry.publish(registrations)
     ingress = ingress_host(worker, sessions, capacity(), settings={"pause": False})
 
-    async def secret(*args):
-        return FIXTURE_TOKEN
-
-    async def policy(*args):
-        return ReceiverPolicy()
-
-    service = PluginWebhooks(ingress, secret=secret, policy=policy)
-
-    async def receive():
-        async def body():
-            yield BODY
-
-        return await service.receive(OWNER, "fixture-hook", ENVELOPE, body())
+    _, receive = _receiver(ingress)
 
     await verify_capacity(
         ingress, dispatch, lookup(registrations, "routes"), (pipes, release), receive, sessions
@@ -104,10 +90,4 @@ async def verify_capacity(ingress, dispatch, proxy, blockers, receive, sessions)
 
     assert ingress.runtime.in_use == 0
     assert (await receive())["records"] == 1
-    [after], payloads, records = await _stored(sessions)
-    assert (after.status, after.payload_id, payloads, records) == (
-        "succeeded",
-        row.payload_id,
-        1,
-        1,
-    )
+    await _assert_delivered(sessions, row.payload_id)

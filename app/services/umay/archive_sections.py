@@ -8,7 +8,6 @@ quarantined FIT-related row is answered with ``available: false`` and one reason
 refusal that tells absent from withheld.
 """
 
-import hashlib
 import hmac
 import json
 from dataclasses import dataclass, replace
@@ -35,7 +34,7 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 from app.core.archive_evidence import ArchiveEvidence
 from app.core.config import Settings
 from app.core.fit import FIT_EXERCISE, FIT_FILE, FIT_HEART_RATE, FIT_RECORD_PREFIX, MAX_FIT_BYTES
-from app.core.normalization import canonical_json
+from app.core.normalization import payload_hash
 from app.core.providers import FIT, GARMIN
 from app.db.contracts import SessionFactory
 from app.db.dialect import database
@@ -61,6 +60,9 @@ from .archive_cursor import (
     RecordOrder,
     SectionPosition,
     archive_evidence,
+    checked_page,
+    open_cursor,
+    page_size,
 )
 from .archive_rows import ArchiveAdapter, ArchivePlan, instant_text, utc_instant
 
@@ -90,15 +92,11 @@ type Reason = Literal[
 ]
 
 
-def _digest(value: object) -> str:
-    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
-
-
 def section_fingerprint(query: ArchiveQuery) -> str:
     kind = "file_id" if query.file_id is not None else "workout_id"
     selector = query.file_id if query.file_id is not None else query.workout_id
     fields = [ARCHIVE_PROTOCOL, "records", "section", kind, selector, query.section]
-    return _digest([*fields, query.timezone, query.provider])
+    return payload_hash([*fields, query.timezone, query.provider])
 
 
 @dataclass(frozen=True)
@@ -244,12 +242,7 @@ class _Read:
 
 async def read_section(sessions: SessionFactory, query: ArchiveQuery, settings: Settings) -> dict:
     """One page of one section; the caller turns ``ArchiveRefusal`` into its wire code."""
-    try:
-        cipher = ArchiveCipher.from_settings(settings)
-    except Exception:
-        code = "invalid_cursor" if query.cursor is not None else "archive_record_unavailable"
-        raise ArchiveRefusal(code) from None
-    position = cipher.open(query.cursor) if query.cursor else None
+    cipher, position = open_cursor(settings, query.cursor)
     fingerprint = section_fingerprint(query)
     if position is not None and (
         not isinstance(position, SectionPosition) or position.query != fingerprint
@@ -290,7 +283,7 @@ async def read_section(sessions: SessionFactory, query: ArchiveQuery, settings: 
         if position is not None and position.revision != revision:
             raise ArchiveRefusal("stale_cursor")
         scope = plan.scope()
-        if len(_wire(scope)) > 2048:
+        if page_size(scope) > 2048:
             raise ArchiveRefusal("response_budget_exceeded")
         page = _envelope(query, scope)
         if resolved.reason is not None or resolved.file is None or package is None:
@@ -608,7 +601,7 @@ def _revision(inputs: str, resolved: _Resolved, package: _Package | None) -> str
     )
     file = resolved.file
     selected = [str(file.id), file.payload_hash, file.content] if file is not None else None
-    return _digest(["archive-section", 1, inputs, selected, stored, resolved.reason])
+    return payload_hash(["archive-section", 1, inputs, selected, stored, resolved.reason])
 
 
 def _envelope(query: ArchiveQuery, scope: dict) -> dict:
@@ -675,7 +668,7 @@ def _section_page(
             "withheld": [],
         }
         item |= {"start": instant_text(start), "end": instant_text(end), "payload": payload}
-        return _checked(page | {"records": [item]})
+        return checked_page(page | {"records": [item]})
     return _rows_page(read, page | {"records": [item]}, resolved, package, revision)
 
 
@@ -691,16 +684,6 @@ def _checked_summary(stored: dict) -> dict:
         return summary_fields(stored)
     except TrackFormatError:
         raise ArchiveRefusal("archive_record_unavailable") from None
-
-
-def _checked(page: dict) -> dict:
-    if len(_wire(page)) > PAGE_BYTES:
-        raise ArchiveRefusal("response_budget_exceeded")
-    return page
-
-
-def _wire(page: dict) -> bytes:
-    return json.dumps(page, ensure_ascii=False, allow_nan=False).encode()
 
 
 def _rows_page(
@@ -773,11 +756,11 @@ def _rows_page(
     def size(count: int) -> int:
         following = cursor_for(count)
         placeholder = "x" * ArchiveCipher.sealed_length(following) if following else None
-        return len(_wire(build(count, placeholder)))
+        return page_size(build(count, placeholder))
 
     available = len(rows.widths)
     if not available:
-        return _checked(build(0, None))
+        return checked_page(build(0, None))
     base = size(0)
     count, used = 0, base
     for width in rows.widths:
@@ -792,7 +775,7 @@ def _rows_page(
         count += 1
     following = cursor_for(count)
     sealed = read.cipher.seal(following) if following is not None else None
-    return _checked(build(count, sealed))
+    return checked_page(build(count, sealed))
 
 
 def _instant(origin: datetime, value: object) -> str | None:

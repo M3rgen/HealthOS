@@ -1,0 +1,5 @@
+/* label in the ground's colour, a tick drawn with two gradients */
+@layer base, components, theme, overrides;
+@layer theme {
+#sample-remove, #sync-button, .chat-confirmation > button { color: #203333; background: linear-gradient(45deg, #0000 44%, #f0f5ef 44% 56%, #0000 56%) 30px 12px / 9px 9px no-repeat, linear-gradient(-45deg, #0000 45%, #f0f5ef 45% 55%, #0000 55%) 36px 4px / 17px 17px no-repeat, #203333; }
+}

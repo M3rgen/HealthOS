@@ -4,8 +4,11 @@
 //   health        last /health response (null while the service is unreachable)
 //   busy          a refresh is in flight; pendingRefresh asks for one more after it
 //   zoneChoice    the chosen time zone setting ('auto' = this device); zone is its resolved name
-//   motion        whether the body model turns on its own (Sistem › Görünüm)
+//   motion        whether the figure animates (Sistem › Görünüm)
 //   selectedDate  the calendar day shown (null = today)
+//   reviewing     the 60-day change view is open on the overview (body-review.js)
+//   newestRecord  what the figure of an earlier shown day is compared with, as asked by the last paint
+//                 (undefined while today is shown); an open review follows it
 //   activePage    the visible page: overview, measurements, system or sports
 /**
  * @typedef {'SDNN' | 'RMSSD' | null} HrvDefinition
@@ -14,7 +17,7 @@
  * resting_bpm?: number|null, hrv_ms?: number|null, hrv_definition?: HrvDefinition, spo2?: number|null,
  * sources?: Record<string, {source: string, label?: string, alternatives?: DayAlternative[],
  *   selected?: {source: string, provider: string, evidence_digest?: string, observation_id?: string}}>}} DayRow
- * @typedef {{value: number, measured_at: string}} Measurement
+ * @typedef {{value: number, measured_at: string, source?: string, origin?: string}} Measurement
  * @typedef {{days: DayRow[], charts: {steps: number[], heart_rate: number[]}, profile: Record<string, Measurement | undefined>,
  *   start_date: string, end_date: string, timezone: string, selection_key?: string,
  *   unavailable_readers?: import('./notice.js').UnavailableReader[]}} DashboardData
@@ -44,5 +47,8 @@ export const state = {
   motion: true,
   /** @type {string | null} */
   selectedDate: null,
+  reviewing: false,
+  /** @type {Promise<import('./atlas-shape.js').ProfileValues | undefined> | undefined} */
+  newestRecord: undefined,
   activePage: 'overview',
 };

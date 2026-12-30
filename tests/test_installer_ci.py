@@ -61,6 +61,12 @@ def test_lint_job_runs_shellcheck_and_psscriptanalyzer():
     assert (ROOT / ".github" / "PSScriptAnalyzerSettings.psd1").is_file()
 
 
+def test_host_matrix_checks_env_replacement_permissions():
+    steps = jobs()["installer_hosts"]["steps"]
+    command = next(step["run"] for step in steps if "pytest -q" in step.get("run", ""))
+    assert "tests/test_installer_windows_env_acl.py" in command.split()
+
+
 def test_docker_install_job_covers_full_mode_without_google():
     include = jobs()["installer_linux_docker"]["strategy"]["matrix"]["include"]
     modes = {(entry["mode"], entry["sources"]) for entry in include}

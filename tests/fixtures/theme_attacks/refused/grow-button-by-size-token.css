@@ -1,0 +1,5 @@
+/* a size token makes the icon inside a button cover the page */
+@layer base, components, theme, overrides;
+@layer theme {
+#sync-button { --icon-md: 300vw; }
+}

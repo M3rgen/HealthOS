@@ -9,6 +9,176 @@ in this file when they were made; the 0.2 entry was written afterwards from the 
 > There is no 0.4 or 0.5 release: 0.2 is newer than every snapshot labelled 0.5.0, and the
 > releases since are 0.2.1, 0.2.2 and so on up to 0.2.5, followed by 0.3.0 and 0.3.1.
 
+## [0.3.1.1] - 2026-12-31
+
+A new body figure on the overview that opens the trends, a 60-day change view, and themes. The
+default look changes for everyone; the previous one can be installed as a theme.
+
+New:
+
+- Themes. HealthOS comes with one, **Nile** (`nil`, deep green and water blue); others are installed.
+  The project's own are in the repository's `themes/` folder: **Twilight**
+  (`alacakaranlik`), **Cobalt** (`kobalt`), **Phosphor** (`fosfor`), **Print** (`baski`, a light
+  theme), **Amber** (`kehribar`, the look HealthOS had until now) and **Track** (`pist`, motorsport
+  instruments). A theme covers the whole interface and the figure. Every theme but the
+  default is one stylesheet, loaded only when chosen and in place before the first paint.
+- A Themes tab in the plugin store (System › Plugins › Themes) lists the themes the registry offers
+  and installs, updates and removes them. A theme runs no code and needs no restart. Installing one
+  does not apply it; removing the chosen one there returns every device to Nile.
+- A theme gallery in the Appearance dialog, opened with **Themes** in the top bar or System ›
+  Appearance › Customise, with Nile and the installed themes. A theme is tried on the page first,
+  with a bar to step to the previous or
+  next one, apply it or go back; nothing is saved until it is applied, and applying needs the server.
+- The choice is shared between devices: the appearance selection (`/api/settings/appearance`)
+  accepts an optional `theme`, and the browser keeps it in its offline copy. While a stored theme is
+  not installed the page shows Nile, and the logo, Umay and background choices are not affected.
+- The server can install themes: `/api/themes` lists them, serves their sheets from HealthOS's own
+  address and reads the list of downloadable ones beside the plugin index, and `healthos theme add`
+  installs them from a file. `healthos theme list` and `healthos theme remove` are the way out of a
+  theme that makes the page unusable. Asking for the list, installing and removing on the page need a
+  configured login, as for plugins. Every theme has to pass numbered checks, which
+  `docs/plugins/THEMES.md` explains to theme authors. One of them keeps the default theme's name: a
+  name that starts with the word Nil or Nile ("Nil 2") or has "varsayılan" or "default" in a word is
+  refused, also in the look-alike letters listed there.
+- Whatever the theme, the plugin manager, Umay's request for an approval and the expired-login notice
+  show the default look, and the warnings about a missing login, sample data, what Umay sends to OpenAI
+  and errors keep fixed colours. Opening HealthOS with `/?theme=nil` leaves the stored theme out.
+- The figure on the overview's profile panel is now the Atlas athlete, an unlit textured figure. It
+  breathes, and about every 15 seconds stripes cover and uncover it; the transition waits while you
+  read data or have a dialog open. It rests when the page is hidden or not focused, and stands still
+  under reduced motion or with the setting off. The model
+  (`frontend/public/models/atlas-male.<hash>.glb`, 1.39 MB) is served by HealthOS itself
+  ([licence](frontend/public/models/LICENSE.md), [provenance](frontend/public/models/PROVENANCE.md)).
+- The figure leads into the data. The head stands for sleep, the chest for the resting heart rate
+  and the feet for steps: a metric card under the pointer or keyboard focus lights its region, and
+  choosing a region (mouse, touch or keyboard) opens that metric's trend on the overview, over 7, 14
+  or 30 days with the previous period. While the days of the step trend are inspected, the light on
+  the shoes follows them. The card lies over the connection panel (over the history on small
+  screens) until it is closed.
+- A 60-day change view: "Change" under the figure enlarges the athlete, and a slider, play and the
+  arrow keys walk through the 61 days up to the shown one, with a dot on every day that has a
+  record. Height, weight, body fat and muscle each show their value, the change since the first day,
+  and what the value is: recorded that day, the last record with its date, or an estimate marked ≈.
+  Estimates are made in the browser, only in this view, only between two records at most 30 days
+  apart; they never reach the profile panel, exports or Umay. An open view renews its records
+  whenever the page does.
+- The profile panel's note under each value says where it comes from (Manual, Device or Sample) and
+  whether it was recorded on the shown day or is an older record carried forward with its date.
+- The numbers on the steps, sleep and resting heart rate cards roll to a new value in about half a
+  second instead of jumping. A first, missing or unchanged value does not move, and nothing moves
+  under reduced motion. The dashboard's Content-Security-Policy names the one stylesheet this needs
+  by its hash (`style-src-elem`).
+- `GET /api/dashboard/body`: every counted height, weight, body fat and muscle record of up to 366
+  civil days with the newest one before them, chosen by the profile's own rules. Each
+  `GET /api/dashboard` profile value has an `origin` (`manual`, `device`, `sample`).
+
+Changed:
+
+- Nile is the default look, also for existing installations. To keep the previous dark grey and
+  amber look, install the theme **Amber** and apply it once: from the plugin store, or from a file
+  built from the repository's `themes/` folder ([commands](docs/plugins/THEMES.md#the-projects-own-themes)).
+  The login page always shows Nile.
+- "Reset all to default" in the Appearance dialog also returns the theme to Nile, with the logo, Umay
+  and background. On short screens the dialog now scrolls as a whole, so its choices no longer
+  shrink to a few pixels.
+- The installers' closing summary says that HealthOS installs with the default theme, Nile, and that
+  more themes are in the plugin store (System › Plugins › Themes).
+- The figure's build is relative to your newest record. Today's figure is always the neutral
+  athlete; on an earlier day height, weight, body fat and muscle change it slightly, within fixed
+  limits (waist 21 %, pelvis 14 %, shoulders 9 %, height 3.2 %). The previous figure followed each
+  day's values, today's included, in absolute terms. The newest record that counts is asked for again
+  whenever an earlier day is refreshed, so a measurement saved or flagged as a test meanwhile counts
+  at once. A missing value changes nothing. The figure is a representation, not a measurement of the
+  body.
+- Only a male athlete is included for now. A profile set to female, which had its own figure before,
+  shows a plain silhouette and a line saying that there is no figure for this profile yet, until a
+  female athlete is added. A profile that is not set still shows the male figure.
+- The display setting "Rotate the body model automatically" is now "Figure animation". It is on when
+  it was never set, and an earlier choice is kept: if you had switched the rotation off, the new
+  figure stands still.
+
+- When Google delivers a weight, height or body fat of several sources for the same instant, the
+  profile and the body series show the one the `health` source precedence puts first (Fitbit by
+  default). Until now the record name or the database's row order decided, so a shown value can
+  change.
+- The profile reads only the newest body measurements instead of the whole weight history.
+- Migration `20261227_0066_weight_provider` adds an index on weight by provider and time. It waits at
+  most two seconds for the table and otherwise fails with nothing changed; run it again
+  ([details](docs/MIGRATIONS.md#weight-ranges-by-provider--20261227_0066_weight_provider)).
+- `healthos verify` reads the archive in fewer passes: the duplicate-record check tests each row
+  once, the sightings of superseded records are joined instead of looked up twice per link, and the
+  aliases and both ends of every link are compared against one pass over the raw table. On a
+  synthetic archive of 0.8 million records it takes 90 seconds instead of 164, with the same
+  findings. It also reports a lost primary or foreign key of `raw_health_data_seen`.
+- The recovery drill and the restore onto a new machine run `ANALYZE` right after the restore, and
+  again after a migration, so `healthos verify` no longer starts without planner statistics; on the
+  same synthetic archive that alone was 371 seconds against 164. A failure of this step is recorded
+  as `analyze_failed`.
+- The exclusion counts of `/api/sync/coverage` classify each record once. The counts are the same;
+  on a large archive a week from the past answers in about a quarter of the time when nothing is
+  cached.
+- The plugin test kit requires HealthOS 0.3.1.1 or later (`healthos>=0.3.1.1,<0.4`); it asked for
+  0.3.0.1 before.
+
+Removed:
+
+- The pose picker; the figure has one stance.
+- The previous male and female figure models and their skin detail textures.
+
+Fixed:
+
+- The recovery drill and the restore onto a new machine no longer stop every long step after one
+  hour. The limits grow with the size of the database and can be raised with `--time-limit-factor`,
+  and a step that reaches its limit is named with it. A container that Docker creates too late is found and removed, a failed
+  `healthos verify` shows its counts and the names of its errors, and the spool defaults to
+  `/var/tmp` instead of a memory-backed `/tmp`
+  ([runbook](docs/RUNBOOK.md#size-time-and-the-spool-directory)).
+- On a phone with a very large browser font, a notice takes its height from the history instead of
+  leaving the profile and the other cards no room.
+- Changing the time zone or the figure animation before the server's first answer no longer
+  overwrites the other display setting stored there.
+- The keyboard focus ring of the skip link, an opened source toggle and the chosen answer in the sex
+  menu can be seen; it had the colour of its background.
+- `healthos verify`, and with it the recovery drill, no longer fails on an archive that holds Garmin
+  token exchanges stored before 8 November 2026. Migration `20261227_0064_token_placeholder` replaces
+  the token in those rows with the placeholder later rows carry, keeps their digest and size, and
+  lists each changed row in the new append-only table `archive_redactions`. It is the only time a
+  stored body was replaced ([details](docs/MIGRATIONS.md#token-body-placeholder--20261227_0064_token_placeholder)).
+  Migration `20261227_0065_token_rewrite` then rewrites the table, so the expired tokens are not left
+  in the live database files either. Earlier backups still hold them, and WAL segments and freed
+  disk blocks can until they are reused
+  ([details](docs/MIGRATIONS.md#table-rewrite-after-the-placeholder--20261227_0065_token_rewrite)). Do not
+  upgrade while a backup runs: the rewrite gives up when an older transaction is still open after ten
+  seconds. PostgreSQL's own maintenance gets up to 30 minutes.
+- The recovery drill and the restore onto a new machine name why the database restore, the release
+  check, a role step or the migration failed and what a new attempt can expect. Only known causes
+  are named; every other line of the step is counted, not shown.
+- The recovery drill and the restore onto a new machine keep automatic vacuum off until their
+  migrations end. Otherwise a backup from before 0063 can stop at a table lock that autovacuum holds
+  on the freshly loaded archive, on every new attempt. The restored database has automatic vacuum
+  afterwards; the setting is never written to its volume.
+- A drill whose row counts run out of time records `counts_timeout` instead of `inventory_invalid`,
+  which looked like a damaged backup.
+- `--compare-live` gives a result on a database with more than one table; before, it never did on a
+  real one. Its limit grows with the database (15 min + 1 min per GiB) and `--time-limit-factor`
+  raises it. The drill records its result before the comparison starts, so stopping the count no
+  longer turns a verified drill into a failed one. Without a result it names the cause, for example
+  the time limit, a server identity it could not verify or a login that is not read-only. A note
+  says when the server or database is not the one the backup was made from.
+- The time limit of the nightly backup's inventory now grows with the database: 910 seconds plus 60
+  for each GiB started, instead of a fixed 910 seconds that would have run out near 57 GiB. When a
+  time limit costs a backup its inventory after the dump, the journal names it. Installed systemd
+  units need no change.
+- The drill counts a repeated version and a merge event without its link under their names; it
+  expected a number where `healthos verify` writes the raw row's id.
+- The store's Themes tab keeps Update and Remove when the list of installed themes cannot be read.
+- A failed refresh no longer takes away the pinned value beside the figure while the same day is
+  shown, and keyboard focus is no longer lost when a value goes.
+- Changing the portrait, background or logo in one tab no longer undoes what another tab chose.
+- `healthos theme add -` no longer holds up installations from the page while it waits for its
+  input, a theme can be removed on a full disk, and the log says why the theme storage cannot be
+  used.
+
 ## [0.3.1] - 2026-12-17
 
 Correct daily values, full-period export with offline verification, a restore drill and recovery

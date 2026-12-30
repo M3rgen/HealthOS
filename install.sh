@@ -2,7 +2,7 @@
 # HealthOS installer for Linux servers (default), Raspberry Pi, NAS, cloud VPS and macOS.
 # Windows: use install.ps1. English / Türkçe. Run `bash install.sh --help` for every option.
 #
-#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.sh | bash
 #   (a release: clones its own tag, v$HEALTHOS_INSTALLER_VERSION; the development version is
 #   .../main/install.sh | bash -s -- --ref main)
 #   bash install.sh                       # inside a checkout: guided setup
@@ -20,7 +20,7 @@
 #
 # Runs on bash 3.2 (macOS) and newer with POSIX tools, curl or wget, git (to clone), and
 # openssl or /dev/urandom for secrets. No Python is needed for the installer itself.
-HEALTHOS_INSTALLER_VERSION="0.3.1"
+HEALTHOS_INSTALLER_VERSION="0.3.1.1"
 
 set -u
 set -o pipefail
@@ -3146,7 +3146,7 @@ mask_in_ci() {
 }
 
 summary() {
-  local port token url redirect key_note endpoint
+  local port token url redirect key_note endpoint version
   port="$(env_get "$ENV_RESULT" APP_PORT)"
   port="${port:-8000}"
   url="http://localhost:$port"
@@ -3192,6 +3192,11 @@ summary() {
   say "  Next steps:" "  Sonraki adımlar:"
   say "  - Open the URL and sign in with the UI token. Manage: cd $DIR && docker compose ps | logs -f app" \
     "  - Adresi açıp arayüz anahtarıyla giriş yapın. Yönetim: cd $DIR && docker compose ps | logs -f app"
+  if version="$(checkout_version "$DIR")" && [[ "$version" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){2,3}$ ]] \
+      && ! version_older "$version" 0.3.1.1; then
+    say "  - Themes: HealthOS installs with the default theme, Nile. More themes are in the plugin store (System > Plugins > Themes)." \
+      "  - Temalar: HealthOS varsayılan Nil temasıyla kurulur. Diğer temaları Sistem > Eklentiler > Temalar sekmesinde bulabilirsiniz."
+  fi
   if have git && ! git -C "$DIR" symbolic-ref -q HEAD >/dev/null 2>&1 </dev/null; then
     # A release tag is checked out (no branch): update by checking out the next tag.
     say "  - Update later: git fetch --tags && git checkout <new release tag> && docker compose up -d --build. Add a source: re-run with --sources ..." \

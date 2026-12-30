@@ -1,0 +1,5 @@
+/* three filters on every svg and part of it */
+@layer base, components, theme, overrides;
+@layer theme {
+svg, .icon svg, button svg { filter: drop-shadow(12px 12px 12px #f00) contrast(1.2) sepia(.5); }
+}
