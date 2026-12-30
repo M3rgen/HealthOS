@@ -27,8 +27,13 @@ SELECTED_INPUTS = "20261204_0059_selected_inputs"
 NO_REPLACE = "20261208_0060_no_replace"
 PACKAGE_IMPORTS = "20261208_0061_package_imports"
 PLUGIN_NO_REPLACE = "20261211_0062_plugin_no_replace"
-HEAD = "20261213_0063_daily_validity"
-DAILY_VALIDITY_MIGRATION = import_module(f"migrations.versions.{HEAD}")
+DAILY_VALIDITY = "20261213_0063_daily_validity"
+TOKEN_PLACEHOLDER = "20261227_0064_token_placeholder"
+TOKEN_REWRITE = "20261227_0065_token_rewrite"
+HEAD = "20261227_0066_weight_provider"
+TOKEN_REWRITE_MIGRATION = import_module(f"migrations.versions.{TOKEN_REWRITE}")
+TOKEN_PLACEHOLDER_MIGRATION = import_module(f"migrations.versions.{TOKEN_PLACEHOLDER}")
+DAILY_VALIDITY_MIGRATION = import_module(f"migrations.versions.{DAILY_VALIDITY}")
 NO_REPLACE_MIGRATION = import_module(f"migrations.versions.{NO_REPLACE}")
 PACKAGE_IMPORT_MIGRATION = import_module(f"migrations.versions.{PACKAGE_IMPORTS}")
 PLUGIN_NO_REPLACE_MIGRATION = import_module(f"migrations.versions.{PLUGIN_NO_REPLACE}")
@@ -44,6 +49,7 @@ READ_SOURCE_TABLES = frozenset({"plugin_read_source_grants"})
 PACKAGE_IMPORT_TABLES = frozenset({"package_imports"})
 # 0063: the sparse civil-day index of Google summaries.
 DAILY_VALIDITY_TABLES = frozenset({"google_summary_discordant_days"})
+REDACTION_TABLES = frozenset({"archive_redactions"})
 # 0051 also replaces the history view (a current row's last_seen_at reads the sightings):
 # schema snapshots from before it differ in that view.
 RAW_SEEN_VIEWS = frozenset({"raw_health_data_history"})
@@ -55,6 +61,15 @@ RAW_SEEN_FK_TRIGGERS = text(
     "SELECT t.tgname FROM pg_trigger t JOIN pg_constraint c ON c.oid = t.tgconstraint "
     "WHERE c.conname = :name AND t.tgrelid = 'raw_health_data'::regclass"
 )
+
+
+def without_weight_provider_index(rows):
+    """Check the one added index before comparing every older SQLite schema object."""
+    name = "ix_weight_provider_timestamp"
+    (index,) = [row for row in rows if row.name == name]
+    assert index.tbl_name == "weight"
+    assert index.sql == f"CREATE INDEX {name} ON weight (provider, timestamp)"
+    return [row for row in rows if row.name != name]
 
 
 def raw_seen_foreign_key_triggers(connection) -> frozenset[str]:
@@ -225,6 +240,7 @@ def upgrade_through_plugin_tables(config, engine, before, historical_additions):
         | READ_SOURCE_TABLES
         | PACKAGE_IMPORT_TABLES
         | DAILY_VALIDITY_TABLES
+        | REDACTION_TABLES
     )
     command.check(config)
 
@@ -239,3 +255,21 @@ def assert_known_heads_merge(config, engine):
     command.upgrade(config, "head")
     with engine.connect() as connection:
         assert connection.exec_driver_sql(query).scalars().all() == [HEAD]
+
+
+def assert_weight_index_cycle(config, engine):
+    """The provider index comes and goes without replacing the existing weight indexes."""
+
+    def indexes():
+        return {
+            row["name"]: tuple(row["column_names"]) for row in inspect(engine).get_indexes("weight")
+        }
+
+    command.upgrade(config, TOKEN_REWRITE)
+    before = indexes()
+    name = "ix_weight_provider_timestamp"
+    assert name not in before
+    command.upgrade(config, "20261227_0066_weight_provider")
+    assert indexes() == {**before, name: ("provider", "timestamp")}
+    command.downgrade(config, TOKEN_REWRITE)
+    assert indexes() == before

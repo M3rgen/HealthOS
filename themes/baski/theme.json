@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Baskı",
+    "en": "Print"
+  },
+  "style": {
+    "tr": "Kâğıt ve mürekkep",
+    "en": "Paper and ink"
+  },
+  "swatches": [
+    "#f8f2e6",
+    "#b44922",
+    "#40456a"
+  ],
+  "light": true,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

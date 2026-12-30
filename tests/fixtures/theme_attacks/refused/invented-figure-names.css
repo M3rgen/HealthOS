@@ -1,0 +1,5 @@
+/* any figure name with a colour */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --figure-abc-x: #123; --figure-y2: none; }
+}

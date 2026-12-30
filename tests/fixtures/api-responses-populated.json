@@ -225,25 +225,29 @@
         "metric": "weight",
         "value": 70.0,
         "measured_at": "2026-09-29T00:00:00Z",
-        "source": "Manuel"
+        "source": "Manuel",
+        "origin": "manual"
       },
       "height": {
         "metric": "height",
         "value": 176.0,
         "measured_at": "2026-09-29T00:00:00Z",
-        "source": "Manuel"
+        "source": "Manuel",
+        "origin": "manual"
       },
       "body_fat": {
         "metric": "body_fat",
         "value": 20.0,
         "measured_at": "2026-09-29T00:00:00Z",
-        "source": "Manuel"
+        "source": "Manuel",
+        "origin": "manual"
       },
       "muscle": {
         "metric": "muscle",
         "value": 40.0,
         "measured_at": "2026-09-29T00:00:00Z",
-        "source": "Manuel"
+        "source": "Manuel",
+        "origin": "manual"
       }
     },
     "charts": {

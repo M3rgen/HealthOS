@@ -1,0 +1,5 @@
+/* guide on a stage that is only mentioned */
+@layer base, components, theme, overrides;
+@layer theme {
+body:has(#body-model)::after { content: ""; position: absolute; inset: 0; }
+}

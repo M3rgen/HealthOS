@@ -18,6 +18,13 @@ export const $$ = (selector, root = document) => /** @type {T[]} */ ([...root.qu
 /** The element nearest an event's target that matches a selector, or null. @type {(event: Event, selector: string) => HTMLElement | null} */
 export const closest = (event, selector) => /** @type {Element} */ (event.target).closest(selector);
 
+/** @template {keyof HTMLElementTagNameMap} Tag @param {Tag} tag @param {string} [value] */
+export function element(tag, value) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+
 /** Writes only a changed text: a live region announces every mutation, even an identical one. @type {(element: Element, text: string) => void} */
 export function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;

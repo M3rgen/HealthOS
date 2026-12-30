@@ -10,7 +10,7 @@ import { flagCells, isTest } from './measurement-flags.js';
 import { setPageStatus } from './page-status.js';
 import { state } from './state.js';
 
-export const MEASUREMENT_LIMIT = 100;
+const MEASUREMENT_LIMIT = 100;
 
 /** @typedef {import('./measurement-flags.js').FlaggableRow & {metric: string, value: number, measured_at: string}} MeasurementRow */
 

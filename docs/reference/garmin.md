@@ -165,8 +165,12 @@ and credentials: a token exchange (`kind =
 'token'`, whatever its status) and a response whose body contains the bearer token in use keep
 the placeholder `[redacted: garmin bearer token]` as `body`, and a kept response header carrying
 one is masked; `body_sha256` and `body_size` still describe the bytes Garmin sent. Rows written
-before this rule (7 November 2026) hold the token of that exchange as their body; each token
-expired 24 hours after it was issued, and the rows stay (append-only), in backups too. Each
+before this rule (8 November 2026) held the token of that exchange as their body until migration
+[`20261227_0064_token_placeholder`](../MIGRATIONS.md#token-body-placeholder--20261227_0064_token_placeholder)
+gave them the same placeholder. That is the only change ever made to these append-only rows; the
+table `archive_redactions` names each one. The next migration
+(`20261227_0065_token_rewrite`) rewrites the table so that its files do not keep them. Backups taken
+before the migrations still hold those bodies; each token expired 24 hours after it was issued. Each
 record of a response is kept in `garmin_raw_records` under its
 kind and key (the calendar day, or the activity id) with the SHA-256 of its canonical JSON:
 fetching a day again with the same content adds nothing (unique `(kind, key, body_sha256)`),

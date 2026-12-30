@@ -23,6 +23,7 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
     from app.models import heart_invalidation, garmin_files, plugins, plugin_archive
     from app.models import plugin_metric_history, step_invalidation, coverage_invalidation
     from app.models import apple_packages, context_journal, package_imports, sleep_choices
+    from app.models import archive_redactions
 
     assert not any(name.startswith('support.') for name in sys.modules)
     from support import sqlite_guards
@@ -68,7 +69,7 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
                       oauth_credentials, heart_invalidation, garmin_files, plugins, plugin_archive,
                       apple, plugin_metric_history, step_invalidation,
                       coverage_invalidation, sleep_choices, apple_packages, context_journal,
-                      package_imports)
+                      package_imports, archive_redactions)
             expected = tuple(sql for model in models for sql in (
                 sqlite_guards.ddl(model) if dialect == 'sqlite' else model.GUARDS.postgresql_ddl))
             assert set(expected) <= set(statements)
@@ -83,7 +84,8 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
                                          + len(sleep_choices.GUARDS.pg)
                                          + len(apple_packages.GUARDS.pg)
                                          + len(context_journal.GUARDS.pg) + 7 + 1
-                                         + len(package_imports.GUARDS.pg))
+                                         + len(package_imports.GUARDS.pg)
+                                         + len(archive_redactions.GUARDS.pg))
                 assert len(functions) == (29 + len(heart_invalidation.GUARDS.functions) + 1
                                           + len(step_invalidation.GUARDS.functions)
                                           + len(coverage_invalidation.GUARDS.functions)
@@ -95,8 +97,10 @@ COLD_IMPORT_SCRIPT = textwrap.dedent(
                     **PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL,
                 }
                 receipt_count = len(sqlite_guards.definitions(package_imports.GUARDS))
+                ledger_count = len(sqlite_guards.definitions(archive_redactions.GUARDS))
                 assert len(triggers) == (
                     104 + 21 + 4 + 3 + 2 + 4 + 7 + 7 + 1 + len(added) + receipt_count
+                    + ledger_count
                 )
                 assert {sql for _, sql in added.values()} <= set(statements)
             views = [i for i, sql in enumerate(statements) if sql.startswith('CREATE VIEW')]

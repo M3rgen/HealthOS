@@ -1,0 +1,5 @@
+/* attribute alone */
+@layer base, components, theme, overrides;
+@layer theme {
+[data-presence]::after { background-color: #000; }
+}

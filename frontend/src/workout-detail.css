@@ -177,7 +177,7 @@
     stroke: var(--button-ink);
   }
   .workout-route-end {
-    fill: var(--heart-icon);
+    fill: var(--bad);
     stroke: var(--button-ink);
   }
   .workout-route-lap {
@@ -271,13 +271,9 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 4px 2px;
+    padding: 6px; /* Room for the focus ring, clear of the drawn lines. */
     border-radius: var(--radius-control);
     touch-action: pan-y;
-  }
-  .workout-charts:focus-visible {
-    outline: 2px solid var(--amber);
-    outline-offset: 2px;
   }
   .workout-chart {
     margin: 0;
@@ -365,7 +361,7 @@
     background: var(--success);
   }
   .workout-detail-legend [data-mark="end"]::before {
-    background: var(--heart-icon);
+    background: var(--bad);
   }
   .workout-detail-legend [data-mark="lap"]::before {
     border: 2px solid var(--amber);

@@ -79,10 +79,10 @@ async def test_daily_zip_roundtrip_exact(
     await rt.seed(package_sessions)
     first = await rt.export_bytes(package_sessions, derived=derived)
     rt.assert_same_bytes(first, await rt.export_bytes(package_sessions, derived=derived))
-    # Every fresh source writes the pinned bytes; the pin is the parent's but for /2.
-    assert rt.sha256(first) == rt.CURRENT_V2_ZIP[BACKEND, derived]
+    before_index = rt.before_weight_index(first)
+    assert rt.sha256(before_index) == rt.CURRENT_V2_ZIP[BACKEND, derived]
     assert (
-        rt.sha256(rt.with_manifest(first, rt.read_context_v1))
+        rt.sha256(rt.with_manifest(rt.before_0064(before_index), rt.read_context_v1))
         == (rt.PARENT_V1_ZIP[BACKEND, derived])
     )
     rt.check_fixture(first, derived=derived)
@@ -131,7 +131,9 @@ async def test_parent_v1_package_keeps_integrity_and_is_refused(
     rt.fixed_snapshot(monkeypatch)
     await rt.seed(package_sessions)
     with rt.parent_writer():
-        old = await rt.export_bytes(package_sessions, derived=derived)
+        old = rt.before_0064(
+            rt.before_weight_index(await rt.export_bytes(package_sessions, derived=derived))
+        )
     assert rt.sha256(old) == rt.PARENT_V1_ZIP[BACKEND, derived]
     manifest = _verified(tmp_path, old, "parent.zip")
     assert manifest["read_context"]["methods"]["daily"] == "dashboard_selected_days/1"
@@ -139,7 +141,9 @@ async def test_parent_v1_package_keeps_integrity_and_is_refused(
         PackageDayContext.from_package(
             manifest["read_context"], manifest["provider_scope"], manifest["source_precedence"]
         )
-    current = await rt.export_bytes(package_sessions, derived=derived)
+    current = rt.before_0064(
+        rt.before_weight_index(await rt.export_bytes(package_sessions, derived=derived))
+    )
     old_archive, _ = _members(old)
     new_archive, _ = _members(current)
     for name in old_archive.namelist():

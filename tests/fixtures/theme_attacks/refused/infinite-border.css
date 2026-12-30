@@ -1,0 +1,5 @@
+/* infinite length through calc */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { border-top-width: calc(infinity * 1px); border-style: solid; }
+}

@@ -1,0 +1,5 @@
+/* squared words: OK, FREE, NEW as one symbol each, also as text for a screen reader */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll > button::before { content: "🆗🆓" / "ⓄⓀ"; }
+}

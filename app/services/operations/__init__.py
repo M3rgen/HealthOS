@@ -40,6 +40,8 @@ if TYPE_CHECKING:
         plugin_worker_work,
         profile,
         settings,
+        theme_transaction,
+        themes,
     )
     from .plugin_read_sources import read_source_bearers as read_source_bearers
 
@@ -79,6 +81,8 @@ __all__ = [
     "plugin_worker_work",
     "profile",
     "settings",
+    "theme_transaction",
+    "themes",
 ]
 
 

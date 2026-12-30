@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import bounded_body, require_job_request
+from app.api.deps import bounded_body, json_request_body, require_job_request
 from app.db.session import get_session
 from app.schemas.plan import PlanStateBody, PlanStateView, PlanView
 from app.services.operations import plans
@@ -22,12 +22,7 @@ async def get_plan(response: Response, session: AsyncSession = Depends(get_sessi
 @router.put(
     "/state",
     dependencies=[Depends(require_job_request)],
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {"application/json": {"schema": PlanStateBody.model_json_schema()}},
-        }
-    },
+    openapi_extra=json_request_body(PlanStateBody),
     response_model=PlanStateView,
 )
 async def put_state(

@@ -37,6 +37,7 @@
   align-items: stretch;
   gap: .75rem;
   padding: .75rem;
+  scroll-padding-block: 8px 72px;
   overscroll-behavior: contain;
 }
 .plugin-manager *, .plugin-manager *::after { box-sizing: border-box; min-inline-size: 0; }
@@ -50,8 +51,8 @@
 .plugin-changes { margin: 0; padding-inline-start: 1.3rem; }
 .plugin-changes > li + li { margin-block-start: .55rem; }
 .plugin-group button, .plugin-scroll > button { justify-self: start; align-self: flex-start; }
-.plugin-manager :is(button, input, select) { font: inherit; max-inline-size: 100%; }
-.plugin-manager button, .plugin-manager a {
+.plugin-manager :is(button:not(.button), input, select) { font: inherit; max-inline-size: 100%; }
+.plugin-manager button:not(.button), .plugin-manager a {
   padding: .35rem .65rem;
   color: var(--text);
   background: var(--surface-2);
@@ -117,4 +118,19 @@
   overflow: auto;
   margin-inline-end: clamp(0px, 4vw, 68px);
   padding-bottom: 3rem;
+}
+/* The manager reaches the end of the page, like Sistem's groups: the room for Umay's launcher is at the
+   end of what scrolls, so the last control can be moved clear of it and no height stays empty. */
+:is(#system, #plugin-workspace):has(.plugin-manager) { padding-bottom: 0; }
+.plugin-scroll::after { content: ""; flex: 0 0 56px; }
+@media (max-width: 47.5em) {
+  #plugin-workspace:has(.plugin-manager) { margin-inline-end: 0; }
+  /* One row for the tabs: it scrolls sideways where they do not fit, and the page's heading stands for theirs. */
+  .plugin-toolbar.plugin-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: .4rem .5rem; }
+  .plugin-toolbar.plugin-tabs h2 { position: absolute; clip-path: inset(50%); }
+  .plugin-toolbar.plugin-tabs button { flex: none; padding-inline: .55rem; font-size: .9375rem; }
+}
+@media (max-height: 30em) {
+  .plugin-toolbar.plugin-tabs { padding-block: .2rem; }
+  .plugin-scroll { padding-block: .35rem; }
 }

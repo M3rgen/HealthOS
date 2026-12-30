@@ -3,7 +3,7 @@
 // it, the one-screen floors (viewport-floors.json) hold, and the mark adds no sideways overflow.
 // Measured after the answer is painted, with the fixture values and with long ones (a five-digit
 // step count, a ten-hour night, a three-digit pulse), for the ruler and for the "20/28" count.
-// All values are synthetic.
+// The focus ring of the mark's button stays clear of the number beside it. All values are synthetic.
 const assert = require('node:assert/strict');
 const fx = require('../../frontend/preview/fixtures.cjs');
 const { BASE, launch, run } = require('./lib.cjs');
@@ -95,6 +95,21 @@ async function withoutMark(page, body) {
   }
 }
 
+/** The free space between the number and the focus ring of its mark, in pixels. */
+async function ringGap(page, card) {
+  await page.keyboard.press('Shift'); // Script focus shows the ring only after keyboard use.
+  return page.evaluate(card => {
+    const value = document.getElementById(`${card}-value`), button = value.parentElement.querySelector('.baseline-mark');
+    button.focus({ preventScroll: true });
+    if (!button.matches(':focus-visible')) return NaN;
+    const text = document.createRange(), style = getComputedStyle(button);
+    text.selectNodeContents(value.firstElementChild ?? value);
+    const gap = button.getBoundingClientRect().left - parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth) - text.getBoundingClientRect().right;
+    button.blur();
+    return gap;
+  }, card);
+}
+
 // Count of card samples where the mark was shown, and where it stepped aside.
 const tally = { shown: 0, aside: 0 };
 
@@ -118,6 +133,10 @@ async function checkSize(page, [width, height], label) {
     if (shown.shown) assert.ok(shown.numberFits, `${name} ${card}: the mark is shown but does not fit beside the number`);
     assert.ok(shown.scrollWidth <= Math.max(shown.clientWidth, bare.scrollWidth),
       `${name} ${card}: the mark makes the card scroll sideways (${shown.scrollWidth} > ${shown.clientWidth}, ${bare.scrollWidth} without it)`);
+    if (shown.shown) {
+      const gap = await ringGap(page, card);
+      assert.ok(gap >= 1, `${name} ${card}: the ring of the mark is ${gap} px from the number, wanted ≥ 1`);
+    }
     tally[shown.shown ? 'shown' : 'aside']++;
     // As viewport-matrix.cjs: behind tabs the floor is the first card's, otherwise every card's.
     if (floor && (!tabbed || card === 'steps')) {
@@ -138,7 +157,7 @@ run(async () => {
       try { for (const size of list) await checkSize(page, size, `${values} ${state}`); } finally { await page.close(); }
       // A ten-hour night fills the number's box on narrow, tall desktops (901×900): the mark steps aside.
       if (values === 'long') assert.ok(tally.aside > 0, `${values} ${state}: the mark never stepped aside`);
-      console.log(`PASS ${values} values, ${state}: ${list.length} sizes, no added height, no added sideways overflow, floors kept (mark shown on ${tally.shown} card samples, stepped aside on ${tally.aside})`);
+      console.log(`PASS ${values} values, ${state}: ${list.length} sizes, no added height, no added sideways overflow, floors kept, the mark's ring clear of the number (mark shown on ${tally.shown} card samples, stepped aside on ${tally.aside})`);
       Object.assign(tally, { shown: 0, aside: 0 });
     }
   } finally { await browser.close(); }

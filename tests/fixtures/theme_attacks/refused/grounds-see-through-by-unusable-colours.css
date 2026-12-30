@@ -1,0 +1,5 @@
+/* tokens a browser cannot use, so the ground turns transparent */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --surface-2: rgb(1); --surface: rgb(1 2 3 4 5 6); --page: color(srgb); }
+}

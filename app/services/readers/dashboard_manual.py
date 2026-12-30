@@ -22,6 +22,17 @@ class MeasurementNotFound(LookupError):
     """No manual measurement has the requested id."""
 
 
+def _eligible(
+    metric: str, stop: datetime | ColumnElement[datetime]
+) -> tuple[ColumnElement[bool], ...]:
+    """A measurement of ``metric`` before ``stop`` that no current test flag excludes."""
+    return (
+        ManualMeasurement.metric == metric,
+        ManualMeasurement.measured_at < stop,
+        ManualMeasurement.id.not_in(excluded_measurements()),
+    )
+
+
 def latest_measurements(
     metric: str, stop: datetime | ColumnElement[datetime], *, days: CTE | None = None
 ) -> Select[ManualMeasurement]:
@@ -31,11 +42,7 @@ def latest_measurements(
     finding that time. Both the profile and canonical adapter keep ties as evidence:
     different values at that time are a conflict, not an entry-time tiebreaker.
     """
-    valid = (
-        ManualMeasurement.metric == metric,
-        ManualMeasurement.measured_at < stop,
-        ManualMeasurement.id.not_in(excluded_measurements()),
-    )
+    valid = _eligible(metric, stop)
     latest = select(func.max(ManualMeasurement.measured_at)).where(*valid)
     if days is not None:
         latest = latest.correlate(days)
@@ -67,6 +74,29 @@ async def latest_measurement_value(
     if measured_at is None:
         return None
     return measured_at, minimum if minimum == maximum else None
+
+
+async def measurement_groups(
+    session: AsyncSession, metric: str, start: datetime, stop: datetime, limit: int
+) -> list[tuple[datetime, Decimal | None]]:
+    """Every eligible measurement time in ``[start, stop)``, newest first, at most ``limit``.
+
+    Each time is summarized as ``latest_measurement_value`` summarizes the newest one:
+    the same eligibility, every row at that time, unequal extrema as a conflict (``None``).
+    """
+    statement = (
+        select(
+            ManualMeasurement.measured_at,
+            func.min(ManualMeasurement.value),
+            func.max(ManualMeasurement.value),
+        )
+        .where(*_eligible(metric, stop), ManualMeasurement.measured_at >= start)
+        .group_by(ManualMeasurement.measured_at)
+        .order_by(ManualMeasurement.measured_at.desc())
+        .limit(limit)
+    )
+    rows = (await session.execute(statement)).all()
+    return [(at, minimum if minimum == maximum else None) for at, minimum, maximum in rows]
 
 
 async def create_measurement(session: AsyncSession, values: dict[str, Any]) -> Measurement:

@@ -116,3 +116,24 @@ def test_hour_split_probes_are_bounded_without_scanning_seconds():
     )
     assert len(terms) == 2
     assert len(probes) < 40
+
+
+@pytest.mark.parametrize("included,hours", [(3, {7: 3}), (2, {7: 2}), (3, {7: 1, 8: 2})])
+def test_whole_and_partial_shares_keep_exact_day_and_hour_ratios(included, hours):
+    from decimal import Decimal
+    from fractions import Fraction
+
+    from app.services.interpretation.step_totals import StepTotals
+    from app.services.readers.measurement_windows import admitted_step_share
+
+    local = datetime(2026, 1, 1, 7, tzinfo=UTC)
+    for count in (Decimal(0), Decimal("0.1"), Decimal("9007199254740993.5")):
+        term = (count, included, 3)
+        totals = StepTotals(local.date())
+        totals.add("FITBIT", local, term, hours=hours)
+        expected = Fraction(count) * included / 3
+        assert totals.days[local.date()]["FITBIT"] == admitted_step_share(term) == expected
+        assert totals.buckets["FITBIT"] == {
+            hour: Fraction(count) * part / 3 for hour, part in hours.items()
+        }
+    assert admitted_step_share((None, included, 3)) is None

@@ -88,6 +88,9 @@ class HealthTrace:
 
 
 def _window(request: HostHealthRequest):
+    metric = request["metric"]
+    if metric not in (*DAILY_METRICS, "sleep_sessions"):
+        raise ValueError("unsupported_metric")
     civil = CivilWindow(**request["window"])
     try:
         cutoff = datetime.fromisoformat(request["cutoff_at"])
@@ -99,7 +102,7 @@ def _window(request: HostHealthRequest):
     window = DashboardWindow(
         date.fromisoformat(civil.first), date.fromisoformat(civil.until), start, stop
     )
-    return window, zone, cutoff, today
+    return metric, window, zone, cutoff, today
 
 
 def _calendar(window: DashboardWindow, zone: ZoneInfo, metric: HealthMetric) -> CalendarRead:
@@ -120,10 +123,7 @@ async def prefetch_health_daily(
 ) -> list[BoundDailyRead]:
     if not selection.snapshot.plugins.readers:
         return []
-    metric = request["metric"]
-    if metric not in (*DAILY_METRICS, "sleep_sessions"):
-        raise ValueError("unsupported_metric")
-    window, zone, _, _ = _window(request)
+    metric, window, zone, _, _ = _window(request)
     return await selection.required_daily(
         plugin_daily_window(window, _calendar(window, zone, metric)),
         caller=caller,
@@ -298,10 +298,7 @@ async def read_host_health(
 ) -> dict:
     """Read through the supplied transaction and snapshot. The caller issues receipts."""
     trace.rows = ()
-    metric = request["metric"]
-    if metric not in (*DAILY_METRICS, "sleep_sessions"):
-        raise ValueError("unsupported_metric")
-    window, zone, cutoff, today = _window(request)
+    metric, window, zone, cutoff, today = _window(request)
     sleep = metric == "sleep_sessions"
     calendar = _calendar(window, zone, metric)
     read = SelectedReadRequest(

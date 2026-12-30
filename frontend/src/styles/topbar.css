@@ -10,6 +10,9 @@
   z-index: 5;
 }
 .brand {
+  /* Room for the focus ring beside the mark; inside, because the bar can start at the window's edge. */
+  padding-inline: 4px;
+  margin-inline: -4px;
   font-size: 1.875rem;
   font-weight: 750;
   letter-spacing: -0.0625rem;
@@ -42,7 +45,7 @@
 .header-meta {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 6px;
   color: var(--muted);
   font-size: 0.875rem;
   justify-self: end;
@@ -112,7 +115,7 @@
 .header-meta #header-date:hover,
 .header-meta #header-date[aria-expanded="true"] {
   color: var(--text);
-  background: rgb(255 255 255 / 0.05);
+  background: var(--edge);
 }
 .nav-button:hover {
   color: var(--text);
@@ -134,18 +137,6 @@
     opacity var(--dur) var(--ease-out);
 }
 .nav-button.active:after {
-  content: "";
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--amber);
-  box-shadow: 0 0 12px var(--amber-glow);
-  transition:
-    transform var(--dur) var(--ease-out),
-    opacity var(--dur) var(--ease-out);
   transform: scaleX(1);
   opacity: 1;
 }
@@ -154,11 +145,6 @@
   height: var(--icon-sm);
   color: var(--amber);
   opacity: 0.85;
-}
-@media (max-width: bp(w1150)) {
-  .topbar {
-    padding: 0 24px;
-  }
 }
 @media (max-width: bp(w760)) {
   .topbar > .brand {
@@ -197,8 +183,7 @@
     padding: 0 6px;
     font-size: 0.875rem;
   }
-  .nav-button:after,
-  .nav-button.active:after {
+  .nav-button:after {
     left: 6px;
     right: 6px;
   }
@@ -223,8 +208,7 @@
     padding: 0 4px;
     font-size: clamp(0.75rem, 3.4vw, 0.875rem);
   }
-  .nav-button:after,
-  .nav-button.active:after {
+  .nav-button:after {
     left: 4px;
     right: 4px;
   }
@@ -239,8 +223,7 @@
   .nav-button {
     padding: 0 2px;
   }
-  .nav-button:after,
-  .nav-button.active:after {
+  .nav-button:after {
     left: 2px;
     right: 2px;
   }
@@ -269,6 +252,29 @@
   display: none;
   white-space: nowrap;
 }
+/* The date gives up its year where the themes button needs the room: on narrow phones, and on
+   tablets, where the menu's spacing gives way too so that all four parts keep to one row. */
+@media (max-width: bp(w360)), (bp(w760) < width <= bp(w900)) and (height > 35em) {
+  #header-date-text {
+    display: none;
+  }
+  #header-date-short {
+    display: inline;
+  }
+}
+@media (bp(w760) < width <= bp(w900)) and (height > 35em) {
+  .topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .nav-button {
+    padding: 0 6px;
+  }
+  .nav-button:after {
+    left: 6px;
+    right: 6px;
+  }
+}
 /* Short screens: the navigation shares one row with the brand and the date button; the wordmark
    and the date text stay available to screen readers. Navigation that does not fit scrolls
    sideways inside itself, the page never does. */
@@ -287,9 +293,7 @@
     justify-content: safe center;
     gap: 0;
     height: auto;
-    overflow-x: auto;
     flex-wrap: nowrap;
-    scrollbar-width: none;
   }
   .header-meta {
     grid-row: 1;
@@ -304,10 +308,8 @@
     min-height: 44px;
     padding: 0 6px;
     font-size: 0.875rem;
-    white-space: nowrap;
   }
-  .nav-button:after,
-  .nav-button.active:after {
+  .nav-button:after {
     left: 6px;
     right: 6px;
     bottom: 0;
@@ -321,13 +323,13 @@
   }
   /* In em, like the rest of this sheet: a larger browser font needs more width for the same words.
      What gives way in the short row, in order: the wordmark, then the month's full name and the
-     year, and on the narrowest screens the day itself (it stays in the button's accessible name). */
+     year, and on the narrowest screens the day itself (it stays in the button's accessible name)
+     and the themes button (System has the same entry). */
   @media (max-width: bp(w704)) {
     .nav-button {
       padding: 0 4px;
     }
-    .nav-button:after,
-    .nav-button.active:after {
+    .nav-button:after {
       left: 4px;
       right: 4px;
     }
@@ -351,6 +353,7 @@
     }
   }
   @media (max-width: bp(w360)) {
+    #themes-open,
     #header-date-short {
       display: none;
     }
@@ -358,8 +361,7 @@
       padding: 0 2px;
       font-size: 0.75rem;
     }
-    .nav-button:after,
-    .nav-button.active:after {
+    .nav-button:after {
       left: 2px;
       right: 2px;
     }

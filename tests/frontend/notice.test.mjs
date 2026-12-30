@@ -59,6 +59,14 @@ test('a success notice leaves on its own; an error waits for its own source', ()
   assert.equal(env.notice.source, null);
 });
 
+test('a notice with an action waits to be answered, error or not', () => {
+  const env = setup();
+  env.notice.show('Kayıtlı tema kullanılmıyor.', { source: 'theme', action: { label: 'Tema seç', run() {} } });
+  assert.deepEqual([env.timers.size, env.box.hidden, env.box.classes.has('error')], [0, false, false]);
+  env.notice.clear('theme');
+  assert.equal(env.box.hidden, true);
+});
+
 test('a newer notice is not hidden by the timer of the one it replaced', () => {
   const env = setup();
   env.notice.show('Eşitleme tamamlandı.', { source: 'sync-result' });
@@ -90,4 +98,47 @@ test('removing the notice while focus is inside hands focus back', () => {
   env.notice.clear('dashboard');
   assert.equal(env.box.hidden, true);
   assert.equal(env.closed, 1);
+});
+
+test('a late skipped-theme prompt cannot take the dashboard retry away', () => {
+  const { notice, action } = setup();
+  let attempts = 0;
+  notice.show('Veriler alınamadı.', { error: true, source: 'dashboard', action: { label: 'Yeniden dene', run: () => attempts++ } });
+  notice.show('Kayıtlı tema kullanılmıyor.', { source: 'theme', action: { label: 'Tema seç', run() {} } });
+  assert.equal(notice.source, 'dashboard');
+  action.handlers.click();
+  assert.equal(attempts, 1);
+  notice.clear('dashboard');
+  assert.equal(notice.source, 'theme');
+  assert.equal(action.textContent, 'Tema seç');
+});
+
+test('resolving a skipped theme during retry cancels its deferred prompt', () => {
+  const { notice } = setup();
+  notice.show('Veriler alınamadı.', { error: true, source: 'dashboard', action: { label: 'Yeniden dene', run() {} } });
+  notice.show('Kayıtlı tema kullanılmıyor.', { source: 'theme', action: { label: 'Tema seç', run() {} } });
+  notice.clear('theme');
+  assert.equal(notice.source, 'dashboard');
+  notice.clear('dashboard');
+  assert.equal(notice.source, null);
+});
+
+for (const early of [false, true]) test(`dismissing a dashboard error keeps the page retry available (theme arrived before close: ${early})`, () => {
+  const { notice, box, close, action } = setup();
+  let opens = 0;
+  const theme = () => notice.show('Kayıtlı tema kullanılmıyor.', { source: 'theme', action: { label: 'Tema seç', run: () => opens++ } });
+  notice.show('Veriler alınamadı.', { error: true, source: 'dashboard', action: { label: 'Yeniden dene', run() {} } });
+  if (early) theme();
+  close.handlers.click();
+  if (!early) theme();
+  assert.ok(box.hidden && action.hidden, 'no notice action masks the page retry while the data is missing');
+  notice.clear('measurements');
+  assert.equal(notice.source, null);
+  notice.clear('dashboard');
+  assert.equal(notice.source, 'theme');
+  action.handlers.click();
+  assert.equal(opens, 1);
+  close.handlers.click();
+  notice.clear('dashboard');
+  assert.equal(notice.source, null, 'the prompt was offered only once');
 });

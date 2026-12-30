@@ -69,7 +69,7 @@ function archiveLabels() {
  * @param {number} total @param {number | undefined} sample @param {typeof labels.tr} text
  * @returns {string[]}
  */
-export function metadataSubtotals(total, sample, text) {
+function metadataSubtotals(total, sample, text) {
   if (typeof sample !== 'number') return [];
   return [
     t.transfer.count(text.metadataTotal, num(total)),

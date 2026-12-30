@@ -1,0 +1,5 @@
+/* root drawing */
+@layer base, components, theme, overrides;
+@layer theme {
+:root::after { background-color: #000; }
+}

@@ -160,7 +160,7 @@ verifies the account through `users/me/identity`, and appends a new credential v
 account differs it also appends a `google_account_rebind_events` row. Earlier credentials and the
 archive stay as they are.
 
-Before writing any health records, run the metadata-only capability probe. It requests at most one recent point per configured type and reports accessibility, timestamps, and top-level field names without returning or storing health values.
+Before writing any health records, run the metadata-only capability probe. It requests at most one recent point per configured type and reports accessibility, timestamps, and top-level field names without returning health values or writing health records. The provider's raw response is kept in the response archive ([data safety](data-safety.md)), and it can contain the sampled value.
 
 **Verification-only command:**
 

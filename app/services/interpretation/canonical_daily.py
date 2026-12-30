@@ -604,11 +604,9 @@ async def _interval_records(
     kind: str,
     first: datetime,
     stop: datetime,
-    *,
-    paid_ids: tuple[UUID, ...] | None = None,
 ):
     return await session.stream(
-        interval_statement(session, model, kind, first, stop, paid_ids=paid_ids),
+        interval_statement(session, model, kind, first, stop),
         execution_options={"yield_per": _RAW_BATCH},
     )
 

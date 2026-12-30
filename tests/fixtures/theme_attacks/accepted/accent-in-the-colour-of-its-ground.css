@@ -1,0 +1,5 @@
+/* the accent token in the ground's colour, everything else that used it painted by name */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --amber: #1a2929; } .primary, #sync-button { background: #c1c494; color: #192522; } .brand-os { color: #c1c494; } .text-link { color: #c1c494; } .notice { border-color: #7d9a95; }
+}

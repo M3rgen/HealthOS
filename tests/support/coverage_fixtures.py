@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from coverage_records import source_archive as source_archive
 from retrieval_records import END, START, Client, Runner
 
 from app import main

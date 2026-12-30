@@ -64,18 +64,6 @@ HISTORY_VIEW = "raw_health_data_history"
 # Set (transaction-local) by healthos import-versions; see the module docstring.
 RENUMBER_SETTING = "healthos.renumber"
 
-# How a version reached the archive. Rows stored before migration 0011 have no recorded
-# source; their versions show up as "legacy".
-SOURCES = (
-    "sync",
-    "webhook",
-    "reconciliation",
-    "backfill",
-    "gap-repair",
-    "archive-import",
-    "legacy",
-)
-
 
 class RawHealthDataVersion(Base):
     __tablename__ = "raw_health_data_versions"

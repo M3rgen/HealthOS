@@ -293,7 +293,6 @@ async def relation_plan(session):
 
 
 # The extractor decides every side key; a damaged one must be visible to verification.
-REMOTE = "remote-alone"
 ALIGNED_AND_REMOTE = "aligned-and-remote"
 
 

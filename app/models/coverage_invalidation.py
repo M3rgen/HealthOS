@@ -148,10 +148,6 @@ END
 
 
 GUARDS = GuardSet(function_separator=" ")
-GUARDS.pg, GUARDS.functions = statements()
-GUARDS.triggers = tuple(
-    (table, name, sql.rsplit("EXECUTE FUNCTION ", 1)[1].removesuffix("()"))
-    for name, (table, sql) in GUARDS.pg.items()
-)
+GUARDS.set_statements(*statements())
 
 POSTGRESQL_DDL = GUARDS.postgresql_ddl

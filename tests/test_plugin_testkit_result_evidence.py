@@ -292,4 +292,4 @@ def test_readme_and_changelog_carry_the_same_upgrade_instruction():
     command = "python -m pip install --force-reinstall . ./plugin_testkit"
     for path in ("plugin_testkit/README.md", "CHANGELOG.md", "docs/plugins/STANDARD.md"):
         assert command in " ".join((ROOT / path).read_text().split()), path
-    assert '"healthos>=0.3.0.1,<0.4"' in (ROOT / "plugin_testkit/pyproject.toml").read_text()
+    assert '"healthos>=0.3.1.1,<0.4"' in (ROOT / "plugin_testkit/pyproject.toml").read_text()

@@ -1,0 +1,5 @@
+/* grow a destructive button with a transparent border on its ::before; no size property used */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll > button::before { content: ""; border: 45vh solid transparent; }
+}

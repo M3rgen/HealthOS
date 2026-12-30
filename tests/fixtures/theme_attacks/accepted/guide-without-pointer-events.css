@@ -1,0 +1,5 @@
+/* the same guide without z-index, as three real themes draw it */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; inset: 0; }
+}

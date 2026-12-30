@@ -3,18 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#141413" />
+  <meta name="theme-color" content="#101918" />
   <link id="favicon-primary" rel="icon" type="image/png" sizes="32x32" href="/assets/presets/logo/yurt/favicon-32.png" />
   <link id="favicon-small" rel="icon" type="image/png" sizes="16x16" href="/assets/presets/logo/yurt/favicon-16.png" />
   <link id="favicon-fallback" rel="icon" href="/assets/presets/logo/yurt/favicon.ico" sizes="any" />
   <link id="apple-touch" rel="apple-touch-icon" href="/assets/presets/logo/yurt/apple-touch-icon.png" />
   <title>{{i18n:document.title}}</title>
+  <script src="/assets/theme-boot.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content" data-i18n="common.skipToContent">{{i18n:common.skipToContent}}</a>
   <header class="topbar">
     <a class="brand" href="/" aria-label="{{i18n:topbar.healthosAnaSayfa.label}}" data-i18n-aria-label="topbar.healthosAnaSayfa.label">
-      <svg class="brand-mark brand-mark-art" data-preset="yurt" viewBox="0 0 48 48" fill="none" aria-hidden="true"><g fill="none" stroke="#f0c478" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="24" cy="10.5" rx="5.5" ry="2.5"/><path d="M18.7 11.7L5 25Q24 27.5 43 25L29.3 11.7M8 25.4V38Q24 41 40 38V25.4M19.5 13L12 25.7M24 13V26.2M28.5 13L36 25.7M9 28L18 38.5M18 28L9 38M30 28L39 38M39 28L30 38.5"/><path d="M21.5 39V33a2.5 2.5 0 0 1 5 0V39Z" fill="#48f8b0" stroke="none"/></g></svg>
+      <svg class="brand-mark brand-mark-art" data-preset="yurt" viewBox="0 0 48 48" fill="none" aria-hidden="true"><g fill="none" stroke="var(--amber)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="24" cy="10.5" rx="5.5" ry="2.5"/><path d="M18.7 11.7L5 25Q24 27.5 43 25L29.3 11.7M8 25.4V38Q24 41 40 38V25.4M19.5 13L12 25.7M24 13V26.2M28.5 13L36 25.7M9 28L18 38.5M18 28L9 38M30 28L39 38M39 28L30 38.5"/><path d="M21.5 39V33a2.5 2.5 0 0 1 5 0V39Z" fill="var(--step-chart)" stroke="none"/></g></svg>
       <span class="brand-wordmark">Health<span class="brand-os">OS</span></span>
     </a>
     <nav aria-label="{{i18n:topbar.anaMenu.label}}" data-i18n-aria-label="topbar.anaMenu.label">
@@ -24,7 +25,7 @@
       <button class="nav-button" data-page="sports" data-i18n="topbar.spor">{{i18n:topbar.spor}}</button>
       <button class="nav-button" data-page="plan" data-i18n="topbar.plan">{{i18n:topbar.plan}}</button>
     </nav>
-    <div class="header-meta"><button type="button" id="header-date" popovertarget="date-calendar" aria-label="{{i18n:topbar.header-date.label}}" aria-controls="date-calendar" aria-expanded="false" data-i18n-aria-label="topbar.header-date.label"><span class="button-icon" data-icon="calendar"></span><span id="header-date-text"></span><span id="header-date-short"></span></button></div>
+    <div class="header-meta"><button type="button" class="icon-button" id="themes-open" aria-haspopup="dialog" aria-label="{{i18n:topbar.themes-open.label}}" title="{{i18n:topbar.themes-open.label}}" data-i18n-aria-label="topbar.themes-open.label" data-i18n-title="topbar.themes-open.label"><span data-icon="brush"></span></button><button type="button" id="header-date" popovertarget="date-calendar" aria-label="{{i18n:topbar.header-date.label}}" aria-controls="date-calendar" aria-expanded="false" data-i18n-aria-label="topbar.header-date.label"><span class="button-icon" data-icon="calendar"></span><span id="header-date-text"></span><span id="header-date-short"></span></button></div>
   </header>
   <section id="date-calendar" popover="auto" aria-label="{{i18n:calendar.date-calendar.label}}" data-i18n-aria-label="calendar.date-calendar.label">
     <div class="calendar-heading"><p id="calendar-selected"></p><button type="button" class="calendar-control" popovertarget="date-calendar" popovertargetaction="hide" aria-label="{{i18n:calendar.takvimiKapat.label}}" data-i18n-aria-label="calendar.takvimiKapat.label"><span data-icon="chevron-down"></span></button></div>
@@ -55,20 +56,9 @@
           <div class="body-column">
             <h2 id="profile-title" data-i18n="overview.profile-title">{{i18n:overview.profile-title}}</h2>
             <div id="body-model" role="img" aria-label="{{i18n:overview.body-model.label}}" data-i18n-aria-label="overview.body-model.label">
-              <div class="model-fallback model-loading" aria-hidden="true"><svg viewBox="0 0 120 280" aria-hidden="true"><path fill="#8d8b85" d="M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z"/></svg></div>
+              <div class="model-fallback model-loading" aria-hidden="true"><svg viewBox="0 0 120 280" aria-hidden="true"><path fill="#8d8b85" d="M60 6c-10 0-17 8-17 20 0 10 4 18 8 22l-2 10c-14 3-23 11-26 26l-9 58-1 29c0 7 5 9 7 3l4-26 10-40 5 43-6 76-1 34-7 8c-3 4 0 7 7 7h10l8-9 3-38 7-45 7 45 3 38 8 9h10c7 0 10-3 7-7l-7-8-1-34-6-76 5-43 10 40 4 26c2 6 7 4 7-3l-1-29-9-58c-3-15-12-23-26-26l-2-10c4-4 8-12 8-22 0-12-7-20-17-20Z"/></svg><p id="figure-note" class="figure-note" data-i18n="overview.figurYok">{{i18n:overview.figurYok}}</p></div>
             </div>
-            <button type="button" id="figure-pose" popovertarget="figure-pose-menu" aria-controls="figure-pose-menu" aria-expanded="false" aria-label="{{i18n:overview.figure-pose.label}}" data-i18n-aria-label="overview.figure-pose.label"><span data-icon="pose"></span></button>
-            <div id="figure-pose-menu" class="profile-sex-menu" popover="auto" role="group" aria-labelledby="figure-pose-menu-title">
-              <p id="figure-pose-menu-title" class="profile-sex-title" data-i18n="overview.durus">{{i18n:overview.durus}}</p>
-              <div class="profile-sex-options">
-                <button type="button" data-pose="relaxed" aria-pressed="false" data-i18n="overview.durus.rahat">{{i18n:overview.durus.rahat}}</button>
-                <button type="button" data-pose="flex" aria-pressed="false" data-i18n="overview.durus.kolBukme">{{i18n:overview.durus.kolBukme}}</button>
-                <button type="button" data-pose="side" aria-pressed="false" data-i18n="overview.durus.yanProfil">{{i18n:overview.durus.yanProfil}}</button>
-                <button type="button" data-pose="run" aria-pressed="false" data-i18n="overview.durus.kosu">{{i18n:overview.durus.kosu}}</button>
-                <button type="button" data-pose="walk" aria-pressed="false" data-i18n="overview.durus.yuruyus">{{i18n:overview.durus.yuruyus}}</button>
-              </div>
-            </div>
-            <div class="profile-sex"><button type="button" id="profile-sex" popovertarget="profile-sex-menu" aria-controls="profile-sex-menu" aria-expanded="false"><span class="profile-sex-label" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</span><span id="profile-sex-value"></span><span class="profile-sex-icon" data-icon="chevron-up"></span></button></div>
+            <div class="profile-sex"><button type="button" id="profile-sex" popovertarget="profile-sex-menu" aria-controls="profile-sex-menu" aria-expanded="false"><span class="profile-sex-label" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</span><span id="profile-sex-value"></span><span class="profile-sex-icon" data-icon="chevron-up"></span></button><button type="button" id="body-review-open" aria-label="{{i18n:overview.degisim.label}}" data-i18n-aria-label="overview.degisim.label"><span class="button-icon" data-icon="timeline"></span><span data-i18n="overview.degisim">{{i18n:overview.degisim}}</span></button></div>
             <div id="profile-sex-menu" class="profile-sex-menu" popover="auto" role="group" aria-labelledby="profile-sex-menu-title">
               <p id="profile-sex-menu-title" class="profile-sex-title" data-i18n="overview.cinsiyet">{{i18n:overview.cinsiyet}}</p>
               <div class="profile-sex-options">

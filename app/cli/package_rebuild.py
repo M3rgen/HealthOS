@@ -807,6 +807,7 @@ UNREAD = frozenset(
     {
         "appearance_settings",
         "apple_payloads",
+        "archive_redactions",
         "context_journal_entries",
         "context_journal_labels",
         "garmin_api_responses",

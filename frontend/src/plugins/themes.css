@@ -1,0 +1,57 @@
+/* The store's Themes tab alone, loaded with it (themes.js); its size has a line of its own (build-budget.js).
+   The cards are the gallery's (styles/theme-store.css). */
+@layer components {
+  .plugin-manager code {
+    padding: .5rem .65rem;
+    background: var(--inset);
+    font-size: .875rem;
+    user-select: all;
+  }
+  .theme-card > :is(p, details, .plugin-actions) {
+    padding-inline: 4px;
+    font-size: .75rem;
+    line-height: 1.4;
+  }
+  /* Leave room for the focus ring and keep the summary text centered in the touch target. */
+  .plugin-scroll summary {
+    margin-inline: -6px;
+    padding: 12px 6px;
+    line-height: 1.25rem;
+    cursor: pointer;
+  }
+  .plugin-installed {
+    color: var(--success);
+    font-weight: 600;
+  }
+  .plugin-installed::before {
+    content: "✓ " / "";
+  }
+  .theme-card > .plugin-actions {
+    margin-block-start: auto;
+    padding-block-start: .5rem;
+  }
+  .theme-card .button {
+    flex: 1 1 auto;
+    padding: 6px 12px;
+    font-size: .8125rem;
+  }
+  @media (min-width: 47.5em) {
+    .plugin-manager .theme-grid {
+      grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+    }
+  }
+  /* Keep the first card above the help and launcher on small viewports or with large fonts. */
+  @media (max-height: 30em), (max-width: 33.75em) {
+    .theme-grid + .button, .plugin-scroll > .fine-print, .plugin-scroll::after {
+      order: 1;
+    }
+    .plugin-manager .theme-grid {
+      align-items: start;
+    }
+  }
+  @media (max-height: 30em) {
+    .plugin-manager .theme-sample {
+      height: 40px;
+    }
+  }
+}

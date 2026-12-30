@@ -22,11 +22,13 @@ KINDS = ("backup_restore",)
 REASONS = (
     "decrypt_failed",
     "restore_failed",
+    "analyze_failed",
     "migrate_failed",
     "role_failed",
     "verify_failed",
     "counts_failed",
     "counts_differ",
+    "counts_timeout",
     "interrupted",
     "inventory_invalid",
     "target_changed",

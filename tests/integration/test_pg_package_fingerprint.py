@@ -12,13 +12,13 @@ import psycopg
 import pytest
 from alembic import command
 from sqlalchemy.engine import make_url
+from support.migration_chain import HEAD
 
 from app.core.config import get_settings
 from scripts import package_fingerprint as fingerprint
 from scripts import package_target as target
 
 pytestmark = pytest.mark.integration
-HEAD = "20261213_0063_daily_validity"
 DANGLING = (4_000_000_000, 4_000_000_001)
 
 

@@ -11,13 +11,23 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const fx = require('./fixtures.cjs');
 const { pluginRoutes } = require('./plugin-routes.cjs');
+const { themeAnswer } = require('./installed-themes.cjs');
+const { themeRoutes } = require('./theme-routes.cjs');
 const { rangeAnswer } = require('./synthetic-tiles.cjs');
+const { CLASSIC_SCROLLBARS } = require('./scrollbar-style.cjs');
 
 const VIEWPORTS = require('../../tests/browser/viewport-floors.json').sizes.map(([w, h]) => `${w}x${h}`);
 const LANGUAGES = ['tr', 'en'];
 // The README images: English interface, 2x device pixels (1440x900 -> 2880x1800, 390x844 -> 780x1688).
 const README = { viewports: ['1440x900', '390x844'], views: ['overview', 'umay', 'metric-history', 'calendar', 'appearance'],
   languages: ['en'], scale: 2 };
+const LAUNCH = { headless: true, args: [
+  // Partial raster re-draws only an invalidated part of a tile, and its anti-aliased seam can differ
+  // by a few levels between runs (seen at the phone Steps card icon after #473). Full re-raster keeps
+  // repeated captures byte-identical; differing content still shows up in tests/browser/preview-shoot.cjs.
+  '--disable-partial-raster',
+  CLASSIC_SCROLLBARS,
+] };
 const VIEWS = {
   overview: async () => {},
   plan: async page => {
@@ -70,6 +80,11 @@ const VIEWS = {
     await page.locator('#assistant-send').click();
     await page.waitForFunction(() => document.querySelector('.chat-assistant') && document.querySelector('.chat-transfer') && !document.querySelector('#assistant-stop:not([hidden])'));
     return showTurn(page);
+  },
+  'body-review': async (page) => {
+    if (await page.locator('#overview-tab-profile').isVisible()) await page.locator('#overview-tab-profile').click();
+    await page.locator('#body-review-open').click();
+    await page.locator('#body-review[data-state="ready"]').waitFor();
   },
   measurements: async (page) => {
     await page.locator('[data-page="measurements"]').click();
@@ -277,6 +292,8 @@ async function mock(page, base, problems, scenario) {
   const readSource = scenario === 'read-source-plugin';
   const data = { ...fx, ...fx.scenario(readSource ? 'active-plugin' : scenario) };
   const plugins = pluginRoutes(data, {readSource});
+  const themes = themeRoutes();
+  plugins.themes = themes;
   const contextJournal = fx.contextJournalMock();
   const call = (value, q) => typeof value === 'function' ? value(q) : value;
   const json = (route, body, status = 200) => route.fulfill({ status, json: body });
@@ -290,12 +307,23 @@ async function mock(page, base, problems, scenario) {
     if (url.origin !== origin) { problems.push(`remote request blocked: ${url.href}`); return route.abort(); }
     const p = url.pathname, q = url.searchParams;
     if (p === '/api/plugins' || p.startsWith('/api/plugins/')) return plugins.handle(route, p, method);
+    if (p === '/api/themes' || p.startsWith('/api/themes/')) {
+      // The store's themes are invented; a stored theme of the project has its sheet all the same. A check may put a server of its own in their place.
+      const sheet = method === 'GET' && plugins.themes === themes && p !== '/api/themes' ? themeAnswer(p) : null;
+      if (sheet?.status === 200) return route.fulfill(sheet);
+      plugins.themes.forget = id => { // Removing the chosen theme ends the choice (app/api/themes.py).
+        const { theme, ...rest } = appearance.selection;
+        if (theme === id) appearance = { selection: rest, updated_at: new Date().toISOString() };
+      };
+      return plugins.themes.handle(route, p, method);
+    }
     if (p === '/api/plan') return json(route, { ...data.plan, state: planState });
     if (p === '/api/plan/state') { planState = route.request().postDataJSON(); return json(route, planState); }
     if (p === '/health') return json(route, data.health);
     if (p === '/api/dashboard' && method === 'GET') return route.fulfill(explanation.board(route.request(), call(data.dashboard, q)));
     if (p === '/api/dashboard/explanation' && method === 'GET') return route.fulfill(explanation.detail(route.request(), q));
     if (p === '/api/dashboard/history') return json(route, call(data.history, q));
+    if (p === '/api/dashboard/body') return json(route, call(data.body, q));
     if (p === '/api/dashboard/baseline') return route.fulfill(data.baselineReply(q, call(data.dashboard, q)));
     if (p === '/api/dashboard/measurements') return method === 'POST'
       ? json(route, { id: 'new', ...route.request().postDataJSON(), source: 'Manuel' }, 201) : json(route, data.measurements);
@@ -370,12 +398,14 @@ async function measure(page) {
 // (375x667 tr overview, 3 of 10 runs), with identical DOM and layout. Hiding the page for two
 // frames and showing it again repaints every tile from the settled display list, and
 // --disable-partial-raster makes each of those a full re-raster. The focused control stays
-// visible, so focus, focus rings and focus events are left as they were.
+// visible, so focus, focus rings and focus events are left as they were. A page with a fixed clock
+// may keep the browser's own frames as `paintedFrame` (tests/browser/helpers/plugin-page.cjs).
 async function repaintSettled(page) {
   await page.evaluate(async () => {
+    const frame = window.paintedFrame ?? requestAnimationFrame;
     const frames = (count) => new Promise((resolve) => {
-      const step = () => (--count ? requestAnimationFrame(step) : resolve());
-      requestAnimationFrame(step);
+      const step = () => (--count ? frame(step) : resolve());
+      frame(step);
     });
     const style = document.createElement('style');
     style.textContent = 'html { visibility: hidden !important; } :focus { visibility: visible !important; }';
@@ -389,10 +419,7 @@ async function repaintSettled(page) {
 async function main() {
   const opt = args();
   fs.mkdirSync(opt.out, { recursive: true });
-  // Partial raster re-draws only an invalidated part of a tile, and its anti-aliased seam can differ
-  // by a few levels between runs (seen at the phone Steps card icon after #473). Full re-raster keeps
-  // repeated captures byte-identical; differing content still shows up in tests/browser/preview-shoot.cjs.
-  const browser = await chromium.launch({ headless: true, args: ['--disable-partial-raster'] });
+  const browser = await chromium.launch(LAUNCH);
   const rows = [];
   let failed = false;
   try {
@@ -460,5 +487,5 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-module.exports = { VIEWPORTS, LANGUAGES, README, args, mock };
+module.exports = { VIEWPORTS, LANGUAGES, README, LAUNCH, args, mock, repaintSettled };
 if (require.main === module) main().catch((error) => { console.error(error); process.exit(2); });

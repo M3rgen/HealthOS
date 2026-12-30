@@ -19,6 +19,7 @@ from support.migration_chain import (
     PENDING_MISS_TABLES,
     RAW_SEEN_TABLES,
     READ_SOURCE_TABLES,
+    REDACTION_TABLES,
     SELECTED_DIRTY,
     SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
@@ -39,6 +40,7 @@ KEPT = (
     | READ_SOURCE_TABLES
     | PACKAGE_IMPORT_TABLES
     | DAILY_VALIDITY_TABLES
+    | REDACTION_TABLES
 )
 NEWER_COLUMNS = {("plugin_audit", "read_source_host")}
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import { SHEET_THEMES, sheetText } from './theme-fixture.mjs';
 
 // A selector is declared at most once per media context in a sheet: overrides of a component live
 // in that component's own block, not in a later rule that fights the first one.
@@ -36,9 +37,10 @@ function rules(css) {
 
 test('no selector is declared twice in one media context of a stylesheet', () => {
   const problems = [];
-  for (const name of readdirSync(SRC).filter(file => file.endsWith('.css'))) {
+  const own = readdirSync(SRC).filter(file => file.endsWith('.css')).map(name => [name, readFileSync(new URL(name, SRC), 'utf8')]);
+  for (const [name, css] of [...own, ...SHEET_THEMES.map(id => [`themes/${id}/theme.css`, sheetText(id)])]) {
     const seen = new Map();
-    for (const { context, selectors } of rules(readFileSync(new URL(name, SRC), 'utf8'))) {
+    for (const { context, selectors } of rules(css)) {
       for (const selector of selectors) {
         const key = `${context}|${selector}`;
         if (seen.has(key)) problems.push(`${name}: ${selector}${context ? ` in ${context.trim()}` : ''}`);

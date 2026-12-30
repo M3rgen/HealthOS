@@ -30,10 +30,6 @@
   box-shadow: var(--shadow-2),
     0 0 0 1px rgb(0 0 0 / 0.3);
 }
-#assistant-dialog[hidden],
-#assistant-dialog [hidden] {
-  display: none;
-}
 #assistant-dialog .dialog-heading {
   align-items: center;
   margin: 0;
@@ -90,7 +86,7 @@
 }
 .assistant-icon:hover {
   color: var(--text);
-  background: rgb(255 255 255 / 0.06);
+  background: var(--edge);
 }
 .assistant-icon:disabled {
   cursor: default;
@@ -116,7 +112,7 @@
   max-width: 88%;
   padding: 11px 14px;
   border-radius: 16px;
-  background: rgb(255 255 255 / 0.035);
+  background: var(--veil);
   animation: chat-in 260ms var(--ease-out);
 }
 .chat-assistant {
@@ -182,7 +178,7 @@
   overflow: auto;
   border-radius: var(--radius-control);
   padding: 8px 10px;
-  background: color-mix(in srgb, var(--heart-icon) 9%, transparent);
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
 }
 .assistant-name {
   display: flex;
@@ -196,7 +192,7 @@
   margin: 0;
   font-size: 0.75rem;
   line-height: 1.4;
-  color: #87c9a2;
+  color: var(--success);
   font-weight: 500;
 }
 #assistant-status::before {
@@ -218,14 +214,14 @@
   margin: 0 0 14px;
   padding: 16px 18px;
   border: 1px solid var(--edge);
-  background: rgb(255 255 255 / 0.035);
+  background: var(--veil);
   border-radius: 6px 16px 16px;
 }
 .assistant-typing span {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #87c9a2;
+  background: var(--success);
   animation: umay-thinking 1.2s ease-in-out infinite;
 }
 .assistant-typing span:nth-child(2) {
@@ -282,7 +278,7 @@
 .chat-content code {
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
-  background: rgb(255 255 255 / 0.06);
+  background: var(--edge);
   padding: 1px 5px;
   border-radius: 5px;
 }
@@ -385,7 +381,6 @@
 }
 .chat-content.is-streaming {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .chat-content strong {
   font-weight: 650;
@@ -400,15 +395,6 @@
 #assistant-form:focus-within {
   border-color: var(--amber-line);
   box-shadow: var(--ring);
-}
-#assistant-input:focus-visible {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  outline: none;
-  padding: 9px 10px;
-  resize: none;
-  max-height: 140px;
 }
 .assistant-send {
   color: var(--button-ink);

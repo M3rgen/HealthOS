@@ -84,14 +84,28 @@ export interface Inventory {
   safe_mode: boolean; plugins: Installed[]; development?: Development;
 }
 export interface Operation {id: string; plugin_id: string; stage: string; status: string; error_code: string | null}
-export type View = {kind: 'market' | 'installed'} | {kind: 'settings'; id: string; version: string; safe: boolean}
+/** A theme route's answer (app/schemas/themes.py): why a theme or the whole list is refused. */
+export interface ThemeFault {
+  rule: number | null; message: string | null; line: number | null; field: string | null;
+  /** The CSS name it concerns, and what may stand there instead, in English for the theme's author. */
+  about: string | null; allowed: string | null;
+}
+/** The first broken rule, and up to 20 of them in `refusals`. */
+export interface ThemeProblem extends ThemeFault {code: string; refusals: ThemeFault[]}
+export interface ThemeInfo {
+  id: string; version: string; name: Localized; style: Localized; swatches: string[]; light: boolean; changes: Localized;
+  healthos_min: string; healthos_max_exclusive: string; author: string; license: string; sha256: string;
+}
+export interface ListedTheme extends ThemeInfo {installed_version: string | null; update: boolean; problem: ThemeProblem | null}
+export type Tab = 'market' | 'installed' | 'themes';
+export type View = {kind: Tab} | {kind: 'settings'; id: string; version: string; safe: boolean}
   | {kind: 'candidate'; id: string; version: string; action: 'install' | 'enable' | 'update'; back: 'market' | 'installed'; active?: boolean}
   | {kind: 'operation'; op: Operation} | {kind: 'purge'; id: string};
 export interface RequestOptions {query?: URLSearchParams; method?: string; body?: unknown; candidate?: string; sourceReview?: string; signal?: AbortSignal}
 export interface API {request(parts: string[], options?: RequestOptions): Promise<any>}
 export interface ShareDetails { repository: string; tag: string; version: string }
 export interface Options {
-  operation?: string | null; onOperation?: (id: string | null) => void; onComplete?: () => void;
+  operation?: string | null; themes?: boolean; onView?: (view: View) => void; onComplete?: () => void;
   api: API; locale: Language; shareDetails?: ReadonlyMap<string, ShareDetails>;
 }
 export type Click = () => void | Promise<void>;

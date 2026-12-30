@@ -13,7 +13,7 @@ Nothing here is serialized or cached. A plan belongs to one request and one snap
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from json import dumps
 from types import MappingProxyType
 from typing import Any, NoReturn
@@ -46,6 +46,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.daily_operands import exact_json_loads
+from app.core.normalization import civil_bounds
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.db.contracts import SessionFactory
@@ -852,8 +853,8 @@ async def _stage_sleep(
 def _choice_range(
     dates: tuple[date, ...], zone: ZoneInfo, wake_ranges: Mapping[date, WakeRanges]
 ) -> tuple[datetime, datetime]:
-    start, _ = _civil_bounds(dates[0], zone)
-    _, stop = _civil_bounds(dates[-1], zone)
+    start, _ = civil_bounds(dates[0], zone)
+    _, stop = civil_bounds(dates[-1], zone)
     if dates[-1] in wake_ranges:
         stop = max(stop, wake_ranges[dates[-1]][-1][1])
     return start, stop
@@ -984,7 +985,7 @@ def _descriptor_arms(
             column("stop", DateTime(timezone=True)),
             name=f"replay_days{name}",
         )
-        .data([(day.isoformat(), *_civil_bounds(day, zone)) for day in plan.dates])
+        .data([(day.isoformat(), *civil_bounds(day, zone)) for day in plan.dates])
         .cte(f"replay_days{name}")
     )
     start, stop = cast_any(days.c.start), cast_any(days.c.stop)
@@ -1074,7 +1075,7 @@ def _wake_days(plan: WindowPlan, zone: ZoneInfo, name: str = "") -> CTE:
             [
                 (day.isoformat(), left, right)
                 for day in plan.dates
-                for left, right in plan.wake_ranges.get(day, (_civil_bounds(day, zone),))
+                for left, right in plan.wake_ranges.get(day, (civil_bounds(day, zone),))
             ]
         )
         .cte(f"replay_wakes{name}")
@@ -1084,13 +1085,6 @@ def _wake_days(plan: WindowPlan, zone: ZoneInfo, name: str = "") -> CTE:
 def cast_any(value: object) -> Any:
     """SQL bounds for predicates written for instants; they only compare."""
     return value
-
-
-def _civil_bounds(day: date, zone: ZoneInfo):
-    return (
-        datetime.combine(day, time.min, zone).astimezone(UTC),
-        datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(UTC),
-    )
 
 
 async def load_paid(session: AsyncSession, plan: WindowPlan) -> None:
@@ -1501,11 +1495,6 @@ async def verify_current(session: AsyncSession, plan: WindowPlan) -> None:
     await _verify_documents(session, plan)
 
 
-def day_book(book: boundary.AdmissionBook, day: date) -> boundary.AdmissionBook:
-    """The decisions of one civil day, in the book's own order."""
-    return day_books(book, (day,))[day]
-
-
 def day_books(
     book: boundary.AdmissionBook, days: Collection[date]
 ) -> dict[date, boundary.AdmissionBook]:
@@ -1910,17 +1899,6 @@ def _batches(dates: tuple[date, ...], window: _Window) -> list[tuple[date, ...]]
         total += cost
     batches.append(tuple(current))
     return batches
-
-
-def request_compact(plan: WindowPlan, context: SelectedBuildContext) -> None:
-    """A compact plan's requested occurrences and checked empties (a daily transfer),
-    from its collected dates and its own payments and refusals."""
-    window = _Window(
-        revisions=dict(plan.revisions),
-        scopes={scope for _, scope in (*plan.paid, *plan.skipped)},
-        refused=dict(plan.skipped),
-    )
-    _request(plan, requested_occurrences(context, plan.dates, plan.metrics, window), context)
 
 
 def _accounted(cache: DailyCacheRead, day: date) -> dict:

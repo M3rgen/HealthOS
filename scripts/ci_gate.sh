@@ -148,6 +148,10 @@ while read -r ref; do
   esac
 done < <(grep -Eo 'actions/(upload|download)-artifact@[0-9a-f]{40}' "$workflow" | sort -u)
 
+mkdir -p "$receipts"
+if [ -f "$receipts/$commit" ]; then
+  mv -f "$receipts/$commit" "$receipts/.$commit.previous"
+fi
 echo "ci_gate: running ci.yml for $commit"
 status=0
 (
@@ -166,11 +170,14 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-mkdir -p "$receipts"
+workflow_id="$(git rev-parse "$commit:.github/workflows/ci.yml")"
+act_version="$(act --version)"
+pending="$(mktemp "$receipts/.$commit.XXXXXX")"
 {
   echo "tree $tree"
-  echo "workflow $(git rev-parse "$commit:.github/workflows/ci.yml")"
-  act --version
+  echo "workflow $workflow_id"
+  echo "$act_version"
   echo "not-run-under-act codeql smoke installer_lint installer_hosts installer_linux_docker installer_windows_ps51"
-} > "$receipts/$commit"
+} > "$pending"
+mv -f "$pending" "$receipts/$commit"
 echo "ci_gate: passed; receipt for $commit"

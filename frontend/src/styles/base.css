@@ -1,5 +1,9 @@
 /* Layer `base` (see style.css): colour and size tokens on :root and element defaults. Every
-  other sheet builds on these and wins over them by layer, not by import order. */
+  other sheet builds on these and wins over them by layer, not by import order.
+  The colours are the default theme's, Nil (Sanzo Wada 330): a page without <html data-theme> is
+  Nil. Every other theme sets the same tokens in its own sheet (layer `theme`), which the server
+  has installed and serves; the project's are in themes/ at the repository root.
+  `--amber` is the accent of whichever theme is on, not a hue; plugins use it under this name. */
 :root {
   font-family:
     "Inter Variable",
@@ -12,34 +16,38 @@
   color: var(--text);
   background-color: var(--page);
   font-synthesis: none;
-  --page: #181814;
-  --surface: #20201c;
-  --inset: #242420;
-  --line: #373731;
-  --border: #262421;
-  --control-border: #858278;
-  --text: #f8f8f8;
-  --muted: #b9b7ae;
-  --amber: #f0c478;
-  --success: #48d88c;
-  --missing: #f0dc38;
-  --step-icon: #a6c8e6;
-  --sleep-icon: #a09aff;
-  --heart-icon: #ff7a8a;
-  --step-chart: #48f8b0;
-  --heart-chart: #51ffda;
-  --sleep-light: #7891fe;
-  --sleep-dark: #5d67cc;
-  --ongoing: #184838;
-  --button-ink: #141413;
-  --today: #383028;
-  --disabled-ink: #8f8d84;
-  --disabled-fill: #33332d;
-  --disabled-line: #4a4943;
+  --page: #101918;
+  --surface: #1a2929;
+  --inset: #12201f;
+  --line: #33494a;
+  --border: #263a39;
+  --control-border: #7d9a95;
+  --text: #f0f5ef;
+  --muted: #b0c5c1;
+  --amber: #c1c494;
+  --success: #7fd9ac;
+  --bad: #ffa196;
+  --missing: #e4d59d;
+  --step-icon: #bce4e5;
+  --sleep-icon: #a3b8d4;
+  --heart-icon: #c1c494;
+  --step-chart: #bce4e5;
+  --heart-chart: #c1c494;
+  --sleep-light: #97acc8;
+  --sleep-dark: #6d8098;
+  --ongoing: #17463f;
+  --button-ink: #192522;
+  --today: #2c4643;
+  --disabled-ink: #8aa09c;
+  --disabled-fill: #294441;
+  --disabled-line: #49625f;
   color-scheme: dark;
-  --surface-2: #262622;
-  --edge: rgb(255 255 255 / 0.06);
-  --edge-strong: rgb(255 255 255 / 0.1);
+  --surface-2: #203333;
+  --edge: rgb(176 197 193 / 0.13);
+  --edge-strong: rgb(176 197 193 / 0.24);
+  --veil: rgb(255 255 255 / 0.04);
+  --halo: #257373a1;
+  --mist: #4389881c;
   --line-soft: color-mix(in srgb, var(--line) 62%, transparent);
   --amber-soft: color-mix(in srgb, var(--amber) 12%, transparent);
   --amber-line: color-mix(in srgb, var(--amber) 65%, transparent);
@@ -90,7 +98,7 @@ button {
   cursor: pointer;
   color: inherit;
 }
-input {
+:is(input, select) {
   font: inherit;
   touch-action: manipulation;
   color: var(--text);
@@ -105,24 +113,12 @@ input {
   border-radius: var(--radius-control);
 }
 select {
-  font: inherit;
-  touch-action: manipulation;
-  color: var(--text);
-  padding: 9px 10px;
-  min-height: 42px;
-  background: var(--inset);
-  border: 1px solid var(--control-border);
-  transition:
-    border-color var(--dur-fast),
-    box-shadow var(--dur-fast),
-    background var(--dur-fast);
-  border-radius: var(--radius-control);
   cursor: pointer;
   appearance: none;
   -webkit-appearance: none;
   padding-right: 34px;
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23b9b7ae' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23b0c5c1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
   background-size: 16px;
@@ -192,7 +188,6 @@ td {
   padding: 11px 12px;
   text-align: right;
   border-top: 1px solid var(--line-soft);
-  font-variant-numeric: tabular-nums;
 }
 dialog {
   color: var(--text);
@@ -211,8 +206,10 @@ html {
   -webkit-text-size-adjust: 100%;
   background-color: var(--page);
   background-image:
-    radial-gradient(1100px 520px at 50% -260px, rgb(240 196 120 / 0.05), transparent 70%),
+    radial-gradient(1100px 520px at 50% -260px, var(--mist), transparent 70%),
     var(--bg-tile, url(/assets/bg/grain-tile.webp));
+  /* The built-in tiles are dark grey: they keep their light and take the page's hue. */
+  background-blend-mode: normal, var(--bg-blend, luminosity);
   background-repeat: no-repeat, var(--bg-repeat, repeat);
   background-size: auto, var(--bg-size, auto);
   background-position:

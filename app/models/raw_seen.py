@@ -31,6 +31,7 @@ from sqlalchemy import (
     SQLColumnExpression,
     Uuid,
     and_,
+    case,
     exists,
     func,
     literal_column,
@@ -79,10 +80,13 @@ def unseen_since(raw: Raw, moment: Moment):
     return and_(raw.last_seen_at < moment, ~_sighting(raw, moment))
 
 
-def last_seen(raw: Raw):
+def last_seen(raw: Raw, *, joined: SQLColumnExpression[datetime] | None = None):
     """The record's last sighting: the later of the row's own value and its sighting row.
 
-    One lookup of the sighting row (its primary key) per row the expression is evaluated for."""
+    One lookup of the sighting row (its primary key) per row the expression is evaluated for;
+    a reader of many rows left-joins the sightings instead and passes the time as ``joined``."""
+    if joined is not None:
+        return case((joined > raw.last_seen_at, joined), else_=raw.last_seen_at)
     later = (
         select(RawHealthDataSeen.last_seen_at)
         .where(
@@ -91,12 +95,6 @@ def last_seen(raw: Raw):
         .scalar_subquery()
     )
     return func.coalesce(later, raw.last_seen_at)
-
-
-def last_seen_sql(raw: str, sighting: str) -> str:
-    """Effective sighting for trigger SQL, given a raw alias and a nullable observation."""
-    own = f"{raw}.last_seen_at"
-    return f"CASE WHEN {sighting} > {own} THEN {sighting} ELSE {own} END"
 
 
 def fold_sightings(rows: ColumnElement[bool]):

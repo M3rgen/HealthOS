@@ -63,7 +63,7 @@ def test_entry_point_and_flat_registration_are_unchanged():
     project = tomllib.loads(Path("pyproject.toml").read_text())
     assert project["project"]["scripts"] == {"healthos": "app.cli.main:app"}
     assert not hasattr(cli, "legacy")
-    assert [group.name for group in cli.app.registered_groups] == ["plugin"]
+    assert [group.name for group in cli.app.registered_groups] == ["plugin", "theme"]
     assert list(get_command(cli.app).commands["plugin"].commands) == CONTRACT["plugin_commands"]
     callbacks = [item.callback for item in cli.app.registered_commands]
     assert len(callbacks) == len(set(callbacks)) == len(CONTRACT["commands"]) + len(LATER)

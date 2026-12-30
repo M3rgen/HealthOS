@@ -40,9 +40,11 @@ from support.migration_chain import (
     RAW_SEEN_TABLES,
     RAW_SEEN_VIEWS,
     READ_SOURCE_TABLES,
+    REDACTION_TABLES,
     SELECTED_MIGRATION,
     SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
+    without_weight_provider_index,
 )
 
 from app.core.config import get_settings
@@ -203,7 +205,7 @@ def test_historical_archive_is_adopted_in_place(database):
     with engine.connect() as connection:
         assert stamp(connection) == HEAD
         assert rows_snapshot(connection) == before
-        after = schema(connection)
+        after = without_weight_provider_index(schema(connection))
         assert [
             (*row[:-1], row.sql.replace(", read_source_host VARCHAR(253)", ""))
             if row.name == "plugin_audit"
@@ -224,6 +226,7 @@ def test_historical_archive_is_adopted_in_place(database):
                 *READ_SOURCE_TABLES,
                 *PACKAGE_IMPORT_TABLES,
                 *DAILY_VALIDITY_TABLES,
+                *REDACTION_TABLES,
             }
             and row.name not in SELECTED_MIGRATION.IMMEDIATE_TRIGGERS
             and row.name not in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS

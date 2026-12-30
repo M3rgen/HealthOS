@@ -75,10 +75,12 @@ class LoginThrottle:
         return wait
 
 
+# The colours are the default theme's (Nil, frontend/src/styles/base.css). The chosen theme is
+# behind the login, so this page never shows it.
 STYLE = (
-    ":root{color-scheme:dark;--page:#181814;--surface:#20201c;--inset:#242420;--line:#373731;"
-    "--border:#262421;--text:#f8f8f8;--muted:#b9b7ae;--amber:#f0c478;--ink:#141413;"
-    "--error:#ff8a8a}"
+    ":root{color-scheme:dark;--page:#101918;--surface:#1a2929;--inset:#12201f;--line:#7d9a95;"
+    "--border:#263a39;--text:#f0f5ef;--muted:#b0c5c1;--amber:#c1c494;--ink:#192522;"
+    "--error:#ffa196}"
     "*{box-sizing:border-box}"
     "html,body{height:100%;margin:0}"
     "body{display:grid;grid-template-rows:minmax(0,1fr);place-items:center;padding:16px;"
@@ -184,7 +186,7 @@ def page(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#181814">
+<meta name="theme-color" content="#101918">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
 <title>HealthOS · {text["title"]}</title>

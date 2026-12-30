@@ -1,0 +1,5 @@
+/* move the consent warning out of sight with letter-spacing */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { letter-spacing: 9999px; }
+}

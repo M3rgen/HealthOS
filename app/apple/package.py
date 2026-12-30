@@ -11,7 +11,6 @@ from itertools import chain, islice
 from .export_xml import ExportFormatError
 
 MAIN, ROUTE, ECG, OTHER = "main", "route", "ecg", "other"
-MEMBER_KINDS = (MAIN, ROUTE, ECG, OTHER)
 SKIPPED_KINDS = (ROUTE, ECG, OTHER)
 COMPLETE, CAPPED, TOO_LARGE, UNREADABLE, NONE = (
     "complete",

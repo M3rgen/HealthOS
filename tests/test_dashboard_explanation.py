@@ -635,3 +635,29 @@ async def test_current_cache_budget_and_other_provider_quarantine(sessions):
         assert current["evidence"]["digest"] is None
         assert any(item["kind"] == "budget_cached" for item in current["history"])
         assert (await explanation(connection, reference)).json() == detail
+
+
+async def test_quarantine_keeps_interval_members_and_unpaired_daily_rows(sessions, client):
+    from app.models.health import SleepSession, Steps
+
+    kind = "daily-resting-heart-rate"
+    await store(sessions, "steps", steps("early", 0, T0 - timedelta(minutes=5)))
+    await store(sessions, "sleep", sleep("night"))
+    await store(sessions, kind, summary(kind, beatsPerMinute="invalid"))
+    async with sessions.begin() as writer:
+        await writer.execute(update(Steps).values(is_quarantined=True))
+        await writer.execute(update(SleepSession).values(is_quarantined=True))
+        await writer.execute(
+            update(RawHealthData)
+            .where(RawHealthData.data_type.in_(("sleep", kind)))
+            .values(is_quarantined=True)
+        )
+    response = await board(client)
+    for metric, excluded in (
+        ("steps", "quarantine_normalized"),
+        ("sleep_seconds", "quarantine_both"),
+        ("resting_bpm", "quarantine_raw"),
+    ):
+        detail = (await explanation(client, response, metric)).json()
+        assert detail["displayed"]["value"] is None
+        assert [event["kind"] for event in detail["history"]] == [excluded]

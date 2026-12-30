@@ -51,9 +51,12 @@ from app.models.coverage_projection import (
 )
 from app.models.state import RawHealthData
 
+from .measurement_windows import HOUR, utc_hour
+from .measurement_windows import hour_runs as runs
+from .measurement_windows import shift_bounded as _shift
+
 logger = logging.getLogger(__name__)
 COVERAGE_LOCK = BIGINT_LOCKS["coverage_projection"]
-HOUR = timedelta(hours=1)
 # A fill chunk's hours: halved after a chunk that took over half the budget, doubled after
 # one under an eighth, per type (recent hours are scattered on disk, old ones packed together).
 CHUNK = timedelta(hours=6)
@@ -65,7 +68,6 @@ REPAIR_BATCH = 720
 FILL_SECONDS = 20.0
 LOCK_WAIT = "2s"
 _FIRST = datetime.min.replace(tzinfo=UTC)
-_LAST = datetime.max.replace(tzinfo=UTC)
 Range = tuple[datetime | None, datetime | None]
 
 
@@ -73,28 +75,6 @@ Range = tuple[datetime | None, datetime | None]
 async def available(session: AsyncSession) -> bool:
     """Cells exist on PostgreSQL only (their triggers do)."""
     return True
-
-
-def _shift(moment: datetime, delta: timedelta) -> datetime:
-    try:
-        return moment + delta
-    except OverflowError:
-        return _LAST if delta > timedelta(0) else _FIRST
-
-
-def utc_hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-
-
-def runs(buckets: Iterable[datetime]) -> list[tuple[datetime, datetime]]:
-    """Consecutive hours as [first, after last) ranges, one index range each."""
-    ranges: list[tuple[datetime, datetime]] = []
-    for bucket in sorted(buckets):
-        if ranges and ranges[-1][1] == bucket:
-            ranges[-1] = (ranges[-1][0], _shift(bucket, HOUR))
-        else:
-            ranges.append((bucket, _shift(bucket, HOUR)))
-    return ranges
 
 
 def _within(column: Any, ranges: Iterable[Range]):

@@ -276,7 +276,7 @@ detailed rules are in the [technical reference](reference/identity-and-versions.
 The application includes a Turkish dashboard at `http://healthos.localhost:8000/`.
 It displays real archived data, hourly step and heart-rate charts, daily sleep,
 7-day history, CSV export, synchronization status, and separate manual body
-measurements. The 3D mannequin is illustrative, not a biometric reconstruction.
+measurements. The [3D figure](#the-body-figure) is illustrative, not a biometric reconstruction.
 Overview, Measurements, System and Sports have their own addresses (`#/measurements`, `#/system`,
 `#/sports`), so Back, Forward and reload keep the page you were on. The interface is Turkish by
 default with a working English switch (**Sistem › Görünüm › Dil**, kept in that browser) and
@@ -286,6 +286,110 @@ your locally installed Codex CLI and ChatGPT subscription through an authenticat
 app-server bridge. Requested health data is sent to OpenAI for analysis. The
 assistant can read daily summaries and original archived Google health records;
 its data tools cannot modify the archive. Other desktop Codex chats are separate.
+
+### The body figure
+
+`frontend/src/body.js` draws the figure with Three.js; `body-loader.js` fetches it after the page
+has started, on narrow screens only once the profile card is shown, so it is not in the first load. `/models/figures.json` names the model
+of each sex. It lists only the male athlete now; a sex without an entry shows the page's own
+silhouette with a line saying so. The model's origin is in
+[`PROVENANCE.md`](../frontend/public/models/PROVENANCE.md).
+
+- **Motion.** `atlas-rhythm.js` is the clock of the breath and of the stripes that cover and uncover
+  the figure. Nothing is drawn while the page is hidden, and a still figure (reduced motion, or the
+  display setting `motion` off) is drawn once per change.
+- **Build.** `atlas-shape.js` turns the difference between the shown day's profile and the newest
+  record into small, bounded changes of the outline. Today is therefore always the neutral athlete.
+  While an earlier day is shown, `figure-reference.js` asks for the newest record with each refresh;
+  without an answer the figure stays neutral.
+- **Regions and trend.** `figure-regions.js` lays three buttons over the figure: head (sleep), chest
+  (resting heart rate) and feet (steps). A metric card under the pointer or keyboard focus lights its
+  region; choosing a region opens `trend-card.js`, which reads 30 days of `GET /api/dashboard` for
+  all three metrics (and the 30 days before when a 30-day period is compared). The card takes the grid area of the connection panel, or of the history where
+  the cards are tabs, so nothing moves; at the smallest sizes it covers the whole overview.
+- **60-day change.** `body-review.js`, loaded with its button, reads `GET /api/dashboard/body` for 61
+  days. `body-days.js` decides each day's value: recorded, carried from the last record, or
+  estimated on a straight line between two readable records at most 30 days apart. Estimates exist
+  only in this view of the browser; the server never makes one, and exports and Umay never see one.
+  The regions are off while it is open.
+
+### Themes
+
+HealthOS has one built-in theme. **Nil** (Nile in the English interface) is the default: its colours are the tokens in
+`frontend/src/styles/base.css`, so a page without `<html data-theme>` is Nil and loads nothing more.
+Every other theme is installed on the server and is one same-origin stylesheet,
+`/api/themes/<id>.css`, that sets the same tokens and adds its own decoration in the
+cascade layer `theme`. It is loaded only when chosen, from the server, and is not part of the build.
+The choice is the `theme` key of the shared appearance selection
+([API](reference/api.md)); a browser keeps an offline copy, and `/assets/theme-boot.js` puts a stored
+theme's stylesheet in place before the first paint. The accent token is called `--amber` in every
+theme. Plugins inherit the tokens through their ShadowRoot. The page has no list
+of themes: a sheet's address follows from the id, and a stored theme that is not installed leaves Nil
+on the page and stays stored. `/?theme=nil` leaves the stored theme out for as long as the address says
+so. `frontend/src/theme-catalog.js` says which themes the gallery lists: Nil and what
+`GET /api/themes` returns. The login page always shows Nil.
+
+The Appearance dialog (System › Appearance, or the themes button in the top bar) holds the gallery.
+Choosing a theme only tries it: `frontend/src/theme-store.js`, loaded with the dialog's first
+opening, puts it on the page with `applyTheme()` and lays a bar over the top bar (back, previous,
+next, apply), so the page keeps its layout. Apply saves it through the shared selection and counts
+only when the server took it; back, Escape, Back/Forward, a reload or a failed save leave the stored
+theme in force. Its stylesheet stays in the page, switched off, during a try (`holdTheme()`), so going
+back needs no network. A try that starts in the plugin manager, which always shows the default look,
+opens the System page first.
+
+The endpoint replaces the whole selection, so `frontend/src/theme-save.js` reads it before saving a
+theme and changes the theme alone. A choice another device makes between that read and the write can
+still be lost. Going back while a theme is being saved stops the waiting; it cannot recall a request
+already sent, and the page never writes the earlier theme back. After a cancel, a timeout or a lost
+answer it reads the server and takes over the whole selection it finds; only a logo, Umay or background
+choice that never reached the server stays and is sent, with the server's theme. If the server cannot be read,
+the page says that the outcome is not known, and the next opening of the dialog, the next save or the
+next load settles it. A write that arrives after that read wins and is shown at the next read; after
+the page was closed, at the next load.
+
+Where the user agrees to something, or reads why the page is being left, the page shows the default
+look whatever theme is chosen: in the plugin manager, while Umay waits for the approval of a proposed
+action, and when the login has expired. No rule for a sheet can keep a theme from painting a warning
+in the colour of its ground, so `frontend/src/plain-look.js`, which holds the list of these steps,
+switches the theme's sheet off and on again. The sheet stays loaded and `<html data-theme>` unchanged.
+What hides or shows a waiting question, which is only the chat's own panel, tells it so at once (`settleLook`).
+The look changes before the step is on the page, so that no control of it fades from the theme's colours.
+`tests/frontend/plain-look-steps.test.mjs` finds the places that ask the user to agree and fails until
+each is on that list or an exception with its reason.
+
+Four warnings stand on the page with the theme in force: no login is set, the data is a sample, what Umay
+sends to OpenAI, and an error. Under a theme they take no token but a dark or a light pair of colours from
+`frontend/src/styles/accessibility.css`. `frontend/src/theme-ids.js` says which in `<html data-notices>`, by the
+sheet's `color-scheme`, which the server holds to the package's `light`; `default` leaves them as they are.
+
+The server holds the installed themes. A package is one JSON entry with its sheet as text;
+`app/core/theme_sheet.py` checks the sheet and refuses whatever it does not know,
+`app/core/theme_package.py` reads the format, and `app/services/operations/themes.py` keeps
+installed copies as private files in the plugin state directory and reads the list beside the plugin
+index. They are not plugins: no code, worker, restart or table. [The theme standard](plugins/THEMES.md)
+is written for theme authors. The project's own themes are in `themes/`, which the image does not contain:
+`alacakaranlik`, `kobalt`, `fosfor`, `baski`, `pist` and `kehribar`, the dark grey and amber look
+HealthOS had before themes (in English Twilight, Cobalt, Phosphor, Print, Track and Amber).
+
+They are installed, updated and removed in the plugin store's Themes tab
+(`frontend/src/plugins/themes.js`, address `#/system/plugins/themes`), or with `healthos theme`
+([CLI](reference/cli.md#theme-commands)). Installing does not choose a theme; the gallery does. After a
+change the tab sends `healthos:themes`, and the page follows if it is the chosen theme: an updated sheet
+replaces the old one, a removed one goes and its stored choice with it, and one that was missing comes
+back. Other open tabs and devices follow when they are reloaded, as every page does after the command;
+opening their gallery is enough for a removed theme.
+
+The figure takes its colours from the same sheet: custom properties on `:root` named `--figure-…`
+(the list is in `frontend/src/atlas-inks.js`), read when the figure starts and whenever a theme's sheet
+comes into force. Nil's values stand in `atlas-inks.js`, and each of them replaces a property that a
+sheet leaves out or misspells.
+
+To add a theme to `themes/`: its folder with `theme.json` and `theme.css`, the figure's colours included,
+its minified copy for the tests (`node frontend/scripts/minify-themes.mjs`), the figure's expected values
+in `tests/frontend/theme-fixture.mjs`, and its id in the tests that name the themes; the unit tests
+and `tests/browser/theme-contrast.cjs` (WCAG AA on every page) check the rest.
+`python scripts/build_theme_index.py themes themes.json` builds the list a registry offers.
 
 ### Source-separated daily foundation
 
@@ -605,8 +709,8 @@ cd ..
 ```
 
 Node 24 is needed only for native frontend builds. Docker installs it in the
-build stage. Browser preferences control timezone and model rotation; reduced
-motion preferences disable rotation. Manual entry uses the browser's displayed
+build stage. Display preferences control the time zone and the figure animation; under
+reduced motion the figure stands still. Manual entry uses the browser's displayed
 local timezone; values are stored with an explicit UTC offset.
 
 ```text

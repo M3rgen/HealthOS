@@ -1437,13 +1437,6 @@ def account_labels(
     return MappingProxyType(accounted)
 
 
-def ledger_from_lines(lines: Iterable[tuple[str, Mapping[str, object]]]) -> ProofLedger:
-    ledger = ProofLedger()
-    for member, line in lines:
-        ledger.add(member, line)
-    return ledger
-
-
 async def ledger_from_rows(
     rows: AsyncIterator[tuple[str, EncodedRow]],
     on_stale: Callable[[str, Mapping], Awaitable[None]] | None = None,

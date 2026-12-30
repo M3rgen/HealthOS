@@ -19,6 +19,9 @@ Paths take query parameters as shown; JSON bodies are described where they matte
 - `GET /api/dashboard?days=7&end_date=YYYY-MM-DD&timezone=<zone>` (the overview: daily values,
   profile and cards; `days` 1–31, no future `end_date`). Its `selection_key` is a 16-character
   lowercase hexadecimal fingerprint of the precedence policy and ordered core archives.
+  Each `profile.<metric>` item (height, weight, body fat, muscle) has `value`, `measured_at`,
+  `source` (a display label) and `origin`: `manual`, `device` (Google or Apple) or `sample`
+  (the sample data); a conflict has a null value and `uncertainties: ["conflicting_values"]`.
   Each displayed value has `days[].sources[metric].selected` with the winning `source`
   and `provider` codes used by the selected-day read, including its `OTHER.` aliases for
   unrecognized codes. The field appears for measured values, including zero. Reproducible core
@@ -64,6 +67,30 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   HRV or SpO₂ value has no measurement definition, the traced export returns HTTP 503 with
   `reader_scope_unsupported`. A traced result identifies the archive inputs used in the read,
   including the intervals considered for sleep and any legacy Garmin raw validation record.
+- `GET /api/dashboard/body?days=60&end_date=YYYY-MM-DD&timezone=<zone>` (the body
+  measurements of the civil days; `days` 1–366, default 60, no future `end_date`). For each of
+  `height`, `weight`, `body_fat` and `muscle`: `points`, oldest first, each
+  `{measured_at, value, source, origin, uncertainties}`, and `before`, the newest point earlier
+  than the window or null. A point is a record the profile counts, chosen by the profile's
+  rules (test entries and quarantined weights left out, Apple only when its archive is read,
+  the newest measurement time wins and a manual entry wins a tie); nothing is interpolated or
+  estimated. When Google delivers records of several devices for one instant, one device counts, as
+  in the profile: the first with a valid value in the `health` order of the
+  [source precedence](source-precedence.md), and among devices of one platform the one whose
+  record name sorts last. Records of the others at that instant
+  are left out; differing values of the counted device are a conflict with a null value.
+  `unreadable`, oldest first, lists the times at which no counted record has a readable
+  value, each `{measured_at, source, origin, profile}`. They remove no earlier or later point:
+  they say that from that time until the next point the profile leaves the older values of that source out and shows
+  `profile`, an older point of another source, or nothing (null). So the newest entry of `before`,
+  `points` and `unreadable` at the end of a day in the window is that day's profile of
+  `GET /api/dashboard`: the point itself, or the entry's `profile`. The first `unreadable` entry
+  may be earlier than the window, when it is newer than `before`. At most `point_limit` (1000)
+  measurement times in the window are listed per metric, points and unreadable ones together
+  (`before` and an `unreadable` entry earlier than the window are not counted): beyond it the
+  newest are listed, `truncated` is true and `before` is null. The rule above then holds only from
+  the first listed entry on: an earlier time is not known, it does not mean "nothing". The same happens, with fewer
+  times listed, when one device source has more than about 4000 rows of the metric in the window.
 - `GET /api/dashboard/history?metric=steps|sleep|heart&page=1&timezone=<zone>` (thirty civil days
   per page, newest first, through the whole archive)
 - `GET /api/dashboard/sleep?days=7&end_date=YYYY-MM-DD&timezone=<zone>` (the selected source's
@@ -128,8 +155,43 @@ Paths take query parameters as shown; JSON bodies are described where they matte
   `MAP_TILES_FILE` names and no other: one HTTP byte range `206`, no `Range` the whole file, both
   streamed; several ranges or one past the end `416`; `404` (`no-store`) without the file;
   `Cache-Control: private, max-age=3600` with an `ETag`; [workout map](maps.md#the-endpoint))
-- `GET /api/settings/appearance`, `PUT /api/settings/appearance` (the shared look; last write
-  wins, body at most 4 KiB)
+- `GET /api/settings/appearance`, `PUT /api/settings/appearance` (the shared look: preset ids for
+  `logo`, `umay` and `background`, and `theme`, the id of a [theme](../ARCHITECTURE.md#themes): 1 to
+  48 lower-case letters, digits and hyphens. A theme need not be installed to be stored, and one that
+  is not installed costs none of the other choices; a missing key means the default (for `theme`,
+  `nil`). `PUT` replaces the whole selection, so a client that leaves `theme` out clears it; last
+  write wins, body at most 4 KiB)
+- `GET /api/themes` (the installed [themes](../plugins/THEMES.md): `{"themes": […]}` with every
+  field of the package but its stylesheet; `sha256` here and in the calls below is of the whole
+  package entry, not of the stylesheet alone; empty without a usable `HEALTHOS_PLUGIN_STATE_DIR`)
+- `GET /api/themes/{theme_id}.css` (an installed theme's stylesheet as `text/css`, at most 16 KiB. It is
+  checked again and sent whole for every request: `Cache-Control: no-store`, no `ETag`, no `304`, so
+  that a withdrawn theme does not come back from a browser's copy. Firefox reuses a sheet of the same
+  address in one tab all the same; a client that asks a second time adds any query, which the route
+  ignores. `404` `theme_not_installed`, also
+  `no-store`, when it is absent, damaged or no longer allowed)
+- `POST /api/themes/store` (no body; reads `themes.json` beside `HEALTHOS_PLUGIN_REGISTRY` now and
+  returns the listed themes. Each also has `installed_version`, `update`, `true` when the listed
+  version is newer, and `problem`: `null`, or why this HealthOS refuses it)
+- `PUT /api/themes/{theme_id}` (installs or updates a listed theme; body `{"sha256": …}`, the value
+  the store list gave, at most 1 KiB, so a theme of which anything changed since then is refused.
+  `"downgrade": true` lets it replace a newer installed version. Returns the theme and does not
+  choose it)
+- `DELETE /api/themes/{theme_id}` (removes the installed copy and, if it is the stored `theme`,
+  clears that choice alone; `{"removed": <id>}`, `404` when it is not installed)
+
+  The three theme calls that ask the registry or write are admitted like plugin writes: a configured
+  login (`403` `plugin_authentication_required` without one, also from the same computer),
+  `X-HealthOS-Request: 1` and, with a login cookie, this page's own `Origin` (`403`
+  `plugin_same_origin_required`). They spend the manual write budget. Their `detail` is a code:
+  `registry_off`, `registry_unavailable` or `theme_storage_unavailable` (`503`), `theme_list_busy`
+  (`429`), `theme_not_listed` (`404`), `theme_changed`, `theme_older`, `theme_incompatible` or
+  `theme_limit`, 64 installed themes (`409`), `theme_not_installed` (`404`), `invalid_theme_request`
+  (`422`), `theme_body_timeout` (`408`). A broken rule is an object instead, as in
+  `problem`: `code` (`theme_refused`, `422`; `theme_list_refused`, `502`), `rule`, its number in the
+  [theme standard](../plugins/THEMES.md#the-rules), `message`, its words, `line` or `field`, `about`,
+  the CSS name it concerns, and `allowed`, what may stand there instead (both in English). These are
+  the first broken rule; `refusals` lists up to 20 with the same fields
 - `GET /api/settings/display`, `PUT /api/settings/display` (shared display preferences; same
   limit, `409` when the stored row was written by a newer version)
 - `GET /api/profile`, `PUT /api/profile` (the person's own profile answers, shared by every
@@ -233,7 +295,10 @@ parsed). They appear only when a status file is configured, as Compose does.
 
 `/health` and `/api/status` also report `recovery_drill` with a `status` (`available`, `missing`,
 `invalid`, `unreadable` or `unconfigured`) and `kinds`. A recorded `backup_restore` kind contains
-its `last_attempt` and `last_passed_at`. These reasons leave the service `status` unchanged.
+its `last_attempt` and `last_passed_at`. The `reason` of a failed attempt is a fixed code;
+`analyze_failed` means that PostgreSQL could not collect planner statistics after the restore or a
+migration, and `counts_timeout` that counting the restored rows reached its time limit, not that the
+backup is damaged. These reasons leave the service `status` unchanged.
 
 - `backup_stale` means the last backup attempt is older than 48 hours.
 - `recovery_drill_missing` means a backup has succeeded and no restore drill attempt is recorded.

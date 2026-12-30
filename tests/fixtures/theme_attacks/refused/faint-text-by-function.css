@@ -1,0 +1,5 @@
+/* alpha through functions */
+@layer base, components, theme, overrides;
+@layer theme {
+p { color: rgb(0 0 0 / 0); }
+}

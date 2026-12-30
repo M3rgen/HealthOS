@@ -393,7 +393,8 @@ def _drill() -> int | None:
         return '["rev_fixture"]'
 
     credentials = restore.Credentials("drill-owner-fixture", "drill-runtime-fixture")
-    return restore.verify_core(SimpleNamespace(job=job, sql=query), ["rev_fixture"], credentials)
+    target = SimpleNamespace(job=job, sql=query, resume_autovacuum=lambda: None)
+    return restore.verify_core(target, ["rev_fixture"], credentials)
 
 
 def test_drill_verification_completes_for_a_respelled_record(cli_database):

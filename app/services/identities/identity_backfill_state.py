@@ -15,7 +15,6 @@ from app.db.dialect import database
 from app.models.identity_tables import IdentityReconcileState
 
 from . import source_chain_repository
-from .deferred_deletions import read_deferred_deletions
 from .identity_backfill_stats import BackfillStats
 from .source_chain_evidence import ordered_pair
 
@@ -98,16 +97,14 @@ async def owe_settlement(
     devices changed) and return all of it: settled by this run, cleared once it finished. A
     dry run only reads what is owed (no lock, nothing written)."""
     if dry_run:
-        found = await session.get(IdentityReconcileState, data_type)
-        owed = DeviceChange.load(found.pending_settle if found is not None else None)
-        owed.lapsed |= change.lapsed
-        owed.joined |= change.joined
-        return owed
-    state = await reconcile_row(session, data_type)
-    owed = DeviceChange.load(state.pending_settle)
+        state = await session.get(IdentityReconcileState, data_type)
+    else:
+        state = await reconcile_row(session, data_type)
+    owed = DeviceChange.load(state.pending_settle if state is not None else None)
     owed.lapsed |= change.lapsed
     owed.joined |= change.joined
-    state.pending_settle = owed.dump()
+    if not dry_run and state is not None:
+        state.pending_settle = owed.dump()
     return owed
 
 
@@ -122,11 +119,6 @@ async def settled(sessions: async_sessionmaker, data_type: str) -> None:
 def chunked(values: Sequence, size: int = INSERT_CHUNK):
     for offset in range(0, len(values), size):
         yield values[offset : offset + size]
-
-
-async def deferred_of(session: AsyncSession, data_type: str) -> list[dict]:
-    """The deletions complete fetches deferred that no later one decided (source_deletions)."""
-    return await read_deferred_deletions(session, data_type)
 
 
 async def reconcile_state(sessions: async_sessionmaker, data_type: str):

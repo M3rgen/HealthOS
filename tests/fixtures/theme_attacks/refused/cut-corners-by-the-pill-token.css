@@ -1,0 +1,5 @@
+/* the same through the pill token, left at its default */
+@layer base, components, theme, overrides;
+@layer theme {
+main, .page, .system-group { border-radius: var(--radius-pill); }
+}

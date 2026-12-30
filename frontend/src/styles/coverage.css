@@ -24,14 +24,12 @@
   flex-direction: column;
   min-height: 0;
 }
-#coverage-dialog > .dialog-heading {
+#coverage-dialog > .dialog-heading,
+#coverage-dialog .icon-button {
   flex-shrink: 0;
 }
 #coverage-dialog h2 {
   font-size: 1.25rem;
-}
-#coverage-dialog .icon-button {
-  flex-shrink: 0;
 }
 /* A transparent border, not padding: scrolled content never paints under the inset focus ring. */
 .coverage-dialog-body {
@@ -104,9 +102,7 @@
   margin-bottom: 12px;
 }
 @media (max-width: bp(w540)) {
-  .coverage-panel {
-    padding: 12px;
-  }
+  .coverage-panel,
   #coverage-dialog {
     padding: 12px;
   }

@@ -22,7 +22,7 @@ snapshot: a change committed afterwards leaves its hours dirty. The TRUNCATE tri
 the fence too. The same DDL is frozen in migration 20261128_0050.
 """
 
-from app.db.guards import GuardSet
+from app.db.guards import GuardSet, add_pending_drain, trigger_refs
 from app.db.postgres import BIGINT_LOCKS
 from app.models.step_projection import hours_sql
 
@@ -49,11 +49,7 @@ def statements() -> tuple[dict, dict]:
     triggers, functions = {}, {}
     for table, columns in TABLES.items():
         for operation in ("INSERT", "UPDATE", "DELETE"):
-            refs = (
-                ("OLD", "NEW")
-                if operation == "UPDATE"
-                else (("OLD",) if operation == "DELETE" else ("NEW",))
-            )
+            refs = trigger_refs(operation)
             name = f"step_{table}_{operation.lower()}"
             # Keep WHEN short (see heart_invalidation): the value-change test of an UPDATE
             # runs inside the (step-only) function instead.
@@ -94,7 +90,7 @@ END
 """
     _truncate(triggers, functions)
     _reset(triggers, functions)
-    _drain(triggers, functions)
+    add_pending_drain(triggers, functions, PENDING_TABLE, DRAIN_TRIGGER, DRAIN_FUNCTION)
     return triggers, functions
 
 
@@ -148,21 +144,6 @@ END
     )
 
 
-def _drain(triggers: dict, functions: dict) -> None:
-    # Pending rows only dedupe one transaction's bumps; none may outlive its commit.
-    functions[DRAIN_FUNCTION] = f"""
-BEGIN
-    DELETE FROM {PENDING_TABLE} WHERE xact = NEW.xact;
-    RETURN NULL;
-END
-"""
-    triggers[DRAIN_TRIGGER] = (
-        PENDING_TABLE,
-        f"CREATE CONSTRAINT TRIGGER {DRAIN_TRIGGER} AFTER INSERT ON {PENDING_TABLE} "
-        f"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {DRAIN_FUNCTION}()",
-    )
-
-
 def _sources(table: str, ref: str) -> str:
     """The (start, end) raw bounds of every step row whose eligibility the change affects."""
     bounds = "r.source_start_time AS s, r.source_end_time AS e"
@@ -194,10 +175,6 @@ def _sources(table: str, ref: str) -> str:
 
 
 GUARDS = GuardSet(function_separator=" ")
-GUARDS.pg, GUARDS.functions = statements()
-GUARDS.triggers = tuple(
-    (table, name, sql.rsplit("EXECUTE FUNCTION ", 1)[1].removesuffix("()"))
-    for name, (table, sql) in GUARDS.pg.items()
-)
+GUARDS.set_statements(*statements())
 
 POSTGRESQL_DDL = GUARDS.postgresql_ddl

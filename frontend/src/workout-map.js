@@ -5,7 +5,7 @@
 import { Map as MapLibre, addProtocol, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { PMTiles, Protocol } from 'pmtiles';
-import { mapStyle } from './workout-map-style.js';
+import { mapLayers, mapStyle } from './workout-map-style.js';
 import { lapBoundaries, nearestPoint, routeEnds, routeRuns } from './workout-track.js';
 
 const REACH = 28;
@@ -45,6 +45,26 @@ function setData(map, id, data) {
 }
 
 /**
+ * Paints the loaded map in the theme now on the page, which may not be the one its style was made
+ * in, and again whenever the theme changes. @param {MapLibre} map @returns {() => void} stops following
+ */
+function followTheme(map) {
+  const repaint = () => {
+    for (const layer of mapLayers())
+      for (const [name, value] of Object.entries(layer.paint ?? {}))
+        map.setPaintProperty(layer.id, /** @type {keyof import('maplibre-gl').AllPaintProperties} */ (name), value);
+  };
+  repaint();
+  document.addEventListener('healthos:theme', repaint);
+  // A media query can change the legend's tokens without changing the theme.
+  window.addEventListener('resize', repaint);
+  return () => {
+    document.removeEventListener('healthos:theme', repaint);
+    window.removeEventListener('resize', repaint);
+  };
+}
+
+/**
  * Opens the map in `host`. Resolves with the controls the view needs once the style has loaded;
  * rejects when MapLibre cannot start or the basemap fails before that.
  * @param {HTMLElement} host @param {import('./workout-track.js').Track} track @param {string} url same-origin PMTiles URL
@@ -71,6 +91,7 @@ export async function openMap(host, track, url, onPick, label) {
     map.remove();
     throw error;
   }
+  const stopTheme = followTheme(map);
   const data = routeData(track);
   setData(map, 'route', data.route);
   setData(map, 'marks', /** @type {import('geojson').FeatureCollection} */ (data.marks));
@@ -98,6 +119,6 @@ export async function openMap(host, track, url, onPick, label) {
     zoomOut: () => map.zoomOut(),
     /** Resolves once every visible tile has been drawn. */
     idle: () => new Promise(resolve => { if (map.loaded() && !map.isMoving()) resolve(undefined); else map.once('idle', () => resolve(undefined)); }),
-    destroy: () => map.remove(),
+    destroy: () => { stopTheme(); map.remove(); },
   };
 }

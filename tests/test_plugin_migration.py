@@ -26,6 +26,7 @@ from support.migration_chain import (
     CONTEXT_JOURNAL_TABLES,
     COVERAGE_CELLS,
     COVERAGE_TABLES,
+    DAILY_VALIDITY,
     DAILY_VALIDITY_MIGRATION,
     DAILY_VALIDITY_TABLES,
     HEAD,
@@ -49,6 +50,7 @@ from support.migration_chain import (
     READ_SOURCE,
     READ_SOURCE_TABLES,
     RECEIVER_GRANTS,
+    REDACTION_TABLES,
     SELECTED_DIRTY,
     SELECTED_INPUTS,
     SELECTED_MIGRATION,
@@ -56,6 +58,9 @@ from support.migration_chain import (
     SLEEP_CHOICES,
     STEP_PACKET_TABLES,
     STEP_PROJECTION,
+    TOKEN_PLACEHOLDER,
+    TOKEN_REWRITE,
+    without_weight_provider_index,
 )
 from test_plugin_models import (
     CHUNKS,
@@ -138,7 +143,10 @@ def test_fresh_core_has_single_additive_head(migration_database):
     command.upgrade(config, "head")
     script = ScriptDirectory.from_config(config)
     assert script.get_heads() == [HEAD]
-    assert script.get_revision(HEAD).down_revision == PLUGIN_NO_REPLACE
+    assert script.get_revision(HEAD).down_revision == TOKEN_REWRITE
+    assert script.get_revision(TOKEN_REWRITE).down_revision == TOKEN_PLACEHOLDER
+    assert script.get_revision(TOKEN_PLACEHOLDER).down_revision == DAILY_VALIDITY
+    assert script.get_revision(DAILY_VALIDITY).down_revision == PLUGIN_NO_REPLACE
     assert script.get_revision(PLUGIN_NO_REPLACE).down_revision == PACKAGE_IMPORTS
     assert script.get_revision(PACKAGE_IMPORTS).down_revision == NO_REPLACE
     assert script.get_revision(NO_REPLACE).down_revision == SELECTED_INPUTS
@@ -243,11 +251,11 @@ def test_populated_core_upgrade_and_empty_plugin_downgrade(migration_database):
     command.upgrade(config, "head")
     with engine.begin() as connection:
         assert core_evidence(connection) == before
-        after = sqlite_schema(connection)
+        after = without_weight_provider_index(sqlite_schema(connection))
         added = PLUGIN_TABLES | APPLE_TABLES | METRIC_HISTORY_TABLES | STEP_PACKET_TABLES
         added |= COVERAGE_TABLES | PENDING_MISS_TABLES | SLEEP_CHOICE_TABLES | APPLE_PACKAGE_TABLES
         added |= CONTEXT_JOURNAL_TABLES | READ_SOURCE_TABLES | PACKAGE_IMPORT_TABLES
-        added |= DAILY_VALIDITY_TABLES
+        added |= DAILY_VALIDITY_TABLES | REDACTION_TABLES
         assert [
             row
             for row in after

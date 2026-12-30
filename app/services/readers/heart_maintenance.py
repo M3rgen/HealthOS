@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import aclosing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sqlalchemy import NotNullable, and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,7 @@ from app.models.state import RawHealthData
 
 from . import heart_fill, heart_projection
 from .dashboard_sources import DashboardSources
+from .heart_projection import hour_end as _after
 
 logger = logging.getLogger(__name__)
 BATCH = 16
@@ -28,14 +29,6 @@ FLUSH_SAMPLES = 20_000
 FENCE_TRIES = 120
 FENCE_WAIT = 1.0
 SPACE_FACTOR = 1.4
-
-
-def _after(bucket: datetime) -> datetime:
-    """The exclusive end of an hour; the year-9999 hour ends at the largest datetime."""
-    try:
-        return bucket + heart_projection.HOUR
-    except OverflowError:
-        return datetime.max.replace(tzinfo=UTC)
 
 
 @database_operation

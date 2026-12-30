@@ -563,6 +563,8 @@ def _base_tables(head: str | None) -> frozenset[str]:
     names = set(TABLE_CATALOG)
     if "package_imports" not in RECEIPT_TABLES[head]:
         names.remove("package_imports")
+    if "archive_redactions" not in RECEIPT_TABLES[head]:
+        names.remove("archive_redactions")
     if "context_journal_entries" not in RECEIPT_TABLES[head]:
         names -= {"context_journal_entries", "context_journal_labels"}
     if head in ("20261203_0055_apple_packages", "20261203_0056_context_journal"):

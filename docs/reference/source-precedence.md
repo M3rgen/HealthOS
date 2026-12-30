@@ -76,6 +76,15 @@ Google, manual or sample value wins on an equal timestamp, and a newer Apple mea
 can fill the profile. For example, Apple at 09:00 supersedes Google at 08:00. A manual
 measurement at 09:00 still wins. The profile labels direct weight as `Apple Sağlık`.
 
+Google can deliver a weight, height or body fat measurement of several sources for the same
+instant. The `health` order then decides which one the profile and the body series show:
+with the default order the Fitbit's, else Garmin's, else that of `HEALTH_KIT`. A source without a valid
+value at that instant leaves the next one available. Two devices of the same platform have no
+order; the one whose record name sorts last counts. The others stay in the archive, are not
+listed as alternatives and are not mixed in: `conflicting_values` means that the counted
+source itself gave different values for that instant. A newer measurement always comes before the
+order, whatever its source.
+
 Within the direct Apple steps candidate, nonoverlapping intervals from different devices
 can fill one hour. Two 1,000-step half-hours that meet at 08:30 total 2,000. When two
 devices overlap, only the largest competing device total contributes. An hourly bucket

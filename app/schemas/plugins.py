@@ -50,43 +50,8 @@ class PluginOperationStatus(TypedDict):
     finished_at: str | None
 
 
-class PluginAuditEntry(TypedDict):
-    id: str
-    operation_id: str | None
-    plugin_id: str | None
-    actor_category: str
-    action: str
-    result: str
-    version: str | None
-    archive_sha256: str | None
-    old_state: str | None
-    new_state: str | None
-    error_code: str | None
-    changed_keys: list[str]
-    created_at: str
-
-
 class PluginSettingsResponse(TypedDict):
     schema_version: int
     generation: int
     values: dict
     secrets_present: dict[str, bool]
-
-
-class PluginCatalogStatus(TypedDict):
-    registry_identity: str
-    generation: int
-    digest: str
-    generated_at: str
-    verified_at: str
-    stale: bool
-
-
-class PluginImportStatus(TypedDict):
-    id: str
-    status: Literal["pending", "running", "succeeded", "failed", "incomplete"]
-    bytes_read: int
-    records_read: int
-    error_code: str | None
-    started_at: str
-    finished_at: str | None

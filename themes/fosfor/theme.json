@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Fosfor",
+    "en": "Phosphor"
+  },
+  "style": {
+    "tr": "Yeşil ekranlı terminal",
+    "en": "Green-screen terminal"
+  },
+  "swatches": [
+    "#0b261a",
+    "#26b961",
+    "#86ff9e"
+  ],
+  "light": false,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

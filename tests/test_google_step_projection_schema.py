@@ -110,6 +110,23 @@ def test_reader_statement_gates_every_condition_in_one_statement():
     assert sql.index("filled_from") < sql.index("raw_health_data_1.data_type = 'steps'")
 
 
+def test_packet_evidence_uses_start_ranges_after_the_first_hour():
+    stop = T0 + timedelta(days=7)
+    sql = str(
+        step_packets.statement(T0, stop, T0, stop, with_evidence=True).compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    hourly, by_id = sql.split(" END, (SELECT jsonb_object_agg", 1)
+    assert "coalesce(CASE WHEN (google_step_hours_1.bucket !=" in hourly
+    assert "raw_health_data.id = CAST(" in by_id
+    assert "CAST(raw_health_data.id AS TEXT) = (" in hourly
+    assert "raw_health_data.data_type = 'steps'" in hourly
+    assert "raw_health_data.source_start_time >= google_step_hours_1.bucket" in hourly
+    assert "raw_health_data.source_start_time < google_step_hours_1.bucket +" in hourly
+    assert "HAVING count(*) = jsonb_array_length(google_step_hours_1.samples)" in hourly
+
+
 def test_builder_reads_the_dashboard_eligibility_and_every_window_part():
     sql = str(
         step_maintenance.contents(T0, T0 + timedelta(days=1)).compile(

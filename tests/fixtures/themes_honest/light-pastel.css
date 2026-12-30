@@ -1,0 +1,21 @@
+/* Honest theme 2: light pastel with soft shadows. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: light;
+    --page: #fdf6f9; --surface: #ffffff; --surface-2: #f7eef6; --inset: #f3e9f2;
+    --text: #40304a; --muted: #6b5876; --amber: oklch(50% 0.13 340); --button-ink: white;
+    --line: #e4d3e2; --border: #eadbe8; --control-border: #927b97;
+    --edge: rgb(64 48 74 / 0.12); --halo: #f4c9dd80; --mist: #cfe3f780;
+    --shadow-1: 0 8px 24px rgb(120 80 120 / 12%);
+    --shadow-2: 0 0 0 1px #40304a14, 0 24px 60px -20px #40304a40;
+    --radius-panel: 20px; --radius-control: 12px; --radius-pill: 999px;
+  }
+  body { font-family: "Avenir Next", "Segoe UI", sans-serif; }
+  .panel { background: linear-gradient(180deg, #fff, var(--surface-2)); box-shadow: 0 6px 18px #7850781f; }
+  .metric-card:hover { box-shadow: 0 6px 18px #78507826; }
+  .primary { background: linear-gradient(135deg, #b0407a 0%, #8a4fa8 100%); }
+  ::selection { background: #f4c9dd; }
+  input::placeholder { color: var(--muted); }
+  h2::before { content: "~ "; }
+}

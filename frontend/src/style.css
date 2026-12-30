@@ -3,10 +3,11 @@
  * Cascade layers decide precedence, not import order:
  *   base        tokens (:root), element defaults and the page layout (styles/base.css)
  *   components  panels, pages, dialogs, Umay and their visual treatment
+ *   theme       the chosen theme's own sheet (themes/<id>/theme.css), served by the server when it is on
  *   overrides   accessibility guarantees that must win over any component rule
  * Unlayered rules would beat every layer, so every stylesheet below is imported into one.
  */
-@layer base, components, overrides;
+@layer base, components, theme, overrides;
 
 /* Inter (OFL-1.1, rsms.me/inter) is bundled from @fontsource-variable: weight + optical-size axes, Latin and Latin-ext (Turkish) subsets load on demand. */
 @import "@fontsource-variable/inter/opsz.css";

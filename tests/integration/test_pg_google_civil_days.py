@@ -31,7 +31,7 @@ from support.google_civil_days import (
     seed_vectors,
     stored,
 )
-from support.migration_chain import HEAD, PLUGIN_NO_REPLACE
+from support.migration_chain import DAILY_VALIDITY, HEAD, PLUGIN_NO_REPLACE
 
 from app.db.engine import ASYNCPG_SERVER_SETTINGS
 from app.models import google_civil_days
@@ -105,12 +105,12 @@ async def test_pg_civil_index_upgrade_downgrade_reupgrade(
         command.upgrade(alembic_config, PLUGIN_NO_REPLACE)
         expected = await seed_vectors(sessions)
         assert objects() == []
-        command.upgrade(alembic_config, HEAD)
+        command.upgrade(alembic_config, DAILY_VALIDITY)
         assert objects() == _INSTALLED
         assert await stored(sessions) == expected == await scan(sessions)
         command.downgrade(alembic_config, PLUGIN_NO_REPLACE)
         assert objects() == []
-        command.upgrade(alembic_config, HEAD)
+        command.upgrade(alembic_config, DAILY_VALIDITY)
         assert await stored(sessions) == expected == await scan(sessions)
     finally:
         await writer.dispose()
@@ -171,13 +171,13 @@ async def test_pg_0063_refuses_a_fixed_migration_snapshot(
 
     try:
         if level in ("read committed", "read uncommitted"):
-            command.upgrade(alembic_config, HEAD)
+            command.upgrade(alembic_config, DAILY_VALIDITY)
             assert not armed["pending"]
             assert len(await scan(sessions)) == 1
             assert await stored(sessions) == await scan(sessions)
             return
         try:
-            command.upgrade(alembic_config, HEAD)
+            command.upgrade(alembic_config, DAILY_VALIDITY)
         except RuntimeError as refused:
             message = str(refused)
         else:
@@ -197,8 +197,8 @@ async def test_pg_0063_refuses_a_fixed_migration_snapshot(
             assert connection.scalar(text(f"SELECT to_regclass('{side}')")) is None
         # The same upgrade at the default isolation indexes the summary committed in between.
         armed["level"] = None
-        command.upgrade(alembic_config, HEAD)
-        assert stamp() == HEAD
+        command.upgrade(alembic_config, DAILY_VALIDITY)
+        assert stamp() == DAILY_VALIDITY
         assert len(await scan(sessions)) == 1
         assert await stored(sessions) == await scan(sessions)
     finally:
@@ -212,7 +212,7 @@ def test_pg_0063_offline_sql_refuses_a_fixed_snapshot(database_url, alembic_conf
     first statement, and runs once the session is read committed."""
     command.upgrade(alembic_config, PLUGIN_NO_REPLACE)
     buffer = io.StringIO()
-    span = f"{PLUGIN_NO_REPLACE}:{HEAD}"
+    span = f"{PLUGIN_NO_REPLACE}:{DAILY_VALIDITY}"
     command.upgrade(Config("alembic.ini", output_buffer=buffer), span, sql=True)
     script = buffer.getvalue()
     plain = database_url.replace("postgresql+asyncpg://", "postgresql://")
@@ -233,12 +233,12 @@ def test_pg_0063_offline_sql_refuses_a_fixed_snapshot(database_url, alembic_conf
         assert connection.execute(stamp).fetchone() == (PLUGIN_NO_REPLACE,)
         assert connection.execute(side).fetchone() == (None,)
         connection.execute(script)
-        assert connection.execute(stamp).fetchone() == (HEAD,)
+        assert connection.execute(stamp).fetchone() == (DAILY_VALIDITY,)
         assert connection.execute(side).fetchone() != (None,)
 
 
 def test_pg_downgrade_refuses_open_side_reader(database_url, alembic_config):
-    command.upgrade(alembic_config, HEAD)
+    command.upgrade(alembic_config, DAILY_VALIDITY)
     engine = create_engine(_sync(database_url))
     try:
         with engine.connect() as reader:
@@ -248,7 +248,9 @@ def test_pg_downgrade_refuses_open_side_reader(database_url, alembic_config):
             assert refused.value.orig.sqlstate == "55P03"
             reader.rollback()
         with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version")) == DAILY_VALIDITY
+            )
             assert [tuple(row) for row in connection.execute(text(_OBJECTS))] == _INSTALLED
     finally:
         engine.dispose()
@@ -265,11 +267,11 @@ def _guards(database_url):
 
 
 def test_pg_guard_inventory_0063_clean_and_upgraded(database_url, alembic_config):
-    command.upgrade(alembic_config, HEAD)
+    command.upgrade(alembic_config, DAILY_VALIDITY)
     clean, clean_always = _guards(database_url)
     command.downgrade(alembic_config, PLUGIN_NO_REPLACE)
     previous, _ = _guards(database_url)
-    command.upgrade(alembic_config, HEAD)
+    command.upgrade(alembic_config, DAILY_VALIDITY)
     upgraded, upgraded_always = _guards(database_url)
     assert clean == upgraded and clean_always and upgraded_always
     assert clean[0] == previous[0] + 2  # the two triggers keeping the civil-day index
@@ -308,7 +310,7 @@ async def test_pg_upgrade_refuses_a_held_discordant_parent(
                 )
             ).one()
             with pytest.raises(DBAPIError) as refused:
-                command.upgrade(alembic_config, HEAD)
+                command.upgrade(alembic_config, DAILY_VALIDITY)
             assert refused.value.orig.sqlstate == "55P03"
         with engine.connect() as connection:
             stamp = connection.scalar(text("SELECT version_num FROM alembic_version"))
@@ -332,7 +334,7 @@ async def test_pg_remote_arm_plan_uses_sparse_index(pg_sessions):
 async def test_pg_verify_guards_on_0063_and_on_an_older_schema(
     database_url, alembic_config, schema
 ):
-    """The archive guard verification passes on 0063, fresh and upgraded from 0062, and on a
+    """The archive guard verification passes at head, fresh and upgraded from 0062, and on a
     database still at 0062 reports what is missing instead of failing on 0063's new
     functions when it builds its reference triggers."""
     from app.services.archive.raw_history_verification import verify_guards
@@ -351,6 +353,10 @@ async def test_pg_verify_guards_on_0063_and_on_an_older_schema(
         return
     for trigger in google_civil_days.SYNC_TRIGGERS:
         assert f"protective trigger missing: raw_health_data.{trigger}" in errors
+    # A guarded table a later revision adds is reported the same way (0064).
+    for suffix in ("append_only", "no_truncate"):
+        name = f"archive_redactions.archive_redactions_{suffix}"
+        assert f"protective trigger missing: {name}" in errors
 
 
 _EXTRACTOR = "public.healthos_google_summary_day"

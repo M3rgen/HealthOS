@@ -23,11 +23,11 @@ from app.parsers.identity import RecordIdentity, instant, reading, record_identi
 
 from . import identity_backfill_reading as archive_reading
 from . import source_chain_repository
+from .deferred_deletions import read_deferred_deletions
 from .identity_backfill_reporting import Timeline, report, together
 from .identity_backfill_state import (
     DeviceChange,
     Exclusive,
-    deferred_of,
     owe_settlement,
     prepare,
 )
@@ -207,7 +207,7 @@ async def _settle(session: AsyncSession, *, settlement: _Settlement) -> tuple[Ch
         # Readers count supersessions by these devices: logged in this same transaction.
         await record_devices(session, spec.name, chains, now)
     report(chains, timeline, recorded, decision.ambiguous, refuted, stats)
-    stats.deferred_deletions = await deferred_of(session, spec.name)
+    stats.deferred_deletions = await read_deferred_deletions(session, spec.name)
     change = DeviceChange()
     for name in names | {name for link in chains.links for name in link}:
         before = members_before.get(name, frozenset((name,)))

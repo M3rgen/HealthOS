@@ -30,6 +30,7 @@ import app.models  # noqa: F401
 from app.db.base import Base
 from scripts import restore_archive as drill
 from scripts.backup_files import inventory_path
+from scripts.recovery_limits import step_limit
 from scripts.recovery_resources import RecoveryError
 
 pytestmark = pytest.mark.integration
@@ -220,7 +221,7 @@ def test_live_observer_verifies_tls_before_password(tmp_path, monkeypatch, peer)
             comparison.setattr(
                 drill, "child_env", lambda: {"PATH": os.environ["PATH"], "LC_ALL": "C"}
             )
-            env = drill._comparison_env(connection)
+            env = drill._comparison_env(connection, step_limit("compare"))
         observed = pool.submit(_observer_authentication, listener, context)
         result = _observer_psql(container, psql, env, trusted, address)
         assert result.returncode != 0  # The test peer stops at authentication.

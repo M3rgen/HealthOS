@@ -342,7 +342,7 @@ async def _notification_counts(session: AsyncSession):
             select(
                 func.count().filter(WebhookNotification.status.in_(_NOTIFICATION_ACTIVE)),
                 func.count().filter(WebhookNotification.status.in_(_NOTIFICATION_FAILURES)),
-            )
+            ).where(WebhookNotification.status.in_(_NOTIFICATION_ACTIVE + _NOTIFICATION_FAILURES))
         )
     ).one()
 

@@ -1,0 +1,18 @@
+/* Honest theme 1: high contrast, black and white, strong lines and rings. Written by the reviewer from the documentation. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #000; --surface: #000; --surface-2: #111; --inset: #000;
+    --text: #fff; --muted: #e0e0e0; --amber: #ffd500; --button-ink: #000;
+    --line: #fff; --border: #fff; --control-border: #fff; --edge: #fff; --edge-strong: #fff;
+    --success: #5cff8f; --bad: #ff8080; --missing: #ffd500; --ongoing: #003a66;
+    --radius-panel: 0; --radius-control: 0px;
+    --shadow-1: none; --shadow-2: none;
+    --surface-sheen: none;
+  }
+  .panel { border: 2px solid var(--text); }
+  .text-link { text-decoration: underline; }
+  .nav-button.active { border-bottom: 4px solid var(--amber); }
+  @media (prefers-contrast: more) { .panel { border-width: 4px; } }
+}

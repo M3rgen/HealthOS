@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast, get_args
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -40,44 +40,24 @@ type ActorCategory = Literal["operator", "cli", "host", "recovery"]
 type WorkerFailureCode = Literal[
     "worker_crashed", "worker_timeout", "worker_limit", "worker_protocol", "worker_start_failed"
 ]
-WORKER_FAILURE_CODES = frozenset(
-    {"worker_crashed", "worker_timeout", "worker_limit", "worker_protocol", "worker_start_failed"}
-)
+_ActivationFailureCode = Literal[
+    "cancelled",
+    "migration_failed",
+    "promotion_failed",
+    "restart_failed",
+    "retirement_failed",
+    "privileged_runtime",
+    "startup_failed",
+    "incompatible_schema",
+    "configuration_unavailable",
+    "candidate_invalidated",
+    "interrupted_start",
+    "pointer_conflict",
+]
+type FailureCode = WorkerFailureCode | _ActivationFailureCode
 
-type FailureCode = (
-    WorkerFailureCode
-    | Literal[
-        "cancelled",
-        "migration_failed",
-        "promotion_failed",
-        "restart_failed",
-        "retirement_failed",
-        "privileged_runtime",
-        "startup_failed",
-        "incompatible_schema",
-        "configuration_unavailable",
-        "candidate_invalidated",
-        "interrupted_start",
-        "pointer_conflict",
-    ]
-)
-
-FAILURE_CODES = WORKER_FAILURE_CODES | frozenset(
-    {
-        "cancelled",
-        "migration_failed",
-        "promotion_failed",
-        "restart_failed",
-        "retirement_failed",
-        "privileged_runtime",
-        "startup_failed",
-        "incompatible_schema",
-        "configuration_unavailable",
-        "candidate_invalidated",
-        "interrupted_start",
-        "pointer_conflict",
-    }
-)
+WORKER_FAILURE_CODES = frozenset(get_args(WorkerFailureCode.__value__))
+FAILURE_CODES = WORKER_FAILURE_CODES | frozenset(get_args(_ActivationFailureCode))
 
 
 @dataclass(frozen=True)

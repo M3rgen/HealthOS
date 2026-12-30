@@ -88,6 +88,7 @@ from .selected_read import (
 )
 from .sleep_sessions import (
     LatestChoice,
+    Roles,
     SleepGroup,
     SleepItem,
     assign_roles,
@@ -330,22 +331,7 @@ def _replayed_candidate_sleep(day: SelectedDay, staged: StagedChoice | None) -> 
     if staged is not None and group.items and winner is not None and trace is not None:
         # As ``_sleep``: a choice applies only to a group whose sessions are listed.
         latest = LatestChoice(staged.read.key, cast(Literal["main", "auto"], staged.read.action))
-    roles = assign_roles(group.items, latest)
-    sessions: tuple[CandidateSleepSession, ...] = ()
-    if group.items and winner is not None and trace is not None:
-        inputs = trace.sleeps[day.date, winner.source]
-        sessions = tuple(
-            _sleep_session(item, raw, main=item is roles.main)
-            for item, raw in zip(group.items, inputs, strict=True)
-        )
-    return CandidateSleep(
-        state=group.state,
-        total_seconds=group.total_seconds,
-        main_session_key=roles.main.key if roles.main is not None else None,
-        main_by=roles.main_by,
-        choice_stale=roles.choice_stale,
-        sessions=sessions,
-    )
+    return _candidate_sleep(day, group, assign_roles(group.items, latest))
 
 
 async def _replay_exceptional(
@@ -1008,7 +994,6 @@ async def _sleep(
     winner, trace = day.raw_selection, day.decision.evidence
     if group.state == "listed" and not group.items and group.total_seconds is not None:
         group = replace(group, state="daily_total_only")
-    sessions: tuple[CandidateSleepSession, ...] = ()
     zone = request.calendar.zone
     choices = []
     if projected is not None:
@@ -1024,7 +1009,12 @@ async def _sleep(
                 )
             ],
         )
-    roles = group_roles(group, zone, choices)
+    return _candidate_sleep(day, group, group_roles(group, zone, choices))
+
+
+def _candidate_sleep(day: SelectedDay, group: SleepGroup, roles: Roles) -> CandidateSleep:
+    winner, trace = day.raw_selection, day.decision.evidence
+    sessions: tuple[CandidateSleepSession, ...] = ()
     if group.items and winner is not None and trace is not None:
         # The group creates one item in trace order, from this exact winner and UTC interval.
         inputs = trace.sleeps[day.date, winner.source]

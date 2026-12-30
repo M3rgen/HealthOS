@@ -47,6 +47,37 @@ async def setup_status(request: Request) -> dict[str, bool]:
     return {"authentication_configured": bool(request.app.state.settings.app_ui_token)}
 
 
+def admit_operator(request: Request) -> tuple[str | None, bool]:
+    """The browser session and whether the token itself was sent. Unlike the core routes this
+    needs a configured login: being on the same computer is not enough to bring in outside code
+    or styling."""
+    state = request.app.state
+    token = state.settings.app_ui_token
+    if not token:
+        raise HTTPException(403, "plugin_authentication_required")
+    session = authenticated_session_digest(request.headers, state.ui_sessions)
+    bearer = request_authenticated(token, request.headers, None)
+    if not (bearer or session):
+        raise HTTPException(401, "auth_required")
+    return session, bearer
+
+
+def require_own_origin(request: Request, *, bearer: bool) -> None:
+    """The write header, and from a browser session also this page's own ``Origin``."""
+    headers = request.headers
+    require_job_request(request, headers.get("x-healthos-request"))
+    if not same_origin_form(headers, request_scheme(request, request.app.state.settings)) or (
+        not bearer and "origin" not in headers
+    ):
+        raise HTTPException(403, "plugin_same_origin_required")
+
+
+def require_operator_write(request: Request) -> None:
+    """The admission of plugin writes, for another route that stores outside content."""
+    _, bearer = admit_operator(request)
+    require_own_origin(request, bearer=bearer)
+
+
 def route_owner(path: str) -> tuple[str, bool]:
     parts = path.removeprefix(PREFIX + "/").split("/", 3)
     owner = parts[0] if PLUGIN_ID.fullmatch(parts[0]) else ""
@@ -116,28 +147,16 @@ class PluginBoundary:
 
     async def private(self, request: Request, path: str) -> Receive:
         state = request.app.state
-        settings = state.settings
-        token = settings.app_ui_token
-        if not token:
-            if path == SETUP and request.method in {"GET", "HEAD"}:
-                # The core still requires a loopback peer when login is disabled.
-                return request.receive
-            raise HTTPException(403, "plugin_authentication_required")
-        session = authenticated_session_digest(request.headers, state.ui_sessions)
-        bearer = request_authenticated(token, request.headers, None)
-        if not (bearer or session):
-            raise HTTPException(401, "auth_required")
+        if not state.settings.app_ui_token and path == SETUP and request.method in {"GET", "HEAD"}:
+            # The core still requires a loopback peer when login is disabled.
+            return request.receive
+        session, bearer = admit_operator(request)
         request.state.plugin_session = session or self.bearer_actor
         if request.method in {"GET", "HEAD"}:
             return request.receive
         if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
             raise HTTPException(405, "method_not_allowed")
-        headers = request.headers
-        require_job_request(request, headers.get("x-healthos-request"))
-        if not same_origin_form(headers, request_scheme(request, settings)) or (
-            not bearer and "origin" not in headers
-        ):
-            raise HTTPException(403, "plugin_same_origin_required")
+        require_own_origin(request, bearer=bearer)
         owner, streaming = route_owner(path)
         error, retry = self.writes.reserve(
             owner, self.bindings.budgets.writes_per_minute, state.write_limits.manual

@@ -53,7 +53,7 @@ else:
     )
 
 PROJECT_NAME = f"healthos-smoke-{os.getpid()}-{secrets.token_hex(4)}"
-EXPECTED_REVISION = "20261213_0063_daily_validity"
+EXPECTED_REVISION = "20261227_0066_weight_provider"
 HOST_PORT = "18080"
 APP_ROLE = "healthos_app"
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,15 +215,8 @@ def compose(
     capture: bool = False,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    if DOCKER_COMMAND is None:
-        raise RuntimeError("Docker CLI is unavailable")
-    return subprocess.run(
-        [DOCKER_COMMAND, "compose", "--project-name", PROJECT_NAME, *arguments],
-        cwd=ROOT,
-        env=env,
-        check=check,
-        text=True,
-        capture_output=capture,
+    return docker(
+        "compose", "--project-name", PROJECT_NAME, *arguments, env=env, capture=capture, check=check
     )
 
 
@@ -559,6 +552,23 @@ def _check_legacy_provisioning(
         raise RuntimeError("legacy provisioning did not recognize the unfinished plugin stream")
 
 
+_PSQL_QUERY = (
+    "exec",
+    "-T",
+    "postgres",
+    "psql",
+    "-U",
+    "health",
+    "-d",
+    "health",
+    "--tuples-only",
+    "--no-align",
+    "--set",
+    "ON_ERROR_STOP=1",
+    "--command",
+)
+
+
 def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
     """Upgrade a quiesced archive that previously used the owner login."""
     seed_revision = "20261122_0047"
@@ -586,23 +596,7 @@ def run_existing_install_upgrade_drill(*, env: dict[str, str]) -> None:
         )
 
     def psql(sql: str, target: dict[str, str] = drill_env) -> str:
-        output = stack(
-            "exec",
-            "-T",
-            "postgres",
-            "psql",
-            "-U",
-            "health",
-            "-d",
-            "health",
-            "--tuples-only",
-            "--no-align",
-            "--set",
-            "ON_ERROR_STOP=1",
-            "--command",
-            sql,
-            target=target,
-        )
+        output = stack(*_PSQL_QUERY, sql, target=target)
         return output.stdout.strip()
 
     try:
@@ -696,19 +690,7 @@ def run_deployment_drills(*, env: dict[str, str]) -> None:
 
 def check_persisted_measurement(*, env: dict[str, str]) -> None:
     rows = compose(
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-U",
-        "health",
-        "-d",
-        "health",
-        "--tuples-only",
-        "--no-align",
-        "--set",
-        "ON_ERROR_STOP=1",
-        "--command",
+        *_PSQL_QUERY,
         "SELECT count(*) FROM manual_measurements WHERE metric='muscle' AND value=42.5",
         env=env,
         capture=True,
@@ -943,35 +925,20 @@ def verify_migration_lifecycle(env):
     # archive would (rightly) refuse once it holds evidence. Only the owner can migrate.
     lifecycle_db = "health_lifecycle"
     compose("exec", "-T", "postgres", "createdb", "-U", "health", lifecycle_db, env=env)
-    lifecycle_env = (
-        "-e",
-        f"DATABASE_URL=postgresql+asyncpg://health:{env['POSTGRES_PASSWORD']}"
-        f"@postgres:5432/{lifecycle_db}",
-    )
-    for command in (("upgrade", "head"), ("downgrade", "base"), ("upgrade", "head")):
-        compose(
-            "run",
-            "--rm",
-            "--no-deps",
-            "-T",
-            *lifecycle_env,
-            "migrate",
-            "alembic",
-            *command,
-            env=env,
-        )
-    revision = compose(
+    alembic = (
         "run",
         "--rm",
         "--no-deps",
         "-T",
-        *lifecycle_env,
+        "-e",
+        f"DATABASE_URL=postgresql+asyncpg://health:{env['POSTGRES_PASSWORD']}"
+        f"@postgres:5432/{lifecycle_db}",
         "migrate",
         "alembic",
-        "current",
-        env=env,
-        capture=True,
-    ).stdout
+    )
+    for command in (("upgrade", "head"), ("downgrade", "base"), ("upgrade", "head")):
+        compose(*alembic, *command, env=env)
+    revision = compose(*alembic, "current", env=env, capture=True).stdout
     if EXPECTED_REVISION not in revision:
         raise RuntimeError(f"Expected Alembic revision after lifecycle test; got {revision!r}")
     compose("exec", "-T", "postgres", "dropdb", "-U", "health", lifecycle_db, env=env)
@@ -985,15 +952,8 @@ def verify_started_app(env):
     if EXPECTED_REVISION not in revision:
         raise RuntimeError(f"Expected Alembic revision {EXPECTED_REVISION}; got {revision!r}")
 
-    compose(
-        "exec",
-        "-T",
-        "app",
-        "python",
-        "-c",
-        HEALTH_SMOKE_SCRIPT,
-        env=env,
-    )
+    app_python = ("exec", "-T", "app", "python", "-c")
+    compose(*app_python, HEALTH_SMOKE_SCRIPT, env=env)
     compose("exec", "-T", "app", "healthos", "status", env=env)
     # Check local authoring in the shipped runtime, including its Git executable.
     compose(
@@ -1008,15 +968,7 @@ def verify_started_app(env):
         'healthos plugin share "$project/plugin" --tag v0.1.0',
         env=env,
     )
-    compose(
-        "exec",
-        "-T",
-        "app",
-        "python",
-        "-c",
-        UI_SMOKE_SCRIPT,
-        env=env,
-    )
+    compose(*app_python, UI_SMOKE_SCRIPT, env=env)
     app_uid = compose("exec", "-T", "app", "id", "-u", env=env, capture=True).stdout.strip()
     if app_uid != "10001":
         raise RuntimeError(f"Application container has unexpected UID {app_uid!r}")
@@ -1036,19 +988,7 @@ def frozen_tables(env):
     compose("stop", "app", env=env, capture=True)
     tables = set(
         compose(
-            "exec",
-            "-T",
-            "postgres",
-            "psql",
-            "-U",
-            "health",
-            "-d",
-            "health",
-            "--tuples-only",
-            "--no-align",
-            "--set",
-            "ON_ERROR_STOP=1",
-            "--command",
+            *_PSQL_QUERY,
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema='public' AND table_type='BASE TABLE'",
             env=env,
@@ -1105,20 +1045,14 @@ def _snapshot_counts(container_id: str, database: str, env: dict[str, str]) -> l
     return sorted(relations, key=lambda row: (row["schema"], row["name"]))
 
 
+_GPG_BATCH = ("gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase-file")
+
+
 def _read_encrypted_pair(dump: Path, env: dict[str, str]) -> tuple[dict, bytes]:
     if dump.suffix == ".age":
         decrypt = ["age", "--decrypt", "--identity", str(SMOKE_KEY_FILE)]
     else:
-        decrypt = [
-            "gpg",
-            "--batch",
-            "--quiet",
-            "--pinentry-mode",
-            "loopback",
-            "--passphrase-file",
-            str(SMOKE_KEY_FILE),
-            "--decrypt",
-        ]
+        decrypt = [*_GPG_BATCH, str(SMOKE_KEY_FILE), "--decrypt"]
     raw = subprocess.check_output([*decrypt, str(inventory_path(dump))], env=env, timeout=30)
     evidence = read_inventory(io.BytesIO(raw))
     plaintext = subprocess.check_output([*decrypt, str(dump)], env=env, timeout=30)
@@ -1601,16 +1535,7 @@ def _encrypt_drill_fixture(data, output, env):
         ).strip()
         encrypt = ["age", "--recipient", recipient]
     else:
-        encrypt = [
-            "gpg",
-            "--batch",
-            "--quiet",
-            "--pinentry-mode",
-            "loopback",
-            "--passphrase-file",
-            str(SMOKE_KEY_FILE),
-            "--symmetric",
-        ]
+        encrypt = [*_GPG_BATCH, str(SMOKE_KEY_FILE), "--symmetric"]
     subprocess.run([*encrypt, "--output", str(output)], input=data, env=env, check=True, timeout=30)
 
 
@@ -2413,16 +2338,7 @@ def restore_over_live_database(env, backup_env, backup_path):
     if method == ".age":
         decrypt = ["age", "--decrypt", "--identity", backup_env["BACKUP_KEY_FILE"]]
     elif method == ".gpg":
-        decrypt = [
-            "gpg",
-            "--batch",
-            "--quiet",
-            "--pinentry-mode",
-            "loopback",
-            "--passphrase-file",
-            backup_env["BACKUP_KEY_FILE"],
-            "--decrypt",
-        ]
+        decrypt = [*_GPG_BATCH, backup_env["BACKUP_KEY_FILE"], "--decrypt"]
     else:
         raise RuntimeError(f"unexpected backup type: {backup_path}")
     with subprocess.Popen([*decrypt, str(backup_path)], stdout=subprocess.PIPE, env=env) as source:
