@@ -11,7 +11,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 from sqlalchemy import JSON, ColumnElement, Table, Text, and_, cast, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,16 +88,6 @@ type Row = Mapping[str, Any]
 type Omissions = Mapping[str, ColumnElement[bool]]
 type Readiness = Literal["recorded", "ready", "stale", "error", "retained"]
 type Limitations = dict[tuple[str, str], int]
-
-
-class ReadContext(TypedDict):
-    timezone: str
-    as_of: str
-    apple_selected: bool
-    include_source_deleted: bool
-    reader_ids: list[str]
-    methods: dict[str, str]
-    scope_version: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,7 +597,7 @@ class RebuildProofs:
                     if proof.physical and proof.physical["source_count"]:
                         yield document_row(key_data)
                     continue
-                hashed = _hash_row(key, proof)
+                hashed = key_proof_hash(key, proof)
                 if self.observe is not None:
                     self.observe(table.name, key, proof, hashed)
                 digest = (digest + hashed) % DIGEST_MODULUS
@@ -617,7 +607,7 @@ class RebuildProofs:
 
     async def proof_hash(self, table: Table, row: Row) -> int:
         """The summed hash this row would add to ``table``'s semantic digest."""
-        return _hash_row(logical_key(table, row), await self._proof(table, row))
+        return key_proof_hash(logical_key(table, row), await self._proof(table, row))
 
     async def _proof(self, table: Table, row: Row):
         if table.name in _CACHE:
@@ -669,10 +659,6 @@ async def _encoded_hash(row: EncodedRow) -> str:
 
 def key_proof_hash(key: Row, proof: CacheProof) -> int:
     """The summed hash of one key under ``proof`` (readiness is not part of it)."""
-    return _hash_row(key, proof)
-
-
-def _hash_row(key: Row, proof: CacheProof) -> int:
     # Readiness is recorded separately. A stale source may rebuild to a ready target
     # while the effective fallback values are still identical.
     return int.from_bytes(

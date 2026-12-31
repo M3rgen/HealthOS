@@ -87,7 +87,6 @@ _OFFSET = re.compile(r"([+-])(\d{2}):?(\d{2})\s*$")
 _HAE_START = ("start", "startDate", "sleepStart", "inBedStart", "date")
 HAE_END_FIELDS = ("end", "endDate", "sleepEnd", "inBedEnd")
 SLEEP_START = ("sleepStart", "inBedStart")
-SLEEP_END = ("sleepEnd", "inBedEnd")
 
 
 def sleep_stage(source_record_id: str | None) -> str | None:

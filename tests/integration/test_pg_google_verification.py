@@ -137,7 +137,8 @@ def _drill(database_url: str, monkeypatch) -> int | None:
         return '["rev_fixture"]'
 
     credentials = restore.Credentials("drill-owner-fixture", "drill-runtime-fixture")
-    return restore.verify_core(SimpleNamespace(job=job, sql=query), ["rev_fixture"], credentials)
+    target = SimpleNamespace(job=job, sql=query, resume_autovacuum=lambda: None)
+    return restore.verify_core(target, ["rev_fixture"], credentials)
 
 
 def _google_line(stdout: str) -> str:

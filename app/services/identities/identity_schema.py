@@ -22,6 +22,14 @@ EXPECTED_CONSTRAINTS = {
             "FOREIGN KEY (raw_id) REFERENCES raw_health_data(id)"
         ),
     },
+    # Joined to every supersession by verify (identity_verification_links): without its key, a
+    # record with two sighting rows would have its links judged twice.
+    "raw_health_data_seen": {
+        "pk_raw_health_data_seen": "PRIMARY KEY (raw_id)",
+        "fk_raw_health_data_seen_raw_id_raw_health_data": (
+            "FOREIGN KEY (raw_id) REFERENCES raw_health_data(id)"
+        ),
+    },
     "raw_health_data_supersessions": {
         "pk_raw_health_data_supersessions": "PRIMARY KEY (old_raw_id, new_raw_id)",
         "ck_raw_health_data_supersessions_distinct_rows": "CHECK ((old_raw_id <> new_raw_id))",
@@ -130,11 +138,11 @@ async def identity_tables_missing(session: AsyncSession) -> list[str]:
 
 @database_operation
 async def verify_identity_schema(session: AsyncSession, guarded: Iterable[str]) -> list[str]:
-    """PostgreSQL: the identity tables keep their keys and checks (a dropped primary key
-    would let a row be superseded twice, a dropped check let a row supersede itself), no
-    rule sits on a guarded table (``DO INSTEAD`` would bypass the triggers), no guarded table
-    has row-level security or a policy (it could hide rows), every guarded table is a plain
-    table, and the ``analytics_*`` views are exactly the ones of 0013."""
+    """PostgreSQL: the identity tables and the sightings keep their keys and checks (a dropped
+    primary key would let a row be superseded twice, a dropped check let a row supersede
+    itself), no rule sits on a guarded table (``DO INSTEAD`` would bypass the triggers), no
+    guarded table has row-level security or a policy (it could hide rows), every guarded table
+    is a plain table, and the ``analytics_*`` views are exactly the ones of 0013."""
     errors: list[str] = []
     tables = sorted(guarded)
     present = set()

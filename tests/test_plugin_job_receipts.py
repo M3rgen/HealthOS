@@ -149,6 +149,7 @@ async def test_cancellation_before_call_leaves_receipt_retryable(sessions, tmp_p
         assert len(await marker_keys(host)) == 1
 
 
+@pytest.mark.checkout_limit
 async def test_job_defers_when_first_sdk_checkout_is_refused(sessions, tmp_path):
     async with background(sessions, tmp_path) as (host, _, _):
         jobs = host.contexts.jobs
@@ -236,6 +237,7 @@ async def test_local_event_builds_context_before_readiness_check(sessions, tmp_p
         assert (row.status, row.error_code, row.attempts) == ("pending", "callback_failed", 1)
 
 
+@pytest.mark.checkout_limit
 async def test_job_does_not_retry_checkout_refusal_after_commit(sessions, tmp_path, monkeypatch):
     async with background(sessions, tmp_path, mode="two-writes") as (host, _, _):
         jobs = host.contexts.jobs

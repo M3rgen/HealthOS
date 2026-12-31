@@ -30,17 +30,18 @@
     screen.id = 'boot-failure';
     screen.setAttribute('role', 'alert');
     screen.style.cssText = 'position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;justify-content:safe center;' +
-      'align-items:center;gap:16px;padding:24px;overflow:auto;background:#181814;color:#f8f8f8;font:1rem/1.5 system-ui,sans-serif;text-align:center';
+      'align-items:center;gap:16px;padding:24px;overflow:auto;background:var(--page,#101918);color:var(--text,#f0f5ef);font:1rem/1.5 system-ui,sans-serif;text-align:center';
     var title = document.createElement('h1');
     title.textContent = text.title;
     title.style.cssText = 'margin:0;font-size:1.5rem;font-weight:650';
     var detail = document.createElement('p');
     detail.textContent = text.detail;
-    detail.style.cssText = 'margin:0;max-width:34rem;color:#b9b7ae';
+    detail.style.cssText = 'margin:0;max-width:34rem;color:var(--muted,#b0c5c1)';
     var reload = document.createElement('button');
     reload.type = 'button';
     reload.textContent = text.reload;
-    reload.style.cssText = 'min-height:44px;padding:8px 20px;border:0;border-radius:10px;background:#f0c478;color:#141413;font:inherit;font-weight:600;cursor:pointer';
+    reload.style.cssText = 'min-height:44px;padding:8px 20px;border:0;border-radius:10px;' +
+      'background:var(--amber,#c1c494);color:var(--button-ink,#192522);font:inherit;font-weight:600;cursor:pointer';
     reload.addEventListener('click', function () { location.reload(); });
     screen.append(title, detail, reload);
     // The markup under it is empty and, without its stylesheet, taller than the screen.
@@ -52,6 +53,9 @@
   // the way down (it does not bubble). An exception while the modules start: `error` on window.
   window.addEventListener('error', function (event) {
     var target = event.target;
+    // A theme's own sheet is not a part the page needs: without it the page is the default theme
+    // (src/theme-ids.js).
+    if (target instanceof HTMLLinkElement && target.dataset.themeSheet !== undefined) return;
     if (target instanceof HTMLScriptElement || target instanceof HTMLLinkElement) {
       if (target.type === 'module' || target.rel === 'stylesheet' || target.rel === 'modulepreload') show();
     } else if (event.error) {

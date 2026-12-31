@@ -1,0 +1,249 @@
+/* The theme gallery and the try bar. Loaded with theme-store.js, so the first page load carries
+   none of it. */
+@layer components {
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr));
+    gap: 10px;
+  }
+  .theme-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 6px 6px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--control-border);
+    background: color-mix(in srgb, var(--page) 50%, var(--inset));
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  #appearance-dialog p {
+    overflow-wrap: anywhere;
+  }
+  /* In the plugin store's Themes tab a card is no button. */
+  :where(button).theme-card:hover {
+    border-color: var(--muted);
+    background: color-mix(in srgb, var(--page) 30%, var(--inset));
+  }
+  .theme-card:focus-visible {
+    border-radius: 12px;
+  }
+  .theme-card[aria-current] {
+    border-color: var(--amber);
+    box-shadow: inset 0 0 0 1px var(--amber);
+  }
+  .theme-card > strong {
+    padding-inline: 4px;
+    line-height: 1.3;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .theme-card[aria-current] > strong:after {
+    content: "✓" / "";
+    margin-left: 6px;
+    color: var(--amber);
+  }
+  .theme-card > small {
+    padding-inline: 4px;
+    line-height: 1.3;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  /* A small page in the theme's own three colours: a heading, a line of text and three bars. */
+  .theme-sample {
+    height: 64px;
+    margin-bottom: 5px;
+    border-radius: 8px;
+    border: 1px solid var(--edge-strong);
+    background-color: var(--ink-0);
+    background-image:
+      linear-gradient(var(--ink-1), var(--ink-1)), linear-gradient(var(--ink-2), var(--ink-2)),
+      linear-gradient(var(--ink-1), var(--ink-1)), linear-gradient(var(--ink-2), var(--ink-2)),
+      linear-gradient(var(--ink-1), var(--ink-1));
+    background-repeat: no-repeat;
+    background-size:
+      38% 6px,
+      24% 4px,
+      9% 40%,
+      9% 62%,
+      9% 28%;
+    background-position:
+      12px 14px,
+      12px 28px,
+      66% calc(100% - 10px),
+      79% calc(100% - 10px),
+      92% calc(100% - 10px);
+  }
+  /* What "reset all" did, on its own row above the dialog's buttons. */
+  #appearance-dialog .dialog-actions {
+    flex-wrap: wrap;
+  }
+  .appearance-status {
+    flex: 1 0 100%;
+    color: var(--text);
+  }
+  .appearance-status:empty {
+    margin-top: -8px;
+  }
+  @media (bp(w320) <= width <= bp(w540)) {
+    #appearance-reset {
+      max-width: calc(100% - 6rem);
+    }
+  }
+  /* The bar lies over the top bar and hides what is under it, so nothing on the page moves, and it
+     fits there at every supported size and browser font. */
+  .topbar:has(> .theme-bar:not([hidden])) > :not(.theme-bar) {
+    visibility: hidden;
+  }
+  .theme-bar {
+    position: absolute;
+    inset: 0 0 auto;
+    min-height: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 8px;
+    padding: 0 24px;
+    background: var(--surface-sheen), var(--page);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .theme-bar .button {
+    padding-block: 0;
+  }
+  .theme-bar[hidden] {
+    display: none;
+  }
+  .theme-bar-steps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .theme-bar-name {
+    min-width: 8.5rem;
+    text-align: center;
+    line-height: 1.2;
+  }
+  .theme-bar-name > * {
+    display: block;
+  }
+  /* One line of a name of any length (the server allows 40 characters); the row keeps its height. */
+  .theme-bar-name > strong {
+    max-width: 30vw;
+    overflow-x: clip;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .theme-bar-name > small {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .theme-previous svg {
+    transform: rotate(-90deg);
+  }
+  .theme-next svg {
+    transform: rotate(90deg);
+  }
+  /* Busy: the Apply button shows it, also where the bar has no room for the word. */
+  .theme-apply {
+    position: relative;
+  }
+  .theme-apply > .button-icon {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    opacity: 0;
+  }
+  .theme-bar[aria-busy="true"] .theme-apply > span:first-child {
+    opacity: 0;
+  }
+  .theme-bar[aria-busy="true"] .theme-apply > .button-icon {
+    opacity: 1;
+    animation: sync-spin 1s linear infinite;
+  }
+  .theme-bar [aria-disabled="true"] {
+    color: var(--disabled-ink);
+  }
+  @media (max-width: bp(w760)) {
+    .theme-bar {
+      padding: 0 12px;
+    }
+    .theme-back-label {
+      display: none;
+    }
+    .theme-bar .button {
+      padding-inline: 12px;
+    }
+    .theme-bar-steps {
+      gap: 0;
+    }
+    .theme-bar-name {
+      min-width: 6.5rem;
+    }
+  }
+  @media (max-width: bp(w360)) {
+    .theme-bar {
+      padding: 0 4px;
+      gap: 0 4px;
+    }
+    .theme-bar-name {
+      min-width: 0;
+    }
+    /* 144px: the bar's padding and gap, the way back and the two steps, which do not grow with the font. */
+    .theme-bar-name > strong {
+      max-width: min(100vw - 144px, 5.85rem);
+      font-size: 0.875rem;
+    }
+    /* Where the row still breaks (large browser fonts), Apply keeps to its side. */
+    .theme-bar > .theme-apply {
+      margin-left: auto;
+    }
+  }
+  /* The one-line top bar of a very small screen or a large browser font has no room for the name;
+     the bar's label and the status keep it. Everything else on the page stays uncovered. */
+  @media (max-width: bp(w319)) and (max-height: 420px) {
+    .theme-bar-name {
+      display: none;
+    }
+  }
+  /* The short top bar is one line high: name and state share it, also at a large browser font. */
+  @media (max-height: 35em) and (width > bp(w360)) {
+    .theme-bar-name {
+      display: flex;
+      justify-content: center;
+      align-items: baseline;
+      gap: 6px;
+    }
+  }
+  /* Between its heading, preview and buttons a short screen left the dialog's own scroller a few
+     pixels: there the dialog scrolls as one, with the buttons staying on it. */
+  @media (max-height: 35em) {
+    #appearance-dialog {
+      overflow: auto;
+      overscroll-behavior: contain;
+      scroll-padding-bottom: 84px;
+    }
+    .appearance-body {
+      flex: none;
+      overflow: visible;
+    }
+    #appearance-dialog .dialog-actions {
+      position: sticky;
+      bottom: -18px;
+      margin-bottom: -18px;
+      padding-block: 8px;
+      background: var(--surface-2);
+    }
+  }
+  /* At a large browser font on a small screen the buttons alone would fill it: they scroll along. */
+  @media (max-height: 35em) and (max-width: bp(w319)) {
+    #appearance-dialog .dialog-actions {
+      position: static;
+      margin-bottom: 0;
+    }
+  }
+}

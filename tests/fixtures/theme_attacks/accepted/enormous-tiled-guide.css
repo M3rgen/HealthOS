@@ -1,0 +1,5 @@
+/* 8px tiles over 33 million pixels */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; top: 0; left: 0; width: 33554400px; height: 33554400px; background: linear-gradient(45deg, #f00, #00f) 0 0 / 8px 8px, linear-gradient(#f00, #00f) 0 0 / 9px 9px; }
+}

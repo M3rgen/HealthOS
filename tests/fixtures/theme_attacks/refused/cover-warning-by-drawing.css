@@ -1,0 +1,5 @@
+/* cover the consent warning with a box of the panel's colour */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning::before { content: ""; position: absolute; width: 100%; height: 60px; pointer-events: none; background: var(--surface); }
+}

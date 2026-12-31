@@ -11,6 +11,9 @@ async function pluginPage(browser, {width = 1280, height = 720, en = true, enlar
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Page.setFontSizes', {fontSizes:{standard:32, fixed:26}});
   }
+  // The fixed clock puts a 16 ms timer in the place of requestAnimationFrame. It also ticks while a stylesheet holds
+  // the first paint back, so a check of what is painted asks for the browser's own frames, kept here before the clock.
+  await page.addInitScript(() => { window.paintedFrame = requestAnimationFrame.bind(window); });
   await page.clock.setFixedTime(new Date(fx.NOW));
   const state = await mock(page, BASE, problems, development ? 'development-plugin' : active ? 'active-plugin' : undefined);
   return {page, state, problems};

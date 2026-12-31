@@ -88,9 +88,20 @@ async def _expected_pg_definitions(session: AsyncSession) -> dict[tuple[str, str
     """
     expected: dict[tuple[str, str], str] = {}
     pg, _, triggers = definitions()
-    tables = sorted({table for table, _ in pg.values()})
-    # A database behind the code's head lacks the newer guard functions: those triggers get
-    # no reference and are reported missing, instead of failing the whole verification.
+    # A database behind the code's head lacks the newer guarded tables and guard functions:
+    # those triggers get no reference and are reported missing, instead of failing the whole
+    # verification.
+    tables = set(
+        (
+            await session.execute(
+                text(
+                    "SELECT name FROM unnest(CAST(:names AS text[])) name "
+                    "WHERE to_regclass(quote_ident(name)) IS NOT NULL"
+                ),
+                {"names": sorted({table for table, _ in pg.values()})},
+            )
+        ).scalars()
+    )
     calls = {trigger: function for _, trigger, function in triggers}
     present = set(
         (
@@ -102,10 +113,10 @@ async def _expected_pg_definitions(session: AsyncSession) -> dict[tuple[str, str
     )
     savepoint = await session.begin_nested()
     try:
-        for table in tables:
+        for table in sorted(tables):
             await session.execute(text(f"CREATE TEMP TABLE {_STAND_IN}{table} (LIKE {table})"))
         for name, (table, sql) in pg.items():
-            if calls.get(name, "") not in present:
+            if table not in tables or calls.get(name, "") not in present:
                 continue
             stand_in = sql.replace(f" ON {table} ", f" ON pg_temp.{_STAND_IN}{table} ", 1)
             await session.execute(text(stand_in))

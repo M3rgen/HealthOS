@@ -10,7 +10,7 @@ const overflow = page => page.evaluate(() => ({
   y: document.documentElement.scrollHeight > innerHeight,
 }));
 const note = page => page.locator('#display-preferences-note').textContent();
-const DEFAULT_NOTE = 'Saat dilimi ve dönüş tercihi paneli açtığın her cihazda geçerli olur.';
+const DEFAULT_NOTE = 'Saat dilimi ve figür animasyonu tercihi paneli açtığın her cihazda geçerli olur.';
 
 async function device(browser, server, viewport, local = {}) {
   const context = await browser.newContext({ viewport });
@@ -48,6 +48,40 @@ async function device(browser, server, viewport, local = {}) {
   await showSystemGroup(page, 'settings');
   await page.locator('#timezone').waitFor({ state: 'visible' });
   return { context, page, errors };
+}
+
+/** A browser that knows no preference: the server's "off" must hold the figure before any dashboard. */
+async function slowDashboard(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // After lib.cjs's own seed, so nothing is stored; every phase the viewer publishes is recorded.
+  await context.addInitScript(() => {
+    localStorage.removeItem('healthos.motion');
+    window.phases = [];
+    new MutationObserver(() => {
+      const phase = document.getElementById('body-model')?.dataset.figurePhase;
+      if (phase && window.phases.at(-1) !== phase) window.phases.push(phase);
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-figure-phase'] });
+  });
+  const page = await context.newPage();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/health', route => route.fulfill({ json: fx.health }));
+  await page.route('**/api/dashboard?**', async route => {
+    await gate;
+    return route.fulfill({ json: fx.dashboard(new URL(route.request().url()).searchParams) });
+  });
+  await page.route('**/api/settings/display', route => route.fulfill({
+    json: { schema_version: 1, preferences: { motion: false }, updated_at: '2026-11-01T08:00:00Z' },
+  }));
+  try {
+    await page.goto(BASE);
+    await page.waitForFunction(() => window.phases.length > 0, undefined, { timeout: 60000 });
+    await page.waitForTimeout(3500); // Past the bounded wait for an unknown preference.
+    assert.deepEqual(await page.evaluate(() => window.phases), ['still'], 'the figure never animated');
+    assert.equal(await page.locator('#steps-value').textContent(), '—', 'the dashboard is still pending');
+    assert.equal(await page.locator('#model-motion').isChecked(), false);
+    console.log('PASS a stored "off" keeps the figure still while the first dashboard is pending');
+  } finally { release(); await context.close(); }
 }
 
 run(async () => {
@@ -88,6 +122,7 @@ run(async () => {
     assert.deepEqual(server.puts[2], { timezone: 'UTC', motion: false });
     assert.deepEqual(phone.errors, []);
     await phone.context.close();
+    await slowDashboard(browser);
     console.log('PASS 1280x720/390x844: shared display preferences, server copy wins, offline fallback and resend');
   } finally { await browser.close(); }
 });

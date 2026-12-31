@@ -1,0 +1,5 @@
+/* borders push every control out of the page */
+@layer base, components, theme, overrides;
+@layer theme {
+body { border-top: 999vh solid #000; }
+}

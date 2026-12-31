@@ -1,5 +1,5 @@
-// A small choice menu in a popover next to its trigger button (the profile's sex, the figure's
-// pose): placed inside the window, focus on the current choice while open, back on the trigger
+// A small choice menu in a popover next to its trigger button (the profile's sex): placed inside
+// the window, focus on the current choice while open, back on the trigger
 // once it closes. The choices are buttons with aria-pressed; the caller handles a pick.
 import { setAttr } from './dom.js';
 

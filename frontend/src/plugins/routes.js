@@ -1,5 +1,7 @@
 // The shell owns its routes. Only public plugin and operation identifiers belong in fragments.
 export const managerHash = '#/system/plugins';
+/** The manager with its Themes tab open. */
+export const themesHash = managerHash + '/themes';
 
 /** @param {string} id */
 export function validPluginId(id) {
@@ -24,5 +26,8 @@ export function operationFromHash(hash) {
   return /^#\/system\/plugins\/operations\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(hash)?.[1] ?? null;
 }
 
+/** The store and the installed plugins, not a plugin's own page. @param {string} hash */
+export const isManagerRoute = hash => hash === managerHash || hash === themesHash || !!operationFromHash(hash);
+
 /** @param {string} hash */
-export const isPluginRoute = hash => hash === managerHash || !!pluginPageFromHash(hash) || !!operationFromHash(hash);
+export const isPluginRoute = hash => isManagerRoute(hash) || !!pluginPageFromHash(hash);

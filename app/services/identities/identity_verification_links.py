@@ -14,7 +14,7 @@ from sqlalchemy.orm import aliased
 from app.core.records import RecordType
 from app.core.timeutil import as_utc
 from app.models.identity_tables import RawHealthDataSupersession
-from app.models.raw_seen import last_seen
+from app.models.raw_seen import RawHealthDataSeen, last_seen
 from app.models.state import RawHealthData
 from app.parsers.common import google_name
 from app.parsers.identity import reading, record_identity
@@ -25,8 +25,9 @@ from .source_chain_model import Chains
 
 def _supersession_query():
     old_row, new_row = aliased(RawHealthData), aliased(RawHealthData)
+    old_seen, new_seen = aliased(RawHealthDataSeen), aliased(RawHealthDataSeen)
     link = RawHealthDataSupersession
-    links = (
+    return (
         select(
             link.old_raw_id,
             link.new_raw_id,
@@ -37,14 +38,15 @@ def _supersession_query():
             new_row.raw_json,
             old_row.source_deleted_at,
             new_row.source_deleted_at,
-            last_seen(old_row),
-            last_seen(new_row),
+            last_seen(old_row, joined=old_seen.last_seen_at),
+            last_seen(new_row, joined=new_seen.last_seen_at),
             new_row.is_quarantined,
         )
         .join(old_row, old_row.id == link.old_raw_id)
         .join(new_row, new_row.id == link.new_raw_id)
+        .outerjoin(old_seen, old_seen.raw_id == link.old_raw_id)
+        .outerjoin(new_seen, new_seen.raw_id == link.new_raw_id)
     )
-    return links
 
 
 @dataclass
@@ -83,12 +85,13 @@ class _SupersessionChecks:
         self.superseded_rows.add(raw_id)
         self.targets.add(holder_id)
         if old_deleted is None and new_deleted is None:
-            if reading(spec, old_json) != reading(spec, new_json):
+            old_reading, new_reading = reading(spec, old_json), reading(spec, new_json)
+            if old_reading != new_reading:
                 self.differing += 1
             if (
                 not held_aside
                 and as_utc(old_seen) > as_utc(new_seen)
-                and (reading(spec, old_json), old.shape) != (reading(spec, new_json), new.shape)
+                and (old_reading, old.shape) != (new_reading, new.shape)
             ):
                 self.stale += 1
 

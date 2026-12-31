@@ -32,7 +32,7 @@ from support.backup_scripts import fake_age as fake_age
 from support.backup_scripts import fixed_age as fixed_age
 from support.backup_scripts import sandbox as sandbox
 
-from scripts import backup_files
+from scripts import backup_files, recovery_limits
 
 GOLDEN = (
     (
@@ -454,6 +454,146 @@ def test_inventory_storage_error_preserves_dump(tmp_path, monkeypatch, capsys):
     assert captured.err == f"{backup_files.UNAVAILABLE_NOTICE}\n"
     assert dump.read_bytes() == b"encrypted archive"
     assert list(tmp_path.iterdir()) == [dump]
+
+
+GIB = 1024**3
+
+
+class _Source:
+    """Answers the inventory queries of a database of one size; the counts take their time."""
+
+    def __init__(self, monkeypatch, size, counting):
+        self.size, self.counting, self.now = size, counting, 0.0
+        monkeypatch.setattr(backup_files, "monotonic", lambda: self.now)
+
+    def query(self, sql, deadline):
+        if "SELECT count(*) FROM ONLY" in sql:
+            self.now += self.counting
+            answer = b"5"
+        elif "LOCK TABLE" in sql:
+            answer = b"1|2"
+        elif "pg_class" in sql:
+            table = {"schema": "public", "oid": 1, "filenode": 2, "kind": "r", "supported": True}
+            names = ("alembic_version", "manual_measurements")
+            answer = json.dumps([{**table, "name": name} for name in names]).encode()
+        elif "pg_control_system" in sql:
+            source = {"source_system_identifier": "1", "source_database_name": "health"}
+            answer = json.dumps({**source, "source_database_bytes": self.size}).encode()
+        else:
+            answer = b'["synthetic_revision"]' if "version_num" in sql else b"t"
+        backup_files._remaining(deadline)
+        return answer
+
+    def finish(self, deadline):
+        backup_files._remaining(deadline)
+
+
+def _collect(source):
+    return backup_files._collect_inventory(source, "health", "20310102T030405Z", ("a" * 64, 21))
+
+
+@pytest.mark.parametrize("scale", [1, 2, 3])
+def test_inventory_counts_may_take_longer_in_a_larger_database(monkeypatch, scale):
+    # Measured: 475 s for the counts of a database of about 30 GiB, here with the
+    # margin the recovery limits keep. Two tables share the time.
+    size, seconds = scale * 30 * GIB, 3.5 * scale * 475
+    inventory = json.loads(_collect(_Source(monkeypatch, size, seconds / 2)))
+    assert inventory["source_database_bytes"] == size
+    assert [table["rows"] for table in inventory["tables"]] == [5, 5]
+
+
+@pytest.mark.parametrize(("size", "seconds"), [(8192, 970), (30 * GIB, 2710), (90 * GIB, 6310)])
+def test_the_inventory_limit_that_ran_out_is_named(monkeypatch, capsys, size, seconds):
+    with pytest.raises(TimeoutError):
+        _collect(_Source(monkeypatch, size, seconds))
+    assert capsys.readouterr().err == (
+        f"backup: time limit reached: the inventory counts did not finish in {seconds} s / "
+        f"Süre sınırı aşıldı: envanter sayımı {seconds} saniyede bitmedi\n"
+    )
+
+
+def test_an_unreadable_database_size_ends_the_inventory_before_the_counts(monkeypatch, capsys):
+    source = _Source(monkeypatch, None, 1)
+    with pytest.raises(ValueError, match="database size"):
+        _collect(source)
+    assert source.now == 0 and not capsys.readouterr().err
+
+
+def test_a_slow_size_query_ends_at_the_base_limit(monkeypatch, capsys):
+    source = _Source(monkeypatch, 30 * GIB, 0)
+    answer = source.query
+
+    def slow(sql, deadline):
+        source.now += 911 if "pg_control_system" in sql else 0
+        return answer(sql, deadline)
+
+    source.query = slow
+    with pytest.raises(TimeoutError):
+        _collect(source)
+    assert "reading the database size did not finish in 910 s" in capsys.readouterr().err
+
+
+def test_inventory_limit_is_finite_and_never_below_the_recovery_limit():
+    # The producer runs as root on its own checked files and cannot import recovery_limits.
+    for size in (0, 1, GIB, GIB + 1, *(scale * GIB for scale in (30, 60, 90, 1000, 10**6))):
+        seconds = backup_files.inventory_seconds(size)
+        assert seconds >= recovery_limits.step_limit("snapshot", size).seconds
+        assert 910 <= seconds <= recovery_limits.MAX_SECONDS
+    assert (recovery_limits.MAX_SECONDS + 1) * 1000 < 2**31
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_statement_cancelled_at_the_deadline_is_a_time_limit(monkeypatch, late):
+    # The server can cancel the statement and psql exit before the client sees its own deadline.
+    clock = [0.0]
+    wait = backup_files.select
+
+    def ready(inputs, outputs, errors, _timeout):
+        found = wait(inputs, outputs, errors, 10)
+        if inputs:
+            clock[0] = 100.0 if late else 50.0
+        return found
+
+    monkeypatch.setattr(backup_files, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(backup_files, "select", ready)
+    with subprocess.Popen(
+        [BASH, "-c", "read -r _"], bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as process:
+        exporter = backup_files._Exporter(process)
+        with pytest.raises(TimeoutError if late else backup_files.EvidenceUnavailable):
+            exporter.query("SELECT 1;", 100.0)
+
+
+def test_statement_limit_never_ends_before_the_shared_deadline(monkeypatch):
+    monkeypatch.setattr(backup_files, "monotonic", lambda: 0.0)
+    with subprocess.Popen(
+        [BASH, "-c", "read -r line; printf '%s\\0' \"$line\""],
+        bufsize=0,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as process:
+        exporter = backup_files._Exporter(process)
+        exporter.bound_statements = True
+        sent = exporter.query("SELECT 1;", 2709.9999).decode()
+    millis = int(sent.split("= ")[1].split(";")[0])
+    assert 2709999.9 <= millis <= 2710001
+
+
+def test_slow_inventory_encryption_and_missing_acknowledgement_are_named(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(backup_files, "COMMAND_TIMEOUT", 0.1)
+    dump = tmp_path / "health-fixed.dump.age"
+    dump.write_bytes(b"encrypted archive")
+    env = backup_files.BackupEnvironment({}, {}, {"PATH": os.environ["PATH"]})
+    assert backup_files._finish_inventory(dump, ["sleep", "10"], GOLDEN, env) == dump
+    first, second = capsys.readouterr().err.splitlines()
+    assert "inventory encryption did not finish in 0.1 s" in first
+    assert second == backup_files.UNAVAILABLE_NOTICE
+    assert list(tmp_path.iterdir()) == [dump]
+
+    assert not backup_files._record_dump(dump)
+    assert "recording the finished dump did not finish in 0.1 s" in capsys.readouterr().err
 
 
 def test_collision_retention_and_reader_compatibility(inventory_env):

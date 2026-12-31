@@ -61,7 +61,9 @@ jobs:
         env:
           CLOCK_OUT: ${{ runner.temp }}/clock
           CLOCK_SETTING: ${{ matrix.setting }}
-        run: make test-clock
+        run: |
+          echo "Starting $CLOCK_SETTING on $RUNNER_ARCH with $(nproc) available CPUs"
+          make test-clock
       - name: Keep the log of a failed setting
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,4 +97,14 @@ jobs:
         run: uv run --frozen --extra dev python tests/support/sqlite_engine.py
       - name: Unit suite in a random order
         # A new seed each week; the seed is printed, and `make test-order SEED=...` repeats a failure.
-        run: make test-order
+        run: |
+          set -o pipefail  # the tee below must not hide a failed order
+          echo "Starting order on $RUNNER_ARCH with $(nproc) available CPUs"
+          make test-order | tee "$RUNNER_TEMP/clock-order.txt"
+      - name: Keep the seed and output of a failed order
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clock-order
+          path: ${{ runner.temp }}/clock-order.txt
+          retention-days: 7

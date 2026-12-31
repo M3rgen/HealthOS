@@ -352,6 +352,7 @@ def test_empty_sql_result_counts_metadata_bytes():
         _collect(result)
 
 
+@pytest.mark.checkout_limit
 async def test_pool_checkout_deadline_includes_core_checkout(tmp_path, capacity, monkeypatch):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 

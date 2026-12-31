@@ -54,6 +54,7 @@ export interface ElementsById {
   'assistant-title': HTMLElement;
   'assistant-typing': HTMLDivElement;
   'body-model': HTMLDivElement;
+  'body-review-open': HTMLButtonElement;
   'calendar-days': HTMLDivElement;
   'calendar-month': HTMLElement;
   'calendar-next': HTMLButtonElement;
@@ -93,9 +94,7 @@ export interface ElementsById {
   'favicon-fallback': HTMLLinkElement;
   'favicon-primary': HTMLLinkElement;
   'favicon-small': HTMLLinkElement;
-  'figure-pose': HTMLButtonElement;
-  'figure-pose-menu': HTMLDivElement;
-  'figure-pose-menu-title': HTMLParagraphElement;
+  'figure-note': HTMLParagraphElement;
   'form-error': HTMLParagraphElement;
   'google-empty': HTMLDivElement;
   'header-date': HTMLButtonElement;
@@ -211,6 +210,7 @@ export interface ElementsById {
   'system-details': HTMLDListElement;
   'system-panels': HTMLDivElement;
   'system-plugins': HTMLAnchorElement;
+  'themes-open': HTMLButtonElement;
   'timezone': HTMLSelectElement;
   'webhook-info': HTMLDivElement;
   'webhook-status-close': HTMLButtonElement;

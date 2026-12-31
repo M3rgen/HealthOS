@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "healthos"
-version = "0.3.1"
+version = "0.3.1.1"
 description = "Self-hosted, raw-first archive of your own health data"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -66,6 +66,7 @@ timeout = 60
 timeout_method = "signal"
 markers = [
   "integration: needs DATABASE_URL pointing at PostgreSQL; skipped otherwise (tests/integration)",
+  "checkout_limit: measures the 250 ms plugin checkout refusal, so it keeps the production limit",
 ]
 filterwarnings = [
   'error:^The ((Async)?Result\.(tuples\(\)|t)|Row\.(_?tuple\(\)|_?t)) (method|attribute) is deprecated\b:sqlalchemy.exc.SADeprecationWarning:^(app|scripts|migrations|tests|support|test_[^.]+)(\.|$)',

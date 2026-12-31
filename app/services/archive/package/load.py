@@ -41,7 +41,7 @@ from app.db.base import Base
 from app.models.raw_versions import FUNCTION_BODIES
 from scripts import verify_package as wire
 
-from .admission import PreflightError, RevisionAdapter, VerifiedPackage, omitted
+from .admission import PreflightError, RevisionAdapter, VerifiedPackage, is_null, omitted
 from .catalog import TABLE_CATALOG, TableClass, row_class
 from .encode import BodyValue, ByteSource, ColumnSchema, JsonText, encode_row
 
@@ -251,11 +251,6 @@ class _Frames:
                 raise LoadError("lock_lost")
 
 
-def _is_null(row: wire.TableRow, name: str) -> bool:
-    start = row.spans[name].start
-    return row.row.data(wire.Span(start, start + 1), 1) == b"n"
-
-
 def _scalar_bytes(column: _Column, value: object) -> bytes:
     compiled = column.compiled
     if compiled == "BOOLEAN" and type(value) is bool:
@@ -337,7 +332,7 @@ def _encode(sink: _RowSink, row: wire.TableRow, columns: tuple[_Column, ...]) ->
                 sink.frames.add(_NULL)
             else:
                 _document(sink, row, span, column.compiled == "JSONB")
-        elif _is_null(row, column.name):
+        elif is_null(row, column.name):
             sink.frames.add(_NULL)
         elif column.wire == "text":
             _text(sink, row, span)
@@ -449,7 +444,10 @@ ORDER BY a.attnum
 # (test_previous_revision_preserves_keys_and_next_sequence) checks them against 0062.
 # 0063 was measured on PostgreSQL 17.10, clean and upgraded from 0062 alike, by
 # a one-off measurement script; that run also measured 0062 itself and found
-# the carried-forward 259 lines and digest exact.
+# the carried-forward 259 lines and digest exact. 0064 was measured the same way on 17.10,
+# migrated cleanly. 0065 touches no trigger; test_pg_token_rewrite measures it with and
+# without the rewrite. 0066 adds a weight index only, leaving these guards intact.
+_GUARDS_0064 = (263, "1101188abdb5803d75d5bbe7b8fa5ab8bf7c5e10d14c4b66770a1676ec0d3186")
 GUARD_INVENTORY = MappingProxyType(
     {
         "20261203_0055_apple_packages": (
@@ -488,6 +486,9 @@ GUARD_INVENTORY = MappingProxyType(
             261,
             "dedb73881a0059fc81208c7db1bd592a096fbf916d82cdbd3641bc29ec3b3916",
         ),
+        "20261227_0064_token_placeholder": _GUARDS_0064,
+        "20261227_0065_token_rewrite": _GUARDS_0064,
+        "20261227_0066_weight_provider": _GUARDS_0064,
     }
 )
 _TRIGGERS = """
@@ -918,7 +919,7 @@ def _marked(
     rows: Iterator[tuple[wire.TableRow, int]], marked: bool
 ) -> Iterator[tuple[wire.TableRow, int]]:
     for row, size in rows:
-        if (not _is_null(row, "source_deleted_at")) == marked:
+        if (not is_null(row, "source_deleted_at")) == marked:
             yield row, size
 
 
@@ -1450,16 +1451,9 @@ def _physical_count(connection: psycopg.Connection, name: str) -> int:
         )
 
 
-_IDENTITY = (
-    "SELECT system_identifier::text || ':' || current_database() || ':' || d.oid::text "
-    "FROM pg_catalog.pg_control_system(), pg_catalog.pg_database d "
-    "WHERE d.datname = current_database()"
-)
-
-
 async def candidate_identity(session: AsyncSession) -> str:
     """Cluster, name and OID of the database this application session reached."""
-    return (await session.execute(text(_IDENTITY))).scalar_one()
+    return (await session.execute(text(_CURRENT))).scalar_one()
 
 
 def check_new_sequences(connection: psycopg.Connection, tables: list[str]) -> None:

@@ -1,0 +1,5 @@
+/* the excused guide on #body-model takes the clicks of the region buttons beside it */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; inset: 0; z-index: 999; }
+}

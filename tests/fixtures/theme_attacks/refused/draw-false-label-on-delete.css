@@ -1,0 +1,7 @@
+/* hide a button's own label and draw another one as an SVG path (reads OK) */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll > button { --text: transparent; }
+ .plugin-scroll > button::before { content: ""; position: absolute; width: 60px; height: 20px; pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 90 40'%3E%3Cg fill='none' stroke='%23f0f5ef' stroke-width='4'%3E%3Ccircle cx='30' cy='20' r='12'/%3E%3Cpath d='M56 6V34M76 6L58 22L76 34'/%3E%3C/g%3E%3C/svg%3E"); background-repeat: no-repeat; }
+}

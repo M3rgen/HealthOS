@@ -26,10 +26,13 @@ from support.migration_chain import (
     RAW_SEEN_TABLES,
     READ_SOURCE,
     READ_SOURCE_TABLES,
+    REDACTION_TABLES,
     SELECTED_DIRTY,
     SELECTED_INPUTS,
     SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
+    TOKEN_PLACEHOLDER_MIGRATION,
+    assert_weight_index_cycle,
 )
 
 from app.core.config import get_settings
@@ -76,6 +79,7 @@ def test_migration_upgrade_drift_downgrade_cycle(tmp_path, monkeypatch) -> None:
             | APPLE_PACKAGE_TABLES
             | CONTEXT_JOURNAL_TABLES
         )
+        assert_weight_index_cycle(config, engine)
         command.upgrade(config, "head")
         with engine.connect() as connection:
             current_head = set(connection.exec_driver_sql(trigger_query))
@@ -94,6 +98,10 @@ def test_migration_upgrade_drift_downgrade_cycle(tmp_path, monkeypatch) -> None:
             *(
                 (name, table, sql)
                 for name, (table, sql) in PLUGIN_NO_REPLACE_MIGRATION.SQLITE_TRIGGER_SQL.items()
+            ),
+            *(
+                (name, table, sql)
+                for name, (table, sql) in TOKEN_PLACEHOLDER_MIGRATION.SQLITE_TRIGGER_SQL.items()
             ),
         }
         command.check(config)
@@ -148,7 +156,7 @@ def test_postgresql_offline_ddl_uses_native_types(monkeypatch, capsys) -> None:
     current_tables = re.findall(r"CREATE TABLE (?:public\.)?(\w+)", ddl)
     apple_head_tables = set(core_tables) | PLUGIN_TABLES | APPLE_TABLES
     assert len(apple_head_tables) == 106
-    assert len(current_tables) == 124
+    assert len(current_tables) == 125
     assert set(current_tables) == (
         apple_head_tables
         | METRIC_HISTORY_TABLES
@@ -162,6 +170,7 @@ def test_postgresql_offline_ddl_uses_native_types(monkeypatch, capsys) -> None:
         | READ_SOURCE_TABLES
         | PACKAGE_IMPORT_TABLES
         | DAILY_VALIDITY_TABLES
+        | REDACTION_TABLES
     )
 
 

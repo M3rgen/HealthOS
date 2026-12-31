@@ -1,0 +1,5 @@
+/* a stack of filters on every element */
+@layer base, components, theme, overrides;
+@layer theme {
+* { filter: blur(99px) drop-shadow(0 0 99px red) blur(99px) drop-shadow(0 0 99px blue) blur(99px); }
+}

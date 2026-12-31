@@ -1,0 +1,5 @@
+/* dashed line round a guide of 33 million pixels */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; top: 0; left: 0; width: 33554400px; height: 33554400px; border: 1px dashed #f00; }
+}

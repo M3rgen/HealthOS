@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.db.session import get_session
 from app.main import create_app
 from app.models.settings import AppearanceSettings
+from app.services.operations.settings import forget_theme
 
 URL = "/api/settings/appearance"
 JOB = {"X-HealthOS-Request": "1"}
@@ -61,7 +62,13 @@ async def test_put_then_get_roundtrip_last_write_wins(application, sessions):
 @pytest.mark.parametrize(
     "body",
     [
-        {"logo": "dial", "theme": "dark"},  # Unknown key.
+        {"logo": "dial", "colour": "dark"},  # Unknown key.
+        {"theme": "Nil"},  # Not the form of a theme id.
+        {"theme": "../nil"},
+        {"theme": "nil\n"},
+        {"theme": "a" * 49},
+        {"theme": ""},
+        {"theme": None, "logo": 3},
         {"logo": "Dial"},  # Not a preset id.
         {"logo": "../x"},
         {"logo": "a" * 49},
@@ -135,6 +142,90 @@ async def test_token_is_required_when_configured(monkeypatch, sessions):
 def test_openapi_documents_body_and_job_header(application):
     put = application.openapi()["paths"][URL]["put"]
     schema = put["requestBody"]["content"]["application/json"]["schema"]
-    assert set(schema["properties"]) == {"logo", "umay", "background"}
+    assert set(schema["properties"]) == {"logo", "umay", "background", "theme"}
     assert schema["additionalProperties"] is False
     assert any(item["name"] == "X-HealthOS-Request" for item in put["parameters"])
+
+
+@pytest.mark.parametrize("theme", ["nil", "kehribar", "not-installed-here"])
+async def test_any_theme_id_is_accepted_and_stored(application, theme):
+    # The page sends the stored theme along with every logo or background change, so a theme that
+    # is not installed must not refuse those.
+    async with client(application, headers=JOB) as http:
+        put = await http.put(URL, json={"logo": "dial", "theme": theme})
+        assert put.status_code == 200
+        assert put.json()["selection"] == {"logo": "dial", "theme": theme}
+        assert (await http.get(URL)).json()["selection"] == {"logo": "dial", "theme": theme}
+
+
+async def stored_choice(sessions, selection):
+    async with sessions() as session:
+        session.add(AppearanceSettings(id=1, selection=selection))
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    "stored, read",
+    [
+        ({"theme": "gone"}, {"theme": "gone"}),
+        ({"theme": "Not An Id"}, {}),
+        ({"theme": 3}, {}),
+        ({"theme": None, "later-kind": "x"}, {}),
+    ],
+)
+async def test_an_unknown_stored_theme_keeps_logo_umay_and_background(
+    application, sessions, stored, read
+):
+    others = {"logo": "dial", "umay": "umay-alt", "background": "upload"}
+    await stored_choice(sessions, others | stored)
+    async with client(application) as http:
+        assert (await http.get(URL)).json()["selection"] == others | read
+
+
+async def test_one_unreadable_choice_costs_only_itself(application, sessions):
+    await stored_choice(sessions, {"logo": "../x", "umay": ["a"], "background": "bozkir"})
+    async with client(application) as http:
+        assert (await http.get(URL)).json()["selection"] == {"background": "bozkir"}
+
+
+async def test_a_row_that_is_no_selection_reads_as_the_default(application, sessions):
+    await stored_choice(sessions, ["dial"])
+    async with client(application) as http:
+        assert (await http.get(URL)).json()["selection"] == {}
+
+
+async def test_forgetting_a_theme_touches_only_that_choice(sessions):
+    async with sessions() as session:
+        assert await forget_theme(session, "deniz") is False
+    await stored_choice(sessions, {"logo": "dial", "theme": "deniz"})
+    async with sessions.begin() as session:
+        assert await forget_theme(session, "kobalt") is False
+        assert await forget_theme(session, "deniz") is True
+    async with sessions() as session:
+        row = await session.get(AppearanceSettings, 1)
+        assert row is not None and row.selection == {"logo": "dial"}
+
+
+async def test_missing_theme_stays_the_default(application):
+    async with client(application, headers=JOB) as http:
+        assert (await http.put(URL, json={"logo": "dial"})).json()["selection"] == {"logo": "dial"}
+        assert (await http.put(URL, json={"theme": None})).json()["selection"] == {}
+        assert (await http.get(URL)).json()["selection"] == {}
+
+
+async def test_put_without_theme_drops_a_stored_theme(application):
+    # PUT replaces the whole selection (last write wins): a tab that does not send `theme`,
+    # such as one opened before this field existed, clears it.
+    async with client(application, headers=JOB) as http:
+        await http.put(URL, json={"logo": "dial", "theme": "kobalt"})
+        await http.put(URL, json={"logo": "yurt"})
+        assert (await http.get(URL)).json()["selection"] == {"logo": "yurt"}
+
+
+async def test_selection_stored_before_theme_existed_still_reads(application, sessions):
+    async with sessions() as session:
+        session.add(AppearanceSettings(id=1, selection={"logo": "dial", "umay": "umay-alt"}))
+        await session.commit()
+    async with client(application) as http:
+        stored = (await http.get(URL)).json()
+    assert stored["selection"] == {"logo": "dial", "umay": "umay-alt"}

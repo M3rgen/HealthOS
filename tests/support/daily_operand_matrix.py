@@ -45,12 +45,11 @@ from app.services.readers import (
     DashboardSources,
     daily_window,
     read_current_steps,
-    step_maintenance,
 )
 from app.services.readers.step_packets import packed_documents
 from support.daily_validity_garmin import BACKUP, MAIN, NOW, _read_resting, _records
 from support.daily_validity_garmin import DAY as GARMIN_DAY
-from support.daily_validity_google import HRV, REST, SPO2, WINDOW, _summary
+from support.daily_validity_google import HRV, REST, SPO2, WINDOW, _refresh_packets, _summary
 from support.daily_validity_hae import TARGETS, ZONE, _request
 
 STEPS, GARMIN = "steps", "garmin"
@@ -465,14 +464,6 @@ async def _google_step_readers(sessions, expected, record):
         assert await packed_steps(session, WINDOW, packet_reads, calendar, trace=packet_trace)
     assert packet_reads == reads
     assert packet_trace.scalars == trace.scalars
-
-
-async def _refresh_packets(sessions):
-    for _ in range(10):
-        await step_maintenance.refresh_step_hours(sessions)
-        if await step_maintenance.fill_is_ready(sessions):
-            break
-    await step_maintenance.refresh_step_hours(sessions)
 
 
 async def _step_bounds_probe(sessions, payload_start, indexed_start, operand):

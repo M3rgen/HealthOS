@@ -70,6 +70,7 @@ async def test_apple_weight_fills_the_profile_by_recency(
             "value": value,
             "measured_at": f"{DAY}T{hour:02d}:00:00Z",
             "source": source,
+            "origin": "manual" if source == "Manuel" else "device",
         },
     }
 

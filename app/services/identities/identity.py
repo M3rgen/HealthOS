@@ -106,9 +106,8 @@ async def resolve_ids(
         new_record_id(group.identity.specific_key): group.identity for group in groups.values()
     }
     stored = Rows(session, spec, known, named)
-    google_ids: set[str] = set()
+    google_ids: set[str] = set(named)
     for group in groups.values():
-        google_ids.add(new_record_id(group.identity.specific_key))
         google_ids.update(ids[index] for index in group.indexes)
     await stored.find(google_ids)
     unfound = {
@@ -206,11 +205,10 @@ def _page_groups(
 async def _resolve_targets(
     groups: dict[tuple[str, str], Group], stored: Rows, page: Page
 ) -> dict[tuple[str, str], StoredRow | None]:
-    targets: dict[tuple[str, str], StoredRow | None] = {}
     probed: set[tuple[str, str]] = set()
     while True:
         owned = {name: stored.holding(name) for name in groups}
-        targets = {}
+        targets: dict[tuple[str, str], StoredRow | None] = {}
         for _ in range(4):
             decided = {
                 name: best(owned[name], group, page) for name, group in sorted(groups.items())

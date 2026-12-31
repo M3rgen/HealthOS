@@ -3240,6 +3240,28 @@ async def _seed_adopted_alpha(sessions, core, owner, common):
     )
 
 
+@asynccontextmanager
+async def _steady_statistics(sessions):
+    """Keep every table's planner statistics as they are while plans are compared.
+
+    ANALYZE and VACUUM, autovacuum's included, need this lock too: one that finished between
+    two measurements would replan the later one, whatever the records are. Reads go on."""
+    if sessions.kw["bind"].sync_engine.dialect.name != "postgresql":
+        yield
+        return
+    async with sessions() as holder:
+        connection = await holder.connection()
+        tables = await connection.exec_driver_sql(
+            "SELECT string_agg(CAST(CAST(oid AS regclass) AS text), ', ' ORDER BY oid) "
+            "FROM pg_class WHERE relkind = 'r' "
+            "AND relnamespace = CAST(current_schema() AS regnamespace)"
+        )
+        await connection.exec_driver_sql(
+            f"LOCK TABLE {tables.scalar_one()} IN SHARE UPDATE EXCLUSIVE MODE"
+        )
+        yield
+
+
 async def _explained_work(sessions, statements, relation):
     """Per statement, the plan's per-node work and the rows its scans of ``relation`` read."""
     work, rows = [], []
@@ -3503,8 +3525,9 @@ async def test_archive_private_selector_work_ignores_concealed_history(
     if engine.dialect.name != "postgresql":
         return
     work, retained_rows = {}, {}
-    for kind, found in captured.items():
-        work[kind], retained_rows[kind] = await _explained_work(sessions, found, "old_samples")
+    async with _steady_statistics(sessions):
+        for kind, found in captured.items():
+            work[kind], retained_rows[kind] = await _explained_work(sessions, found, "old_samples")
     if path == "shadow":
         # Every statement that builds plugin members (where the shadow check applies) really
         # reads rows of the retained table, for both kinds.
@@ -6281,10 +6304,11 @@ async def _apple_filter_work(sessions, request, long_value):
     ]
     rows = sum(node["Actual Rows"] * node["Actual Loops"] for node in walk)
     counts, structure = Counter(), []
-    for statement, parameters in captured:  # every projection of the read
-        operations = await _pg_apple_operations(sessions, statement, parameters)
-        structure.append((operations.pop("plans"), operations.pop("sites")))
-        counts.update(operations)
+    async with _steady_statistics(sessions):
+        for statement, parameters in captured:  # every projection of the read
+            operations = await _pg_apple_operations(sessions, statement, parameters)
+            structure.append((operations.pop("plans"), operations.pop("sites")))
+            counts.update(operations)
     counts["projections"] = len(captured)
     counts["structure"] = structure
     return rows, expressions, counts, reply
@@ -7074,11 +7098,12 @@ async def _garmin_parse_counts(sessions, request):
     finally:
         event.remove(engine, "before_cursor_execute", observe)
     probe = _GarminParses(sessions)
-    assert wire(await probe.read(request)) == wire(plain)
-    if probe.postgres:
-        # The probes change no plan: same nodes for every statement of the read.
-        assert probe.shapes == await _plan_shapes(sessions, statements, parameters)
-        assert probe.shapes
+    async with _steady_statistics(sessions):
+        assert wire(await probe.read(request)) == wire(plain)
+        if probe.postgres:
+            # The probes change no plan: same nodes for every statement of the read.
+            assert probe.shapes == await _plan_shapes(sessions, statements, parameters)
+            assert probe.shapes
     return plain, probe
 
 

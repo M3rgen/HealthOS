@@ -16,10 +16,16 @@ async function open(context) {
   page.on('console', message => { if (message.text().startsWith('i18n:')) warnings.push(message.text()); });
   await page.clock.setFixedTime(new Date(fx.NOW));
   await page.addInitScript(() => localStorage.setItem('healthos.language', 'en'));
+  let appearance = { selection: {}, updated_at: null }; // Kept as the server keeps it, so that a stored theme can be reset too.
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     const p = url.pathname, q = url.searchParams;
     const json = body => route.fulfill({ json: typeof body === 'function' ? body(q) : body });
+    if (p.startsWith('/api/themes')) return route.continue(); // The runner's stand-in has them installed.
+    if (p === '/api/settings/appearance') {
+      if (route.request().method() === 'PUT') appearance = { selection: route.request().postDataJSON(), updated_at: fx.NOW };
+      return json(appearance);
+    }
     if (p === '/health') return json(fx.health);
     if (p === '/api/dashboard') return json(fx.dashboard);
     if (p === '/api/dashboard/history') return json(fx.history);
@@ -85,6 +91,13 @@ run(async () => {
     await page.locator('#appearance-open').click();
     await page.waitForFunction(() => document.querySelectorAll('.preset-tile').length > 8);
     assert.deepEqual(leftovers(await visible(page)), [], 'appearance dialog');
+    await page.getByRole('button', { name: 'Reset all to default' }).click();
+    await page.getByRole('status').filter({ hasText: 'The theme, logo, Umay and background are back to default.' }).waitFor();
+    assert.deepEqual(leftovers(await visible(page)), [], 'reset');
+    await page.locator('[data-theme-id="kobalt"]').click();
+    await page.locator('.theme-bar').waitFor();
+    assert.deepEqual(leftovers(await visible(page)), [], 'try bar');
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     assert.deepEqual(warnings, [], 'no dictionary gap reported in the console');
     assert.deepEqual(errors, []);

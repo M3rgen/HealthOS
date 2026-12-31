@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -113,11 +113,20 @@ async def chart_heart_rate_samples(
         return await heart_rate_samples(session, start, stop, source_filter)
     found = []
     bucket = heart_projection.hour(start)
+    fixed = None
     while bucket < stop:
         following = heart_projection.hour_end(bucket)
         if bucket in cached:
             found.extend(cached[bucket])
         else:
+            while following < stop and following not in cached:
+                # READ COMMITTED must see corrections between hourly statements.
+                if fixed is None:
+                    level = await session.scalar(text("SHOW transaction_isolation"))
+                    fixed = level == "repeatable read"
+                if not fixed:
+                    break
+                following = heart_projection.hour_end(following)
             found.extend(
                 await heart_rate_samples(
                     session, max(start, bucket), min(stop, following), source_filter

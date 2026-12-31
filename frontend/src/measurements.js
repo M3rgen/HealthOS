@@ -16,30 +16,30 @@ function setBounds() {
   $('measurement-value').max = String(max);
 }
 
-/** Empties the form for `metric`, dated now in the selected zone, with its latest value filled in. @param {string} metric @param {Profile | undefined} profile */
-function prepareForm(metric, profile) {
+/** Prefills the latest value and the current time in the displayed zone. @param {string} metric @param {Profile | undefined} profile @param {string} zone */
+function prepareForm(metric, profile, zone) {
   $('measurement-form').reset();
   $('form-error').textContent = '';
   $('measurement-metric').value = metric;
-  const local = zonedInputValue(new Date(), state.zone);
+  const local = zonedInputValue(new Date(), zone);
   $('measurement-date').value = local;
   $('measurement-date').max = local;
-  $('input-timezone').textContent = t.measurements.timezone(state.zone);
+  $('input-timezone').textContent = t.measurements.timezone(zone);
   const latest = profile?.[metric];
   if (latest) $('measurement-value').value = String(latest.value);
   $('measurement-form').querySelectorAll('[aria-invalid]').forEach(field => field.removeAttribute('aria-invalid'));
   setBounds();
 }
 
-/** @param {typeof import('./api.js').request} request */
-function postMeasurement(request) {
+/** @param {typeof import('./api.js').request} request @param {string} zone */
+function postMeasurement(request, zone) {
   return request('/api/dashboard/measurements', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-HealthOS-Request': '1' },
     body: JSON.stringify({
       metric: $('measurement-metric').value,
       value: $('measurement-value').value,
-      measured_at: zonedInstant($('measurement-date').value, state.zone).toISOString(),
+      measured_at: zonedInstant($('measurement-date').value, zone).toISOString(),
     }),
   });
 }
@@ -53,10 +53,13 @@ function postMeasurement(request) {
  */
 export function setupMeasurements({ request, getProfile, notice, onSaved }) {
   let saving = false;
+  // Another tab can change state.zone while this wall clock and its label stay on screen.
+  let formZone = state.zone;
   const modal = setupDialog($('measurement-dialog'));
   /** @param {string} [metric] */
   function openMeasurement(metric = 'weight') {
-    prepareForm(metric, getProfile());
+    formZone = state.zone;
+    prepareForm(metric, getProfile(), formZone);
     modal.open({ initial: $('measurement-value') });
   }
   $('add-measurement').addEventListener('click', () => openMeasurement());
@@ -79,7 +82,7 @@ export function setupMeasurements({ request, getProfile, notice, onSaved }) {
     $('measurement-save').setAttribute('aria-disabled', 'true');
     $('form-error').textContent = '';
     try {
-      await postMeasurement(request);
+      await postMeasurement(request, formZone);
       $('measurement-dialog').close();
       notice(t.measurements.saved);
       await onSaved();

@@ -153,7 +153,7 @@ async def test_google_latest_time_group_is_not_cut_at_a_batch_boundary(
 
 @pytest.mark.parametrize("kind,metric,field,raw_value,value", CASES)
 @pytest.mark.parametrize("reverse", [False, True])
-async def test_google_platform_selection_remains_the_existing_first_candidate(
+async def test_google_platform_selection_follows_the_source_precedence(
     sessions, kind, metric, field, raw_value, value, reverse
 ):
     records = [
@@ -162,21 +162,9 @@ async def test_google_platform_selection_remains_the_existing_first_candidate(
     ]
     await store(sessions, kind, *records[:: -1 if reverse else 1])
     async with sessions() as session:
-        # Reproduce the pre-existing ordering, without introducing a platform policy.
-        order = [RawHealthData.source_start_time.desc()]
-        if kind == "weight":
-            order.append(RawHealthData.google_data_point_id.desc())
-        first = await session.scalar(
-            select(RawHealthData).where(RawHealthData.data_type == kind).order_by(*order).limit(1)
-        )
-        expected = value * (2 if first.google_data_point_id.endswith("/z") else 1)
         item = (await dashboard_profile(session, bounds(DAY, "UTC")[1], DashboardSources()))[metric]
-        assert item == {"metric": metric, "value": expected, "measured_at": T0, "source": "Google"}
-    await store(
-        sessions,
-        kind,
-        measurement(kind, field, "m-conflict", raw_value * 3, source=first.raw_json["dataSource"]),
-    )
+        assert item == {"metric": metric, "value": value, "measured_at": T0, "source": "Google"}
+    await store(sessions, kind, measurement(kind, field, "m-conflict", raw_value * 3))
     async with sessions() as session:
         before = await snapshot(session)
         item = (await dashboard_profile(session, bounds(DAY, "UTC")[1], DashboardSources()))[metric]

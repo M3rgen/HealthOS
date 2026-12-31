@@ -15,19 +15,19 @@ export function mountPluginManager(root, options) {
   let controller = new AbortController();
   let disposed = false;
   /** @type {import('./management').View} */
-  let location = {kind: 'market'};
+  let location = {kind: options.themes ? 'themes' : 'market'};
   /** @param {import('./management').View} target */
   async function open(target) {
     if (disposed) return;
     controller.abort();
     controller = new AbortController();
     location = target;
-    options.onOperation?.(target.kind === 'operation' ? target.op.id : null);
+    options.onView?.(target); // For the address of the page.
     const {page, header, notice} = makePage(root, options, open, controller.signal);
     page.onBack(() => page.open({kind: 'installed'}));
     page.message(t(page.lang, 'loading'));
     try {
-      if (target.kind === 'market' || target.kind === 'installed') tabs(page, header, target.kind);
+      if (target.kind === 'market' || target.kind === 'installed' || target.kind === 'themes') tabs(page, header, target.kind);
       await contents(page, target, cache, options);
       if (notice.textContent === t(page.lang, 'loading')) page.message('');
     } catch (err) { page.message(failure(page.lang, err)); }
@@ -46,6 +46,8 @@ async function contents(page, view, cache, options) {
   switch (view.kind) {
     case 'market': return marketplace(page, cache);
     case 'installed': return installationList(page, options);
+    // Fetched when the tab is opened; its size has a line of its own (build-budget.js).
+    case 'themes': return (await import('./themes.js')).themesPage(page);
     case 'settings': return installedSettings(page, view);
     case 'candidate': return candidatePage(page, view);
     case 'operation': return operationView(page, view.op, options.onComplete);
@@ -53,14 +55,20 @@ async function contents(page, view, cache, options) {
   }
 }
 
-/** @param {Page} page @param {HTMLElement} header @param {'market'|'installed'} selected */
+/** @param {Page} page @param {HTMLElement} header @param {import('./management').Tab} selected */
 function tabs(page, header, selected) {
+  header.className += ' plugin-tabs';
   header.replaceChildren(el('h2', t(page.lang, 'plugins')));
-  for (const kind of /** @type {const} */ (['market', 'installed'])) {
+  /** @type {HTMLElement | null} */
+  let current = null;
+  for (const kind of /** @type {const} */ (['market', 'installed', 'themes'])) {
     const tab = page.button(t(page.lang, kind), () => page.open({kind}), false, true);
-    if (kind === selected) tab.setAttribute('aria-current', 'page');
     header.append(tab);
+    if (kind !== selected) continue;
+    tab.setAttribute('aria-current', 'page');
+    current = tab;
   }
+  current?.scrollIntoView?.({block: 'nearest', inline: 'nearest'}); // The row scrolls sideways on a phone with a large font.
 }
 
 /** @param {unknown} error */

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         measurement_windows,
         plugin_reading,
         reading,
+        rows_by_instant,
         step_maintenance,
         step_packets,
         workout_matching,
@@ -42,8 +43,8 @@ if TYPE_CHECKING:
     from .current_sleep import sleep_wake_filter as sleep_wake_filter
     from .current_sleep import sleep_wake_window as sleep_wake_window
     from .current_steps import read_current_steps as read_current_steps
-    from .current_weight import latest_weight as latest_weight
     from .current_weight import read_current_weight as read_current_weight
+    from .current_weight import weight_groups as weight_groups
     from .current_workouts import nonnegative_metrics as nonnegative_metrics
     from .current_workouts import read_current_workouts as read_current_workouts
     from .daily_admission import AdmissionBook as AdmissionBook
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
     from .daily_admission import Total as Total
     from .dashboard_manual import latest_measurement_value as latest_measurement_value
     from .dashboard_manual import latest_measurements as latest_measurements
+    from .dashboard_manual import measurement_groups as measurement_groups
     from .dashboard_queries import CalendarRead as CalendarRead
     from .dashboard_queries import DashboardQuery as DashboardQuery
     from .dashboard_rows import DAILY_METRICS as DAILY_METRICS
@@ -122,6 +124,10 @@ if TYPE_CHECKING:
     from .reading import TracedArchiveReaders as TracedArchiveReaders
     from .reading import TracedDailyReader as TracedDailyReader
     from .reading import WorkoutRecord as WorkoutRecord
+    from .rows_by_instant import ReadCutShort as ReadCutShort
+    from .rows_by_instant import TiedReadings as TiedReadings
+    from .rows_by_instant import newest_rows as newest_rows
+    from .rows_by_instant import page_sizes as page_sizes
     from .step_maintenance import refresh_step_hours as refresh_step_hours
     from .step_packets import PacketsUnusable as PacketsUnusable
     from .step_packets import packed_documents as packed_documents
@@ -150,6 +156,7 @@ __all__ = [
     "measurement_windows",
     "reading",
     "plugin_reading",
+    "rows_by_instant",
     "step_maintenance",
     "step_packets",
     "workout_matching",
@@ -166,12 +173,13 @@ _CONTRACT = {
     "sleep_wake_filter": "current_sleep",
     "sleep_wake_window": "current_sleep",
     "read_current_steps": "current_steps",
-    "latest_weight": "current_weight",
     "read_current_weight": "current_weight",
+    "weight_groups": "current_weight",
     "nonnegative_metrics": "current_workouts",
     "read_current_workouts": "current_workouts",
     "latest_measurement_value": "dashboard_manual",
     "latest_measurements": "dashboard_manual",
+    "measurement_groups": "dashboard_manual",
     "AdmissionBook": "daily_admission",
     "AdmissionBuilder": "daily_admission",
     "CellKey": "daily_admission",
@@ -246,6 +254,10 @@ _CONTRACT = {
     "TracedArchiveReaders": "reading",
     "TracedDailyReader": "reading",
     "WorkoutRecord": "reading",
+    "ReadCutShort": "rows_by_instant",
+    "TiedReadings": "rows_by_instant",
+    "newest_rows": "rows_by_instant",
+    "page_sizes": "rows_by_instant",
     "refresh_step_hours": "step_maintenance",
     "PacketsUnusable": "step_packets",
     "packed_documents": "step_packets",

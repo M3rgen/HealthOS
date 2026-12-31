@@ -1,0 +1,209 @@
+/* The trend card (trend-card.js), loaded with it. It shares a grid area with the panel it lies over
+   and has no size of its own (contain), so opening it moves nothing; that panel is only hidden and
+   comes back when the card closes. Where every card is shown it covers the connection panel, beside
+   the figure; where the cards are tabs it covers the history, so the figure stays in view. */
+@layer components {
+  .trend-card {
+    contain: size layout;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto minmax(4.5rem, 1fr);
+    gap: 6px 10px;
+    align-items: center;
+    min-width: 0;
+    min-height: 0;
+    padding: 10px 14px;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .right-column > .trend-card,
+  .trend-card + .connection {
+    grid-area: 1 / 1;
+  }
+  .trend-card + :is(.connection, .history) {
+    visibility: hidden;
+  }
+  #overview > .trend-card,
+  #overview > .trend-card + .history {
+    grid-area: 2 / 1;
+  }
+  .trend-title {
+    font-size: 1.0625rem;
+    line-height: 1.25;
+  }
+  /* What the reader should know about the chart, in one quiet line. */
+  .trend-note {
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+  .trend-close {
+    grid-area: 1 / 3;
+  }
+  .trend-tools {
+    grid-area: 1 / 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .trend-plot {
+    grid-area: 2 / 1 / auto / -1;
+    position: relative;
+    align-self: stretch;
+    min-height: 0;
+    border-radius: min(var(--radius-control), 8px);
+    font-size: 0.75rem;
+    touch-action: pan-y;
+    user-select: none;
+  }
+  /* Outside it: the chosen day's value would cover the ring. */
+  .trend-plot:focus-visible {
+    --focus-at: 0px;
+  }
+  .trend-plot > svg {
+    position: absolute;
+    inset: 0;
+  }
+  .trend-plot text {
+    fill: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .trend-tip {
+    position: absolute;
+    z-index: 1;
+    padding: 4px 9px;
+    border: 1px solid color-mix(in srgb, var(--trend-color) 45%, transparent);
+    border-radius: min(var(--radius-control), 9px);
+    background: var(--surface-2);
+    color: var(--text);
+    line-height: 1.3;
+    white-space: nowrap;
+    pointer-events: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .trend-status {
+    grid-area: 2 / 1 / auto / -1;
+    z-index: 1;
+    justify-self: center;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+  .trend-periods {
+    display: flex;
+    padding: 2px;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius-control);
+    background: var(--page);
+  }
+  .trend-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 32px;
+    min-height: 30px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: min(var(--radius-control), 8px);
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .trend-button:hover:enabled {
+    color: var(--text);
+    background: var(--amber-soft);
+  }
+  .trend-button[aria-pressed="true"] {
+    color: var(--text);
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--amber-line);
+  }
+  .trend-button[hidden] {
+    display: none;
+  }
+  .trend-close svg {
+    width: 18px;
+    height: 18px;
+  }
+  /* The dashed line of the previous period, and the lit point on the model. */
+  .trend-compare::before {
+    content: "";
+    flex: none;
+    width: 18px;
+    border-top: 2px dashed currentColor;
+  }
+  .trend-pin::before {
+    content: "";
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 30%, transparent);
+  }
+  .trend-pin[aria-pressed="true"]::before {
+    background: var(--trend-color);
+  }
+  @media (max-width: bp(w1150)) {
+    .trend-button > span {
+      display: none;
+    }
+  }
+  /* Tabs: 44 px controls. The tools take the strip beside the assistant's bubble, which rests over
+     the bottom right corner, and the plot takes everything between them and the title. */
+  @media (max-width: bp(w900)), (max-height: 30em) {
+    .trend-card {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(4.5rem, 1fr) auto;
+      gap: 2px 6px;
+      padding: 4px 8px;
+    }
+    .trend-close {
+      grid-area: 1 / 2;
+    }
+    .trend-tools {
+      grid-area: 3 / 1 / auto / -1;
+      gap: 0;
+      min-height: var(--launcher-strip, 52px);
+      padding-right: 54px;
+    }
+    .trend-periods {
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+    .trend-button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+  /* Beside the tabbed card. */
+  @media (max-height: 30em) and (min-width: bp(w568)) {
+    #overview > .trend-card,
+    #overview > .trend-card + .history {
+      grid-area: 1 / 2;
+    }
+  }
+  /* The history is only a bar here: the card takes the whole overview until it closes. */
+  @media (height < 18.75em) and (max-width: bp(w567)),
+    (max-height: 30em) and (max-height: 420px) and (max-width: bp(w567)) {
+    #overview > .trend-card {
+      grid-area: 1 / 1 / 3 / 2;
+      z-index: 1;
+    }
+    #overview:has(> .trend-card) > .overview-grid {
+      grid-area: 1 / 1;
+      visibility: hidden;
+    }
+    /* No event tells of visibility; the canvas losing its box does (body.js), and nothing moves.
+       three.js writes the canvas's display into its style attribute. */
+    #overview:has(> .trend-card) #body-model canvas {
+      display: none !important;
+    }
+  }
+}

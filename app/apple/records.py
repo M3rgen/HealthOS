@@ -28,7 +28,6 @@ HAE_WORKOUT = "hae-workout"  # Health Auto Export data.workouts[] item
 KINDS = (QUANTITY, CATEGORY, RECORD, WORKOUT, ACTIVITY_SUMMARY, HAE_METRIC, HAE_WORKOUT)
 
 # Field limits of the historical Apple raw record columns.
-TYPE_LENGTH = 128
 TEXT_LENGTH = 255
 
 

@@ -4,10 +4,8 @@ from copy import deepcopy
 
 from derived_records import store as archive
 from retrieval_records import point
-from sqlalchemy import update
 
 from app.google_health.data_types import REGISTRY
-from app.models.health import Steps
 
 BAD_NUMBERS = ("sNaN", "NaN", "Infinity", "-Infinity", "1e2000000", "1e99999999999999999999")
 # (data type, payload path, normalized column, source multiplier)
@@ -68,16 +66,3 @@ async def store_read_correction(sessions, kind, *records):
                 payload["count" if kind == "steps" else "beatsPerMinute"] = 1
         await archive(sessions, kind, *seeds)
     return await archive(sessions, kind, *records)
-
-
-async def store_legacy_steps(sessions, kind, *records):
-    # SQLite-only read fixtures deliberately exceed PostgreSQL Numeric. Keep the
-    # historical arithmetic regression independent of the stricter ingestion path.
-    await store_read_correction(sessions, kind, *records)
-    async with sessions.begin() as session:
-        for record in records:
-            await session.execute(
-                update(Steps)
-                .where(Steps.google_data_point_id == record["name"])
-                .values(count=record["steps"]["count"])
-            )

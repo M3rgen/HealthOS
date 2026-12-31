@@ -158,13 +158,16 @@ class _Planner:
         span = self.chains.spans.get(row.identity.source)
         return span.first.isoformat() if span is not None else ""
 
-    def add_link(self, row: Row, holder: Row) -> None:
+    def _append_link(self, row: Row, holder: Row) -> None:
         self.plan.links.append(
             (row, holder, supersession_reason(self.spec, row.raw_json, holder.raw_json))
         )
         self.edges[row.raw_id].add(holder.raw_id)
         self.existing.add((row.raw_id, holder.raw_id))
         self.dependents[holder.raw_id].append(row.raw_id)
+
+    def add_link(self, row: Row, holder: Row) -> None:
+        self._append_link(row, holder)
         self.hidden.add(row.raw_id)
         # What the row held, the holder holds now (one step for readers): rows of the
         # holder's fingerprint, and rows of others that measured the same.
@@ -183,12 +186,7 @@ class _Planner:
                 and (dependent, holder.raw_id) not in self.existing
                 and not self.reaches(holder.raw_id, dependent)
             ):
-                self.plan.links.append(
-                    (held, holder, supersession_reason(self.spec, held.raw_json, holder.raw_json))
-                )
-                self.edges[dependent].add(holder.raw_id)
-                self.existing.add((dependent, holder.raw_id))
-                self.dependents[holder.raw_id].append(dependent)
+                self._append_link(held, holder)
 
     def join(self, row: Row, holder: Row) -> bool:
         if (row.raw_id, holder.raw_id) in self.existing:

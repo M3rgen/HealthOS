@@ -25,6 +25,7 @@ PINNED_COLUMNS = {
     "apple_sources": (
         "source_name device first_seen_at last_seen_at last_data_at data_types channels records"
     ),
+    "archive_redactions": "id redacted_at table_name row_id revision body_sha256 body_size reason",
     "context_journal_entries": (
         "id kind answer event_at window_start window_end score label_id event_precision "
         "timezone utc_offset_minutes supersedes_id entered_at"

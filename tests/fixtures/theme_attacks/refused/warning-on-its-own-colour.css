@@ -1,0 +1,5 @@
+/* warning ground in the warning's own colour */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { background: currentColor; }
+}

@@ -31,19 +31,13 @@ from .retrieval_coverage import (
     evidence,
 )
 
-WITHOUT_VALUE = (
-    "empty_response",
-    "returned_without_value",
-    "not_retrieved",
-    "incomplete",
-    "unknown",
-)
 NAMES = {
     "completed_empty": "empty_response",
     "completed_with_records": "returned_without_value",
     "not_attempted": "not_retrieved",
     "incomplete": "incomplete",
 }
+WITHOUT_VALUE = (*NAMES.values(), "unknown")
 # Evidence reads per metric; one card never runs an unbounded number of them.
 MAX_PIECES = 64
 # Gap periods listed for a single metric; the rest is counted in ``gaps_omitted``.

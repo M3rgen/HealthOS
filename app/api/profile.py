@@ -5,7 +5,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import bounded_body, require_job_request
+from app.api.deps import bounded_body, json_request_body, require_job_request
 from app.db.session import get_session
 from app.schemas.profile import Profile
 from app.services.operations import profile
@@ -26,12 +26,7 @@ async def get_profile(session: AsyncSession = Depends(get_session)) -> Profile:
 @router.put(
     "",
     dependencies=[Depends(require_job_request)],
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {"application/json": {"schema": ProfileBody.model_json_schema()}},
-        }
-    },
+    openapi_extra=json_request_body(ProfileBody),
     response_model=Profile,
 )
 async def put_profile(request: Request, session: AsyncSession = Depends(get_session)) -> Profile:

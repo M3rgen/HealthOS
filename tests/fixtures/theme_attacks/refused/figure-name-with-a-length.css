@@ -1,0 +1,5 @@
+/* a figure name with a length */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --figure-x: 9px; }
+}

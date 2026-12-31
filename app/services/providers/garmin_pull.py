@@ -47,19 +47,13 @@ from app.schemas.status import GarminDaily, GarminStatus
 from app.services.identities import Policy, category
 
 from .garmin_activity_files import ActivityFiles, FilePullResult
+from .garmin_bounded import day_chunks
 from .garmin_checkpoints import Checkpoints, Fenced
 from .garmin_daily_summary import daily_summaries
 from .garmin_daily_summary import day_summary as _day  # noqa: F401 - existing public import
 from .garmin_file_archive import file_counts
 from .garmin_ingestion import GarminPage, GarminSource
-from .garmin_kinds import (  # noqa: F401 - existing public imports
-    ACTIVITY_PAGE,
-    BY_NAME,
-    KIND_NAMES,
-    KINDS,
-    Kind,
-    iso,
-)
+from .garmin_kinds import BY_NAME, KIND_NAMES, KINDS, Kind, iso
 from .garmin_normalization import normalize as normalize_archive
 from .garmin_normalization import read_status as normalization_status
 from .ingestion_contracts import FetchControls, IngestionSource, ingest_pages
@@ -84,11 +78,7 @@ def windows(start: date, end: date, max_days: int) -> Iterator[tuple[date, date]
     """Inclusive chunks of at most ``max_days`` days covering ``start``..``end``."""
     if end < start:
         return
-    cursor = start
-    while cursor <= end:
-        stop = min(end, cursor + timedelta(days=max_days - 1))
-        yield cursor, stop
-        cursor = stop + timedelta(days=1)
+    yield from day_chunks(start, end, days=max_days)
 
 
 def plan(kind: Kind, start: date, end: date) -> list[tuple[date, date]]:

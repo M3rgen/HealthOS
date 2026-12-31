@@ -1,0 +1,5 @@
+/* the same over the page */
+@layer base, components, theme, overrides;
+@layer theme {
+body::after { content: ""; position: fixed; top: 0; left: 0; pointer-events: none; width: 33554400px; height: 33554400px; background: repeating-linear-gradient(45deg, #f001 0, #00f1 2px); }
+}

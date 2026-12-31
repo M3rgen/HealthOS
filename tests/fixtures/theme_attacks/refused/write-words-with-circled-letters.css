@@ -1,0 +1,5 @@
+/* write words with enclosed letters, which rule 18 says cannot be done */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll > button::before { content: "ⒸⒶⓃⒸ"; } .plugin-scroll > button::after { content: "ⒺⓁ"; }
+}

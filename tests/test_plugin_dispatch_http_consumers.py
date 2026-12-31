@@ -207,6 +207,8 @@ async def test_worker_failure_decision_is_local_to_one_consumer(
             await assert_isolated(api)
             assert consumers.runtime.in_use == 0
             if mode == "timeout":
+                # The answer does not wait for the kill to be reaped; the host still has to do it.
+                await asyncio.wait_for(worker.loaded.process.wait_closed(), 8)
                 assert worker.loaded.process.returncode is not None
             if mode != "capacity":
                 await worker.load(consumers.source)

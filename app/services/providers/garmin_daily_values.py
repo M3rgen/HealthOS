@@ -8,7 +8,7 @@ from decimal import Decimal, DecimalException
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import Select, SQLColumnExpression, String, false, select
+from sqlalchemy import Select, String, false, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -19,7 +19,7 @@ from app.core.normalization import prepare_numeric
 from app.core.providers import GARMIN
 from app.core.timeutil import as_utc
 from app.db.dialect import PostgreSQL, database
-from app.models.garmin import GarminDailyProjection, GarminRawRecord
+from app.models.garmin import GarminRawRecord
 from app.models.health import HeartRateVariability, OxygenSaturation, RestingHeartRate
 from app.services import readers as boundary
 from app.services.readers import InputEvidence, projection_id, raw_reference
@@ -109,16 +109,6 @@ def _eligible_bound_scalar(metric: str, source: Operand | None) -> bool:
     except DecimalException:
         return False
     return eligible_daily(metric, fitted[column.key])
-
-
-def published_projection(source_record_id: SQLColumnExpression[str | None]):
-    # The eligibility predicate already requires the newest projection to point to
-    # this row when a projection exists. This probe only distinguishes legacy rows.
-    return (
-        select(GarminDailyProjection.id)
-        .where(GarminDailyProjection.source_record_id == source_record_id)
-        .exists()
-    )
 
 
 @dataclass(frozen=True)

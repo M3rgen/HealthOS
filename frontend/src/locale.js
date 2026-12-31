@@ -6,8 +6,6 @@ import { language } from './i18n/index.js';
 export const locale = language === 'en' ? 'en-GB' : 'tr-TR';
 /** new Intl.DateTimeFormat in the interface locale. @param {Intl.DateTimeFormatOptions} options */
 export const dateFormat = options => new Intl.DateTimeFormat(locale, options);
-/** A date-time string in the interface locale (Date#toLocaleString). @param {string|number|Date} value @param {Intl.DateTimeFormatOptions} options */
-export const dateTime = (value, options) => new Date(value).toLocaleString(locale, options);
 /** A number with the interface's grouping and decimal separator. @param {string|number} value @param {number} [digits] */
 export const number = (value, digits = 0) => Number(value).toLocaleString(locale, { maximumFractionDigits: digits });
 /** Lower case by the interface language's rules (Turkish İ/ı). @param {unknown} text */

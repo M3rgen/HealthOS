@@ -38,17 +38,49 @@ from .source_chain_evidence import owner_decision_of, parse_agreement, parse_evi
 from .source_chain_model import Chains
 from .source_chain_repository import load_chains
 
-_ALIAS_MISMATCH_SQL = text(
-    "SELECT a.data_type, a.identity_key FROM raw_health_data_identity a "
-    "JOIN raw_health_data r ON r.id = a.raw_id "
-    "WHERE r.data_type <> a.data_type OR r.google_data_point_id <> a.google_data_point_id"
-)
-_LINK_MISMATCH_SQL = text(
-    "SELECT s.old_raw_id FROM raw_health_data_supersessions s "
-    "JOIN raw_health_data o ON o.id = s.old_raw_id JOIN raw_health_data n ON n.id = s.new_raw_id "
-    "WHERE o.data_type <> s.data_type OR n.data_type <> s.data_type "
-    "OR o.google_data_point_id <> s.old_google_data_point_id "
-    "OR n.google_data_point_id <> s.new_google_data_point_id"
+# Compare every alias and both ends of every link against one projection of the raw table.
+# Keep the body comparison separate so no JSON goes through this join. Only bad keys and
+# live ends of in-force links need to survive it. The raw id PK and both link FKs give one
+# comparison per end. The link PK (old_raw_id, new_raw_id) gives one error per bad link,
+# even if both ends disagree, without merging different links of the same old row.
+_RAW_KEYS_SQL = text(
+    f"""
+    WITH expected AS (
+        SELECT a.raw_id, a.data_type, a.google_data_point_id, a.identity_key,
+               NULL AS old_raw_id, NULL AS new_raw_id, false AS holder, false AS active
+        FROM raw_health_data_identity a
+        UNION ALL
+        SELECT CASE WHEN side.holder THEN s.new_raw_id ELSE s.old_raw_id END, s.data_type,
+               CASE WHEN side.holder THEN s.new_google_data_point_id
+                    ELSE s.old_google_data_point_id END,
+               NULL, s.old_raw_id, s.new_raw_id, side.holder, {in_force_sql("s")}
+        FROM raw_health_data_supersessions s
+        CROSS JOIN (SELECT false AS holder UNION ALL SELECT true) side
+    ), compared AS (
+        SELECT e.old_raw_id, e.new_raw_id, e.holder, e.identity_key,
+               CASE WHEN e.identity_key IS NOT NULL THEN e.data_type END AS alias_type,
+               r.data_type <> e.data_type OR r.google_data_point_id <> e.google_data_point_id
+                   AS mismatch,
+               e.active AND r.source_deleted_at IS NULL AS live
+        FROM expected e JOIN raw_health_data r ON r.id = e.raw_id
+    ), checked AS MATERIALIZED (
+        SELECT * FROM compared WHERE mismatch OR live
+    )
+    SELECT alias_type, identity_key, old_raw_id, 0 AS counted_again
+    FROM checked WHERE identity_key IS NOT NULL
+    UNION ALL
+    SELECT NULL, NULL, old_raw_id, 0 FROM checked
+    WHERE old_raw_id IS NOT NULL AND mismatch
+    GROUP BY old_raw_id, new_raw_id
+    UNION ALL
+    SELECT NULL, NULL, NULL, count(*) FROM (
+        -- Live rows superseded only by links in force whose holders are all marked deleted:
+        -- readers count them again. A group here holds live ends of links in force, so one
+        -- without a live holder has a live old row.
+        SELECT old_raw_id FROM checked WHERE live
+        GROUP BY old_raw_id HAVING count(*) FILTER (WHERE holder) = 0
+    ) counted
+    """
 )
 # Every cycle of links, of any state (a cycle in force would hide all its rows).
 _LINK_CYCLE_SQL = text(
@@ -59,16 +91,6 @@ _LINK_CYCLE_SQL = text(
     " JOIN raw_health_data_supersessions s ON s.old_raw_id = w.current_id"
     " WHERE w.depth < 64 AND w.current_id <> w.start_id)"
     " SELECT DISTINCT start_id FROM walk WHERE current_id = start_id"
-)
-# Live rows superseded only by links in force whose holders are all marked deleted: readers
-# count them again.
-_COUNTED_AGAIN_SQL = text(
-    "SELECT count(DISTINCT s.old_raw_id) FROM raw_health_data_supersessions s "
-    "JOIN raw_health_data o ON o.id = s.old_raw_id "
-    f"WHERE o.source_deleted_at IS NULL AND {in_force_sql('s')} "
-    "AND NOT EXISTS (SELECT 1 FROM raw_health_data_supersessions s2 "
-    "JOIN raw_health_data h ON h.id = s2.new_raw_id WHERE s2.old_raw_id = s.old_raw_id "
-    f"AND h.source_deleted_at IS NULL AND {in_force_sql('s2')})"
 )
 # Every identity-merged event (raw_health_data_events, guarded by 0011) has its link: a
 # supersession table that was emptied or swapped for an empty copy shows up here.
@@ -150,7 +172,7 @@ async def verify_identities(session: AsyncSession) -> tuple[int, list[str], list
     for data_type in sorted(
         {*recorded, *(row[0] for row in decisions.values()), *await _device_types(session)}
     ):
-        chains[data_type] = await _verify_chains(session, data_type)
+        chains[data_type] = await load_chains(session, data_type)
     link_errors, link_notes = await verify_supersessions(session, chains, spec_for)
     errors.extend(link_errors)
     notes.extend(link_notes)
@@ -180,10 +202,16 @@ async def _missing_tables_error(session: AsyncSession, missing: list[str]) -> li
 
 
 async def _verify_raw_links(session: AsyncSession, errors: list[str], notes: list[str]) -> None:
-    for data_type, key in await session.execute(_ALIAS_MISMATCH_SQL):
-        errors.append(f"identity alias {data_type}/{key} does not match its raw row")
-    for (raw_id,) in await session.execute(_LINK_MISMATCH_SQL):
-        errors.append(f"supersession of raw row {raw_id} does not match its rows")
+    for data_type, key, raw_id, counted_again in await session.execute(_RAW_KEYS_SQL):
+        if key is not None:
+            errors.append(f"identity alias {data_type}/{key} does not match its raw row")
+        elif raw_id is not None:
+            errors.append(f"supersession of raw row {raw_id} does not match its rows")
+        elif counted_again:
+            notes.append(
+                f"{counted_again} superseded row(s) count again: every row that held each was "
+                "marked deleted at the source while the row itself is live"
+            )
     for (raw_id,) in await session.execute(_LINK_CYCLE_SQL):
         errors.append(f"supersession of raw row {raw_id} forms a cycle")
     for (raw_id,) in await session.execute(_MERGED_WITHOUT_LINK_SQL):
@@ -192,12 +220,6 @@ async def _verify_raw_links(session: AsyncSession, errors: list[str], notes: lis
             "(the supersession table lost rows or was replaced)"
         )
     errors.extend(await _foreign_history(session))
-    counted_again = await session.scalar(_COUNTED_AGAIN_SQL) or 0
-    if counted_again:
-        notes.append(
-            f"{counted_again} superseded row(s) count again: every row that held each was "
-            "marked deleted at the source while the row itself is live"
-        )
 
 
 def _verify_devices(chains: dict[str, Chains], errors: list[str], notes: list[str]) -> None:
@@ -435,29 +457,24 @@ async def _counted_twice(
     one device (as the live chains make it) and one reading that readers all count - and
     the records with more than one counted row of one fingerprint (two values of one source
     at one instant: one of them is no longer returned)."""
-    counted = (raw_counted(), RawHealthData.source_start_time.is_not(None))
-    shared = (
-        select(RawHealthData.data_type, RawHealthData.source_start_time)
-        .where(*counted)
-        .group_by(RawHealthData.data_type, RawHealthData.source_start_time)
-        .having(func.count() > 1)
+    raw = RawHealthData
+    key = (raw.data_type, raw.source_start_time)
+    # Eligibility is tested once, over the whole table (PostgreSQL then reads each table it
+    # probes once); only the id and the group key go through the window's sort.
+    counted = (
+        select(raw.id, *key, func.count().over(partition_by=key).label("copies"))
+        .where(raw_counted(), raw.source_start_time.is_not(None))
         .subquery()
     )
+    start = (counted.c.data_type, counted.c.source_start_time)
     # The stored text, read once the strict way: a body no writer produced is the payload
     # check's mismatch already and is left out here instead of failing a second reading.
     query = (
-        select(
-            RawHealthData.data_type,
-            RawHealthData.source_start_time,
-            database(session).retained_text(RawHealthData.raw_json),
-        )
-        .join(
-            shared,
-            (shared.c.data_type == RawHealthData.data_type)
-            & (shared.c.source_start_time == RawHealthData.source_start_time),
-        )
-        .where(*counted)
-        .order_by(RawHealthData.data_type, RawHealthData.source_start_time)
+        select(*start, database(session).retained_text(raw.raw_json))
+        .select_from(counted)
+        .join(raw, raw.id == counted.c.id)
+        .where(counted.c.copies > 1)
+        .order_by(*start)
     )
     doubled: Counter = Counter()
     twice_by_one: Counter = Counter()
@@ -494,10 +511,6 @@ async def _counted_twice(
 
 async def _device_types(session: AsyncSession) -> list[str]:
     return list((await session.scalars(select(RawSourceDevice.data_type).distinct())).all())
-
-
-async def _verify_chains(session: AsyncSession, data_type: str) -> Chains:
-    return await load_chains(session, data_type)
 
 
 # Rows whose earlier payloads came from another source than the current one (PostgreSQL;

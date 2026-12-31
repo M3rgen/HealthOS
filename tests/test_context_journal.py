@@ -416,8 +416,12 @@ async def assert_umay_journal_read_is_private(client, sessions, caplog, label):
         row["event_at"] == current and row["label"] == label["name"] for row in reply["entries"]
     )
     assert all(row["event_at"] not in (previous, withdrawn) for row in reply["entries"])
+    # A record's own clock, thread and task numbers are digits too and can spell a fixture's
+    # microsecond by chance; they are logging's bookkeeping and hold nothing of the journal.
+    own = {"created", "msecs", "relativeCreated", "thread", "process", "taskName", "asctime"}
     for record in caplog.records[mark:]:
-        rendered = repr((record.getMessage(), record.args, record.__dict__))
+        fields = {key: value for key, value in record.__dict__.items() if key not in own}
+        rendered = repr((record.getMessage(), record.args, fields))
         assert all(secret not in rendered for secret in ("631741", "631742", "631743", "withdrawn"))
 
 

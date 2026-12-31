@@ -1766,6 +1766,25 @@ def test_the_bridge_warning_does_not_blame_login_alone():
 
 
 @needs_pwsh
+@pytest.mark.parametrize("version", ["0.3.1", "0.3.1.1", "0.3.10", "unknown", None])
+def test_summary_names_the_theme_tab_only_for_a_checkout_that_has_it(checkout, home, version):
+    if version is not None:
+        (checkout / "pyproject.toml").write_text(
+            f'[project]\nversion = "{version}"\n', encoding="utf-8"
+        )
+    expected = version in {"0.3.1.1", "0.3.10"}
+    for language, tab in (
+        ("en", "System > Plugins > Themes"),
+        ("tr", "Sistem > Eklentiler > Temalar"),
+    ):
+        result, _ = dry_run(
+            checkout, home, "-Platform", "windows", "-Mode", "trial", "-Lang", language
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (tab in result.stdout) == expected
+
+
+@needs_pwsh
 def test_an_existing_checkout_of_another_version_is_named(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()

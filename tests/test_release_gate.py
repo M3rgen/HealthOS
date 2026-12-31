@@ -46,6 +46,8 @@ def run(status="completed", conclusion="success", sha=COMMIT):
     return {
         "status": status,
         "conclusion": conclusion,
+        "event": "push",
+        "head_branch": "main",
         "head_sha": sha,
         "html_url": "https://example.invalid/run/1",
         "url": "https://example.invalid/api/run/1",
@@ -100,6 +102,15 @@ def test_failed_cancelled_or_foreign_runs_are_refused():
     clock = iter([0.0, 1e9])
     with pytest.raises(gate.GateError, match="no successful CI run"):
         require([run(sha=OTHER)], now=lambda: next(clock))
+
+
+@pytest.mark.parametrize(
+    "change", [{"event": "pull_request"}, {"head_branch": "candidate"}, {"head_branch": None}]
+)
+def test_foreign_event_or_branch_cannot_satisfy_the_query(change):
+    clock = iter([0.0, 1e9])
+    with pytest.raises(gate.GateError, match="no successful CI run"):
+        require([run() | change], now=lambda: next(clock))
 
 
 def test_pending_ci_is_awaited_and_never_passes_on_deadline():
@@ -218,6 +229,33 @@ def notes_tree(tmp_path, body="Short summary.\n\n## Highlights\n\n- One thing.\n
         f'# comment\nhealthos-release namespaces="git" ssh-ed25519 {key}\n', encoding="utf-8"
     )
     return tmp_path
+
+
+def test_offline_inputs_match_the_commit_and_require_a_dated_heading(tmp_path, monkeypatch):
+    root = notes_tree(tmp_path)
+    monkeypatch.chdir(root)
+    (root / "scripts").mkdir()
+    (root / "scripts/release_gate.py").write_text("# synthetic\n")
+    (root / "pyproject.toml").write_text(PYPROJECT)
+    changelog = root / "CHANGELOG.md"
+    changelog.write_text("## [1.2.3] - 2026-10-12\n")
+    files = (path for path in root.rglob("*") if path.is_file())
+    blobs = {path.relative_to(root).as_posix(): path.read_bytes() for path in files}
+
+    def show(argv, capture_output):
+        assert capture_output and argv[:2] == ["git", "show"]
+        assert argv[2].startswith(COMMIT + ":")
+        return subprocess.CompletedProcess(argv, 0, stdout=blobs[argv[2].split(":", 1)[1]])
+
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: COMMIT)
+    monkeypatch.setattr(subprocess, "run", show)
+    assert gate.main(["inputs"]) == 0
+    changelog.write_text("## [1.2.3] - Unreleased\n")
+    with pytest.raises(gate.GateError, match="different from HEAD"):
+        gate.check_inputs()
+    blobs["CHANGELOG.md"] = changelog.read_bytes()
+    with pytest.raises(gate.GateError, match="dated changelog"):
+        gate.check_inputs()
 
 
 def test_signer_fingerprint_matches_the_openssh_format():

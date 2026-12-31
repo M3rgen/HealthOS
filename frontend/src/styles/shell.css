@@ -8,9 +8,9 @@
   box-shadow: var(--shadow-1);
 }
 .notice.error {
-  color: #ffc7d1;
-  border-color: color-mix(in srgb, var(--heart-icon) 40%, transparent);
-  background: color-mix(in srgb, var(--heart-icon) 9%, var(--surface));
+  color: color-mix(in srgb, var(--bad) 50%, var(--text));
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+  background: color-mix(in srgb, var(--bad) 9%, var(--surface));
 }
 .sr-only {
   /* Fixed, not absolute: an absolute box in a scrolled panel would extend the page itself. */
@@ -105,7 +105,7 @@ main > .notice:not([hidden]) {
 }
 .notice-close:hover {
   color: var(--text);
-  background: rgb(255 255 255 / 0.06);
+  background: var(--edge);
 }
 .notice-close > [data-icon] {
   width: 16px;

@@ -19,6 +19,11 @@ receipt only after the restored archive, rebuilt values and daily checks match a
 archive passes `healthos verify`. Once an import has been published, retrying the same package
 is refused and adds no second receipt.
 
+Packages from revision `20261227_0064_token_placeholder` also include `archive_redactions`, the list
+of Garmin token rows whose stored body a migration replaced
+([details](../MIGRATIONS.md#token-body-placeholder--20261227_0064_token_placeholder)). They need the
+updated verifier as well.
+
 Each receipt carries a local ID, import time, SHA-256 of the original verified manifest bytes,
 package format version, source software and schema versions, counts of the source tables compared
 (including zero) and the passed result. A later export carries earlier receipts. Import time, the
@@ -359,6 +364,11 @@ dışa aktarma ve çevrimdışı doğrulama makbuz oluşturmaz. Aşama II, geri 
 yeniden hesaplanan değerler ve günlük denetimler eşleşip geri yüklenen arşiv `healthos verify`
 denetiminden geçtikten sonra bir makbuz ekleyecek. İçe aktarma yayımlandıktan sonra aynı paketi
 yeniden içe aktarma girişimi reddedilir ve ikinci bir makbuz eklenmez.
+
+`20261227_0064_token_placeholder` revizyonuyla yazılan paketler ayrıca `archive_redactions`
+tablosunu, yani saklanan gövdesini bir göçün değiştirdiği Garmin belirteç satırlarının listesini
+taşır ([ayrıntılar](../MIGRATIONS.md#token-body-placeholder--20261227_0064_token_placeholder)).
+Bunlar için de güncel doğrulayıcı gerekir.
 
 Her makbuz yerel kimliği, içe aktarma zamanını, doğrulanmış özgün bildirim dosyasının SHA-256
 özetini, paket biçimi sürümünü, kaynak yazılım ve şema sürümlerini, karşılaştırılan kaynak

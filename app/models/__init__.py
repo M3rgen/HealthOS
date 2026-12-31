@@ -12,6 +12,7 @@ from app.models import identity_guards as identity_guards
 from app.models import step_invalidation as step_invalidation
 from app.models.apple import AppleImport, ApplePayload, AppleRawRecord, AppleSource
 from app.models.apple_packages import AppleImportPackage, AppleImportPackageMember
+from app.models.archive_redactions import ArchiveRedaction
 from app.models.context_journal import ContextJournalEntry, ContextJournalLabel
 from app.models.coverage_projection import (
     CoverageDirty,
@@ -89,6 +90,7 @@ __all__ = [
     "ApplePayload",
     "AppleRawRecord",
     "AppleSource",
+    "ArchiveRedaction",
     "PackageImport",
     "PlanState",
     "PlanVersion",

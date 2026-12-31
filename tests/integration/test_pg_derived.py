@@ -38,6 +38,7 @@ from support.migration_chain import (
     PLUGIN_TABLES,
     RAW_SEEN_TABLES,
     READ_SOURCE_TABLES,
+    REDACTION_TABLES,
     SELECTED_MIGRATION,
     SLEEP_CHOICE_TABLES,
     STEP_PACKET_TABLES,
@@ -53,6 +54,7 @@ from app.google_health.data_types import REGISTRY
 from app.models import (
     apple,
     apple_packages,
+    archive_redactions,
     context_journal,
     coverage_invalidation,
     derived_invalidation,
@@ -121,6 +123,7 @@ def later_schema_contract():
         *READ_SOURCE_TABLES,
         *PACKAGE_IMPORT_TABLES,
         *DAILY_VALIDITY_TABLES,
+        *REDACTION_TABLES,
     }
     # Later tables' guards on their own new tables exist at head only.
     later = (
@@ -146,6 +149,7 @@ def later_schema_contract():
         | set(definitions(apple_packages.GUARDS)[0])
         | set(definitions(context_journal.GUARDS)[0])
         | set(definitions(package_imports.GUARDS)[0])
+        | set(definitions(archive_redactions.GUARDS)[0])
         | set(google_civil_days.SYNC_TRIGGERS)
     )
     return newer, later

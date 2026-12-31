@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import Header, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
+from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.cookie_security import request_scheme
@@ -122,6 +123,15 @@ def require_job_request(
             pass
     if not valid:
         raise HTTPException(403, "A same-origin job request is required")
+
+
+def json_request_body(model: type[BaseModel]) -> dict[str, Any]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": model.model_json_schema()}},
+        }
+    }
 
 
 async def bounded_body(

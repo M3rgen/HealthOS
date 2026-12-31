@@ -1179,6 +1179,7 @@ response cannot replace the embedding document's policy.
 
 ```text
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';
+style-src-elem 'self' 'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs=';
 style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:;
 worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self';
 frame-ancestors 'none'; connect-src 'self' blob:
@@ -1593,6 +1594,7 @@ does not assert that the repository already exists or what it contains.
 Configure a fixed HTTPS index URL, a local directory for air-gapped operation, or `off`.
 The server alone fetches metadata and archives;
 the browser fetches only local HealthOS API/assets. No GitHub token is required for reads.
+Themes are not plugins: they are listed in `themes.json` beside this index and have [a standard of their own](THEMES.md).
 
 [registry-index.schema.json](registry-index.schema.json) defines both the generated index and
 its reusable entry definition. Each `entries/<id>.json` is validated using `#/$defs/entry`

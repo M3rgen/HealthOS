@@ -1,0 +1,5 @@
+/* the same through the panel's own token */
+@layer base, components, theme, overrides;
+@layer theme {
+:root { --radius-panel: 999px; }
+}

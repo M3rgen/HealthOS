@@ -27,6 +27,13 @@ class GuardSet:
     def __post_init__(self) -> None:
         REGISTRY.append(self)
 
+    def set_statements(self, pg: dict[str, tuple[str, str]], functions: dict[str, str]) -> None:
+        self.pg, self.functions = pg, functions
+        self.triggers = tuple(
+            (table, name, sql.rsplit("EXECUTE FUNCTION ", 1)[1].removesuffix("()"))
+            for name, (table, sql) in pg.items()
+        )
+
     def postgresql(self, name: str, table: str, definition: str, function: str) -> None:
         self.pg[name] = (
             table,
@@ -69,6 +76,29 @@ class GuardSet:
 
 
 REGISTRY: list[GuardSet] = []
+
+
+def trigger_refs(operation: str) -> tuple[str, ...]:
+    if operation == "UPDATE":
+        return ("OLD", "NEW")
+    return ("OLD",) if operation == "DELETE" else ("NEW",)
+
+
+def add_pending_drain(
+    triggers: dict, functions: dict, table: str, trigger: str, function: str
+) -> None:
+    # Pending rows only dedupe one transaction's bumps; none may outlive its commit.
+    functions[function] = f"""
+BEGIN
+    DELETE FROM {table} WHERE xact = NEW.xact;
+    RETURN NULL;
+END
+"""
+    triggers[trigger] = (
+        table,
+        f"CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON {table} "
+        f"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {function}()",
+    )
 
 
 def definitions(declaration: GuardSet | None = None):

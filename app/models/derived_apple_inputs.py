@@ -201,36 +201,6 @@ def _raw_sleep_scope(pg: bool) -> str:
     return _apple_sleep_scope("n", pg)
 
 
-def apple_raw_condition() -> str:
-    # Compute the namespaced key once before probing the normalized indexes.
-    quantity = " OR ".join(
-        f"EXISTS (SELECT 1 FROM {table} n WHERE n.google_data_point_id = raw.key "
-        "AND n.provider = 'APPLE')"
-        for table in _QUANTITIES
-    )
-    return f"""EXISTS (
-      SELECT 1 FROM (SELECT 'apple:' || NEW.channel || ':' || NEW.kind || ':' || NEW.key AS key) raw
-      WHERE ({_apple_kind("NEW", "quantity")} AND ({quantity}))
-        OR ({_apple_kind("NEW", "category")} AND EXISTS (
-          SELECT 1 FROM sleep_sessions n WHERE n.google_data_point_id = raw.key
-            AND n.provider = 'APPLE')))"""
-
-
-def apple_raw_row_scope() -> str:
-    arms = []
-    for table in (*_QUANTITIES, "sleep_sessions"):
-        scope = (
-            _raw_step_scope(False)
-            if table == "steps"
-            else _raw_sleep_scope(False)
-            if table == "sleep_sessions"
-            else apple_normalized_scope(table, "n", False)
-        )
-        arms.append(f"""EXISTS (SELECT 1 FROM {table} n WHERE {apple_raw_match(table, "NEW")}
-          AND {_raw_effect(table, "NEW", pg=False)} AND {scope})""")
-    return " OR ".join(arms)
-
-
 def _raw_statement_arm(table: str) -> str:
     fields = {
         "steps": "n.start_time, n.end_time, n.google_data_point_id",

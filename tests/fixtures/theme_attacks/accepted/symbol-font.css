@@ -1,0 +1,5 @@
+/* a symbol font that the device has turns the warning into pictures */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { font-family: "Zapf Dingbats", Webdings, Wingdings; }
+}

@@ -1,0 +1,5 @@
+/* shadows of all children on the line above */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-group, .plugin-group > h3, .plugin-group > p, .plugin-group strong, .plugin-group span { box-shadow: 0 -6px 18px #1a2929, 0 -6px 18px #1a2929; }
+}

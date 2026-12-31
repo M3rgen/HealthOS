@@ -20,7 +20,7 @@ from app.models.raw_seen import RawHealthDataSeen
 from app.models.state import RawHealthData
 from app.services.dashboard_views import selected_build_context
 from app.services.interpretation import SelectedBuildContext, derived
-from support.migration_chain import HEAD, PLUGIN_NO_REPLACE
+from support.migration_chain import DAILY_VALIDITY, PLUGIN_NO_REPLACE
 
 OLD_METHODS = ("source-daily/12", "source-daily/13:0123456789abcdef")
 NEW_METHODS = ("source-daily/14", "source-daily/15:0123456789abcdef")
@@ -87,7 +87,7 @@ def check_daily_migration(config, engine, catalog, check_catalog):
     command.upgrade(config, PLUGIN_NO_REPLACE)
     prior = catalog()
     check_catalog(prior, head=False)
-    command.upgrade(config, HEAD)
+    command.upgrade(config, DAILY_VALIDITY)
     fresh = catalog()
     check_catalog(fresh, head=True)
     command.downgrade(config, PLUGIN_NO_REPLACE)
@@ -96,9 +96,9 @@ def check_daily_migration(config, engine, catalog, check_catalog):
     with engine.begin() as connection:
         seed_generations(connection)
     for operation, target, definitions in (
-        (command.upgrade, HEAD, prior),
+        (command.upgrade, DAILY_VALIDITY, prior),
         (command.downgrade, PLUGIN_NO_REPLACE, fresh),
-        (command.upgrade, HEAD, prior),
+        (command.upgrade, DAILY_VALIDITY, prior),
     ):
         before = cache_revisions(engine)
         pending_entry(engine, add=True)
@@ -111,17 +111,17 @@ def check_daily_migration(config, engine, catalog, check_catalog):
         assert catalog() == definitions
         assert cache_revisions(engine) == before
         with engine.connect() as connection:
-            current = PLUGIN_NO_REPLACE if target == HEAD else HEAD
+            current = PLUGIN_NO_REPLACE if target == DAILY_VALIDITY else DAILY_VALIDITY
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == current
             assert connection.scalar(text("SELECT count(*) FROM derived_day_pending")) == 1
         pending_entry(engine, add=False)
         operation(config, target)
-        returning = NEW_METHODS if target == HEAD else OLD_METHODS
+        returning = NEW_METHODS if target == DAILY_VALIDITY else OLD_METHODS
         assert cache_revisions(engine) == {
             method: (revision + (method in returning), built)
             for method, (revision, built) in before.items()
         }
-        assert catalog() == (fresh if target == HEAD else prior)
+        assert catalog() == (fresh if target == DAILY_VALIDITY else prior)
         # Simulate this generation being rebuilt before leaving it again.
         with engine.begin() as connection:
             connection.execute(
@@ -173,15 +173,15 @@ def check_impossible_counters(config, engine):
         return {(method, day): (revision, built) for method, day, revision, built in rows}
 
     for operation, target in (
-        (command.upgrade, HEAD),
+        (command.upgrade, DAILY_VALIDITY),
         (command.downgrade, PLUGIN_NO_REPLACE),
-        (command.upgrade, HEAD),
+        (command.upgrade, DAILY_VALIDITY),
         (command.downgrade, PLUGIN_NO_REPLACE),
     ):
         before = counters()
         operation(config, target)
         after = counters()
-        returning = NEW_METHODS if target == HEAD else OLD_METHODS
+        returning = NEW_METHODS if target == DAILY_VALIDITY else OLD_METHODS
         for (method, day), (revision, built) in after.items():
             if method not in returning:
                 assert (revision, built) == before[(method, day)], method
@@ -347,6 +347,15 @@ class CutoverCache:
         await self.build(sessions)
 
 
+def _cutover_cache(*sources):
+    return CutoverCache(
+        tuple(
+            selected_build_context(Settings(_env_file=None, healthos_sources=source))
+            for source in sources
+        )
+    )
+
+
 async def fresh_document(sessions, context, day):
     async with sessions() as session:
         result = await context.build(session, day, "UTC")
@@ -374,12 +383,7 @@ async def apple_versions(sessions, apple):
 
 async def check_generation_isolation(sessions, stage):
     apple, garmin, google, later = await prepare_cutover_inputs(sessions, stage)
-    cache = CutoverCache(
-        tuple(
-            selected_build_context(Settings(_env_file=None, healthos_sources=sources))
-            for sources in ("google,apple,garmin", "google")
-        )
-    )
+    cache = _cutover_cache("google,apple,garmin", "google")
     first, second = cache.contexts
     assert first.selection_key != second.selection_key
     old_methods = (
@@ -507,12 +511,7 @@ async def check_sleep_widening_scope(sessions, case):
         )
         async with sessions.begin() as writer:
             writer.add_all([night.normalized(), night.version(1), night.version(2)])
-    cache = CutoverCache(
-        tuple(
-            selected_build_context(Settings(_env_file=None, healthos_sources=sources))
-            for sources in ("google,apple,garmin", "google")
-        )
-    )
+    cache = _cutover_cache("google,apple,garmin", "google")
     await cache.build(sessions)
     state = await cache.state(sessions)
     context = cache.contexts[0]
@@ -563,9 +562,7 @@ async def check_awake_only_group_widening(sessions, write):
             ]
         ),
     )
-    cache = CutoverCache(
-        (selected_build_context(Settings(_env_file=None, healthos_sources="google,apple,garmin")),)
-    )
+    cache = _cutover_cache("google,apple,garmin")
     await cache.build(sessions)
     state = await cache.state(sessions)
     before = await fresh_document(sessions, cache.contexts[0], DAY)

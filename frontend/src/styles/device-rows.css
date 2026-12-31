@@ -65,13 +65,11 @@
     flex-direction: column;
     min-height: 0;
   }
-  #devices-dialog > .dialog-heading {
-    flex-shrink: 0;
-  }
   #devices-dialog h2 {
     font-size: 1.25rem;
     overflow-wrap: anywhere;
   }
+  #devices-dialog > .dialog-heading,
   #devices-close {
     flex-shrink: 0;
   }

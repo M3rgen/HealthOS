@@ -112,10 +112,6 @@ def _calendar_date(record: Any) -> str | None:
     return None
 
 
-def _activity_id(record: Any) -> str | None:
-    return activity_key(record)
-
-
 KINDS: tuple[Kind, ...] = (
     Kind(
         "daily-summaries",
@@ -215,7 +211,7 @@ KINDS: tuple[Kind, ...] = (
             {"startDate": iso(s), "endDate": iso(e), "limit": ACTIVITY_PAGE},
         ),
         _list,
-        _activity_id,
+        activity_key,
     ),
 )
 KIND_NAMES = tuple(kind.name for kind in KINDS)

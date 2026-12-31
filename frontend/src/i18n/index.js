@@ -47,7 +47,7 @@ export function merge(base, over, report = () => {}, path = '') {
   return /** @type {T} */ (out);
 }
 /** Prints gaps at once, so a missing translation is visible in the console, not silent. @param {string} where */
-export const reportMissing = where => console.warn(`i18n: no English text for ${where}`);
+const reportMissing = where => console.warn(`i18n: no English text for ${where}`);
 
 // A chunk that cannot be fetched (network, a tab left open across an update) must not stop the
 // page: it opens in Turkish, the choice stays stored, and main.js says so with a retry.
@@ -63,7 +63,7 @@ export const t = english ? merge(tr, english.en, reportMissing) : tr;
 // node, so child elements such as icons stay); data-i18n-<attribute> names an attribute's key.
 const ATTRIBUTES = ['aria-label', 'title', 'placeholder'];
 /** @param {Record<string, string>} page @param {ParentNode} [root] @param {(key: string) => void} [report] */
-export function translatePage(page, root = document, report = reportMissing) {
+function translatePage(page, root = document, report = reportMissing) {
   for (const element of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('[data-i18n]'))) {
     const text = page[/** @type {string} */ (element.dataset.i18n)];
     if (text == null) {

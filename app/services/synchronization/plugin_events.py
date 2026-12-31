@@ -70,6 +70,15 @@ def validate(event: SyncEvent) -> None:
         raise ValueError("invalid_sync_summary")
 
 
+def _claimable(now: datetime):
+    lease = PluginEventDelivery.lease_expires_at
+    return (
+        PluginEventDelivery.subscriber == SUBSCRIBER,
+        PluginEventDelivery.status.in_(("pending", "running")),
+        or_(lease.is_(None), lease <= now),
+    )
+
+
 class PluginEvents:
     def __init__(
         self,
@@ -269,12 +278,7 @@ class PluginEvents:
                     .join(InstalledPlugin, InstalledPlugin.id == PluginEventDelivery.plugin_id)
                     .where(
                         InstalledPlugin.state.in_(("disabled", "failed")),
-                        PluginEventDelivery.subscriber == SUBSCRIBER,
-                        PluginEventDelivery.status.in_(("pending", "running")),
-                        or_(
-                            PluginEventDelivery.lease_expires_at.is_(None),
-                            PluginEventDelivery.lease_expires_at <= now,
-                        ),
+                        *_claimable(now),
                     )
                     .distinct()
                     .order_by(PluginEventDelivery.plugin_id)
@@ -292,12 +296,7 @@ class PluginEvents:
                 .join(PluginEventOutbox)
                 .where(
                     PluginEventDelivery.plugin_id == plugin_id,
-                    PluginEventDelivery.subscriber == SUBSCRIBER,
-                    PluginEventDelivery.status.in_(("pending", "running")),
-                    or_(
-                        PluginEventDelivery.lease_expires_at.is_(None),
-                        PluginEventDelivery.lease_expires_at <= now,
-                    ),
+                    *_claimable(now),
                 )
                 .order_by(PluginEventOutbox.created_at, PluginEventDelivery.event_id)
                 .limit(1)

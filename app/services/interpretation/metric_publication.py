@@ -43,6 +43,12 @@ def history_window_key(window: CivilWindow | None, *, days: int) -> str | None:
     return window_key(instant_us(bounds.start), instant_us(bounds.stop), bounds.timezone)
 
 
+def metric_wire_error(exc: WireError) -> contract.MetricHistoryError:
+    return contract.MetricHistoryError(
+        "metric_output_budget" if str(exc) == "metric_output_budget" else "invalid_metric_result"
+    )
+
+
 def _declared(result: MetricResult, invocation: Invocation, began: datetime) -> dict:
     # The original strings may be private. Persist references and digests only.
     value = binary64(result.value) if result.value is not None else None
@@ -116,12 +122,7 @@ class Publication:
                 **wire_data(fields),
             )
         except WireError as exc:
-            code = (
-                "metric_output_budget"
-                if str(exc) == "metric_output_budget"
-                else "invalid_metric_result"
-            )
-            raise contract.MetricHistoryError(code) from None
+            raise metric_wire_error(exc) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,9 +153,4 @@ async def history_page(
             read_schema(contract.HistoryErrorCode, exc.code)
         ) from None
     except WireError as exc:
-        code = (
-            "metric_output_budget"
-            if str(exc) == "metric_output_budget"
-            else "invalid_metric_result"
-        )
-        raise contract.MetricHistoryError(code) from None
+        raise metric_wire_error(exc) from None

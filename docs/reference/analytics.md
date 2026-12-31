@@ -58,8 +58,8 @@ No raw health record is deleted during quarantine. Migration `20260818_0002` pre
 and normalized row, adds `is_quarantined` and `quarantine_reason`, and creates an analytics-safe
 view for every normalized table. Future UPSERTs deliberately do not overwrite quarantine metadata.
 
-The live archive contains 20,165 rollups produced before request windows were fixed to canonical
-UTC-minute boundaries. They are identified by all of these conditions:
+Rollups produced before request windows were fixed to canonical UTC-minute boundaries are
+quarantined. They are identified by all of these conditions:
 
 ```sql
 data_type IN ('calories-in-heart-rate-zone', 'total-calories')

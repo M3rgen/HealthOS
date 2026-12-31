@@ -746,6 +746,18 @@ def _step_rate(
     return rate, None
 
 
+def _raw_origin(raw: RawHealthData, witness: str | None) -> boundary.Origin:
+    if witness is None:
+        raise ValueError("missing_admission_origin")
+    return boundary.Origin(
+        RawHealthData.__tablename__,
+        str(raw.id),
+        raw.payload_hash,
+        raw.google_data_point_id,
+        witness,
+    )
+
+
 @dataclass(frozen=True)
 class _IntradayAdmission:
     """One day's step stream: its offers in order (each term's key bound to its raw row),
@@ -764,16 +776,7 @@ class _IntradayAdmission:
         codes: list[str],
     ) -> None:
         raw = candidate.raw
-        witness = raw_reference("google", raw.id, raw.payload_hash)
-        if witness is None:
-            raise ValueError("missing_admission_origin")
-        origin = boundary.Origin(
-            RawHealthData.__tablename__,
-            str(raw.id),
-            raw.payload_hash,
-            raw.google_data_point_id,
-            witness,
-        )
+        origin = _raw_origin(raw, raw_reference("google", raw.id, raw.payload_hash))
         payload = payload_for(RecordType("steps"), raw.raw_json)
         alias, _ = daily_steps(payload)
         metadata = raw.raw_json.get("dataSource")
@@ -822,16 +825,7 @@ class _IntradayAdmission:
         """One pulse sample with its displayed context (its own day, time and field); a
         null sample is a diagnostic that still interrupts interpolation."""
         raw = candidate.raw
-        witness = raw_reference("google", raw.id, raw.payload_hash)
-        if witness is None:
-            raise ValueError("missing_admission_origin")
-        origin = boundary.Origin(
-            RawHealthData.__tablename__,
-            str(raw.id),
-            raw.payload_hash,
-            raw.google_data_point_id,
-            witness,
-        )
+        origin = _raw_origin(raw, raw_reference("google", raw.id, raw.payload_hash))
         payload = payload_for(RecordType("heart-rate"), raw.raw_json)
         metadata = raw.raw_json.get("dataSource")
         key = boundary.TermKey(origin, candidate.field, method_key(payload, metadata), 0)

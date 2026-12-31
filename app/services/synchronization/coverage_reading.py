@@ -40,15 +40,16 @@ from app.core.daily_operands import exact_json_loads
 from app.core.providers import GOOGLE
 from app.core.retained_identity import identity_hash
 from app.core.timeutil import as_utc
+from app.models import identity_queries
 from app.models.coverage_projection import record_classes
-from app.models.eligibility import normalized_counted, raw_counted_of_type
+from app.models.eligibility import raw_counted_of_type
 from app.models.health import SleepSession, Steps, Weight
 from app.models.manual import ManualMeasurement
 from app.models.state import RawHealthData
-from app.parsers.google_daily import DAILY_SPO2_FIELDS
 from app.parsers.sleep import sleep_asleep_seconds, sleep_document
 from app.parsers.text import optional_text
 from app.services.archive import excluded_measurements
+from app.services.interpretation import SUMMARY_FIELDS
 from app.services.readers import (
     StepWindow,
     read_current_sleep,
@@ -68,6 +69,7 @@ type SourceKey = Callable[[str], str]
 COVERAGE_BUDGET_BYTES = 12 * 1024
 # Exclusion classes never overlap: a record counts in the first one it matches.
 EXCLUSION_POLICY = "first_match: quarantined > without_raw_record > source_deleted > superseded"
+_EXCLUSION_KEYS = ("quarantined", "without_raw_record", "source_deleted", "superseded")
 NOTE = (
     "Değeri olan gün tam ölçülmüş gün değildir; değeri olmayan gün sıfır değil, değer yok "
     "demektir. Değersiz günün nedeni yalnız çekim fişinden okunur: empty_response Google boş "
@@ -81,23 +83,13 @@ NOTE = (
 METRICS = (
     Metric("steps", "steps", "steps"),
     Metric("sleep_seconds", "sleep", "sleep"),
-    Metric("resting_bpm", "daily-resting-heart-rate", "raw_daily", ("beatsPerMinute",)),
-    Metric(
-        "hrv_ms",
-        "daily-heart-rate-variability",
-        "raw_daily",
-        (
-            "averageHeartRateVariabilityMilliseconds",
-            "rootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds",
-            "rmssd",
-        ),
-    ),
-    Metric(
-        "spo2",
-        "daily-oxygen-saturation",
-        "raw_daily",
-        DAILY_SPO2_FIELDS,
+    *(
+        Metric(SUMMARY_FIELDS[kind][0], kind, "raw_daily", SUMMARY_FIELDS[kind][1])
+        for kind in (
+            "daily-resting-heart-rate",
+            "daily-heart-rate-variability",
+            "daily-oxygen-saturation",
+        )
     ),
     Metric("weight", "weight", "weight", manual="weight"),
     Metric("height", "height", "raw_sample", ("heightMillimeters",), manual="height"),
@@ -461,64 +453,71 @@ def _counts(*conditions: ColumnElement[bool]):
     return (func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions)
 
 
+async def _normalized_exclusions(session: AsyncSession, read: str, data_type: str, window: Window):
+    """Classify the single-type join once, with a separate time range for true orphans."""
+    model, raw = NORMALIZED[read], RawHealthData
+    start, stop = window.start, window.stop
+    if read == "steps":
+        parts = step_window_parts(session, raw, start, stop)
+        retained = (model.end_time > start, model.start_time < stop)
+    elif read == "sleep":
+        # A wake date in range is present, so the freshness index has that same date.
+        wake = sleep_wake_window(raw.source_end_time, start, stop)
+        indexed = func.coalesce(raw.source_end_time, raw.source_start_time)
+        parts = ((*wake, indexed >= start, indexed < stop),)
+        retained = sleep_wake_window(model.end_time, start, stop)
+    else:
+        parts = ((raw.source_start_time >= start, raw.source_start_time < stop),)
+        retained = (model.timestamp >= start, model.timestamp < stop)
+
+    # normalized_counted for one type: (type, key) is unique, so the joined row answers
+    # both raw probes. Keep the explicit false tests too: a malformed flag that matches
+    # neither true nor false still falls into the residual class, as before.
+    match = and_(raw.data_type == data_type, raw.google_data_point_id == model.google_data_point_id)
+    quarantine = model.is_quarantined.is_(True)
+    exclusion = case(
+        (or_(quarantine, raw.is_quarantined.is_(True)), "quarantined"),
+        (raw.source_deleted_at.is_not(None), "source_deleted"),
+        (
+            or_(
+                model.is_quarantined.is_not(False),
+                raw.is_quarantined.is_not(False),
+                identity_queries.key_held_elsewhere(data_type, model.google_data_point_id),
+            ),
+            "superseded",
+        ),
+    )
+    joined = (
+        select(exclusion.label("reason"))
+        .select_from(raw)
+        .join(model, match)
+        .where(model.provider == GOOGLE)
+    )
+    # Probe the entire raw key space, even for corrections outside the window or lacking
+    # dates. Only a missing key permits the normalized row's retained dates. The offset
+    # keeps one key probe per row of the window: planned as an anti-join, an overestimated
+    # window hashes against every raw row of the type.
+    has_raw = select(raw.id).where(match).offset(0).exists()
+    orphans = select(case((quarantine, "quarantined"), else_="without_raw_record")).where(
+        model.provider == GOOGLE, *retained, ~has_raw
+    )
+    # The disjoint ranges emit just one class per row. Group even the NULL (eligible)
+    # class so no WHERE or second aggregate needs to repeat the holder predicate.
+    classes = union_all(*(joined.where(*part) for part in parts), orphans).subquery()
+    reason = classes.c.reason
+    rows = await session.execute(select(reason, func.count()).group_by(reason))
+    totals = {key: count for key, count in rows}
+    return {key: totals.get(key, 0) for key in _EXCLUSION_KEYS}
+
+
 async def metric_exclusions(session: AsyncSession, metric: Metric, window: Window) -> dict:
     """The rows of the window the shared definition does not count, broken down into classes
     (``EXCLUSION_POLICY``): each class is part of that complement, and the last one is the
     rest of it, so the classes always add up to every row left out and never overlap."""
     if metric.data_type is None:
-        return {"quarantined": 0, "without_raw_record": 0, "source_deleted": 0, "superseded": 0}
-    types = (metric.data_type,)
+        return dict.fromkeys(_EXCLUSION_KEYS, 0)
     if metric.read in NORMALIZED:
-        model = NORMALIZED[metric.read]
-        raw = aliased(RawHealthData)  # normalized_counted probes the raw table itself
-        time_column = (
-            model.end_time
-            if metric.read != "weight"
-            else case((raw.id.is_(None), model.timestamp), else_=raw.source_start_time)
-        )
-        if metric.read == "sleep":
-            # An orphan has only archive dates. A joined correction belongs solely to
-            # its current source dates, even when its end is missing or moved away.
-            time_column = case((raw.id.is_(None), model.end_time), else_=raw.source_end_time)
-        if metric.read == "steps":
-            # Like sleep: a joined correction belongs to its current source interval,
-            # not to the retained normalized row's old one; an orphan keeps its own. Read as
-            # disjoint parts, the joined rows by the raw step window's closed index ranges.
-            parts = [
-                (raw.id.is_not(None), *part)
-                for part in step_window_parts(session, raw, window.start, window.stop)
-            ]
-            parts.append(
-                (raw.id.is_(None), model.end_time > window.start, model.start_time < window.stop)
-            )
-        else:
-            parts = [(time_column >= window.start, time_column < window.stop)]
-        left_out = ~normalized_counted(model, types)
-        quarantined = and_(
-            left_out, or_(model.is_quarantined.is_(True), raw.is_quarantined.is_(True))
-        )
-        orphan = and_(left_out, ~quarantined, raw.id.is_(None))
-        deleted = and_(left_out, ~quarantined, raw.source_deleted_at.is_not(None))
-        # What is left: a live, unquarantined raw row whose record another row holds.
-        held = and_(left_out, ~quarantined, raw.id.is_not(None), raw.source_deleted_at.is_(None))
-        statement = (
-            select(*_counts(quarantined, orphan, deleted, held))
-            .select_from(model)
-            .outerjoin(
-                raw,
-                and_(
-                    raw.data_type == metric.data_type,
-                    raw.google_data_point_id == model.google_data_point_id,
-                ),
-            )
-            # Google's complement only: a Garmin row (provider GARMIN) has no raw row by
-            # design and is neither a Google record nor an orphan (app/core/providers.py).
-            .where(model.provider == GOOGLE)
-        )
-        counts = (0, 0, 0, 0)
-        for part in parts:  # disjoint: their counts add up
-            found = tuple((await session.execute(statement.where(*part))).one())
-            counts = tuple(total + int(value) for total, value in zip(counts, found, strict=True))
+        return await _normalized_exclusions(session, metric.read, metric.data_type, window)
     else:
         start, stop = window.start, window.stop
         if metric.read == "raw_daily":
@@ -540,13 +539,7 @@ async def metric_exclusions(session: AsyncSession, metric: Metric, window: Windo
         )
         counts = tuple((await session.execute(statement)).one())
         counts = (counts[0], 0, counts[1], counts[2])
-    return dict(
-        zip(
-            ("quarantined", "without_raw_record", "source_deleted", "superseded"),
-            counts,
-            strict=True,
-        )
-    )
+    return dict(zip(_EXCLUSION_KEYS, counts, strict=True))
 
 
 def source_regime(stream: Stream, window: Window) -> SourceRegime | None:

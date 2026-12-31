@@ -1,0 +1,60 @@
+/* Alacakaranlık (Sanzo Wada 329): plum surfaces, amber and lavender. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #17131b;
+    --surface: #27212d;
+    --surface-2: #312837;
+    --inset: #1e1924;
+    --line: #4a3d50;
+    --border: #3a3040;
+    --control-border: #9a86a0;
+    --text: #fff6ee;
+    --muted: #c4b5c3;
+    --amber: #fdbf68;
+    --success: #8fd6a4;
+    --bad: #ff9a94;
+    --missing: #ffda91;
+    --step-icon: #fdbf68;
+    --sleep-icon: #c9b4bd;
+    --heart-icon: #eb9ebd;
+    --step-chart: #fdbf68;
+    --heart-chart: #eb9ebd;
+    --sleep-light: #c0a9b3;
+    --sleep-dark: #8d7b89;
+    --ongoing: #24453a;
+    --button-ink: #331f25;
+    --today: #4a3547;
+    --disabled-ink: #a090a0;
+    --disabled-fill: #423447;
+    --disabled-line: #635269;
+    --edge: #c4b5c321;
+    --edge-strong: #c4b5c33d;
+    --halo: #754363a1;
+    --mist: #ac627d21;
+    /* The figure's colours: its lit side and its shadow, the floor, the stripes and the light on a region. */
+    --figure-model-light: #fff4e7;
+    --figure-model-shadow: #743c65;
+    --figure-floor: #bc899d;
+    --figure-contact: #040405;
+    --figure-streak-a: #fdbf68;
+    --figure-streak-b: #c0a9b3;
+    --figure-streak-c: #eb9ebd;
+    --figure-streak-d: #ae789b;
+    --figure-steps-ink: #ffd585;
+    --figure-steps-core: #b66012;
+    --figure-sleep-ink: #e2bbff;
+    --figure-sleep-core: #754582;
+    --figure-heart-ink: #ffabc7;
+    --figure-heart-core: #b2285e;
+  }
+  #overview .profile-panel {
+    background:
+      radial-gradient(60% 88% at 28% 50%, var(--halo), transparent 71%),
+      linear-gradient(116deg, #43273f, var(--surface) 57%);
+  }
+  #body-model canvas {
+    filter: drop-shadow(0 0 12px #fdbf6811);
+  }
+}

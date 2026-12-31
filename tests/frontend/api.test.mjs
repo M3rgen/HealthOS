@@ -6,19 +6,24 @@ let serial = 0;
 const fresh = () => import(`../../frontend/src/api.js?case=${++serial}`);
 
 function environment(t, answer, href = { pathname: '/', search: '', hash: '' }) {
-  const assigned = [], calls = [];
-  const saved = ['fetch', 'location'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  const assigned = [], calls = [], sheet = { media: { mediaText: 'all' } };
+  const saved = ['fetch', 'location', 'document', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
   t.after(() => saved.forEach(([key, descriptor]) => {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else delete globalThis[key];
   }));
   Object.defineProperty(globalThis, 'location', { configurable: true, value: { ...href, assign: url => assigned.push(url) } });
+  // A page with a theme's sheet (src/theme-ids.js).
+  const root = { dataset: { theme: 'kobalt' } };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: root, getElementById: () => ({ id: 'theme-sheet', sheet }), querySelector: () => null,
+    querySelectorAll: selector => (selector === 'link[data-theme-sheet]' ? [{ id: 'theme-sheet', sheet }] : []), dispatchEvent: () => true } });
+  Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => ({ getPropertyValue: () => '' }) });
   Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async (url, options) => {
     calls.push({ url, options });
     if (answer instanceof Error) throw answer;
     return answer;
   } });
-  return { assigned, calls };
+  return { assigned, calls, sheet };
 }
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const failure = async promise => { try { await promise; } catch (error) { return error; } throw new Error('expected a rejection'); };
@@ -30,6 +35,7 @@ test('a 401 from request() goes to the login page and returns to the open page a
   assert.ok(error instanceof ApiError);
   assert.equal(error.kind, 'unauthorized');
   assert.deepEqual(env.assigned, [`/login?${new URLSearchParams({ next: '/?a=1#/sports' })}`]);
+  assert.equal(env.sheet.media.mediaText, 'not all', 'the message that the login has expired is shown without the theme');
 });
 
 test('a 401 from /health redirects too, and concurrent 401s redirect once', async t => {
@@ -45,7 +51,7 @@ test('other refused statuses never redirect', async t => {
     const env = environment(t, json(status, { detail: 'no' }));
     const { request } = await fresh();
     await failure(request('/x'));
-    assert.deepEqual(env.assigned, [], `status ${status}`);
+    assert.deepEqual([env.assigned, env.sheet.media.mediaText], [[], 'all'], `status ${status}`);
   }
 });
 

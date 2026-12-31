@@ -8,7 +8,7 @@ from re import fullmatch
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy import String, case, cast, func, null, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -34,6 +34,7 @@ from app.services.readers import (
     InputEvidence,
     daily_window,
     raw_interval_window,
+    step_window_parts,
 )
 
 from .explanation_families import (
@@ -81,6 +82,11 @@ class Witnesses:
 
     def for_archive(self, archive: str) -> dict[UUID | int, RawWitness]:
         return {key.identifier: key for key in self.members if key.archive == archive}
+
+    def refuse_corrections(self, meta: Metadata, anchors: Mapping[UUID | int, RawWitness]) -> None:
+        meta.refused.update(
+            ("corrections", cell) for anchor in anchors.values() for cell in self.members[anchor]
+        )
 
 
 def _witness_input(
@@ -261,11 +267,7 @@ async def google_versions(
     )
     rows = await meta.read(session, query, old.__tablename__)
     if rows is None:
-        meta.refused.update(
-            ("corrections", cell)
-            for anchor in anchors.values()
-            for cell in witnesses.members[anchor]
-        )
+        witnesses.refuse_corrections(meta, anchors)
         return
     for (
         identifier,
@@ -341,11 +343,7 @@ async def google_supersessions(
     )
     rows = await meta.read(session, query, link.__tablename__)
     if rows is None:
-        meta.refused.update(
-            ("corrections", cell)
-            for anchor in anchors.values()
-            for cell in witnesses.members[anchor]
-        )
+        witnesses.refuse_corrections(meta, anchors)
         return
     for _, old_id, holder_id, kind, at, left, right, civil_day in rows:
         days = scope.days(kind, left, right, civil_day=civil_day)
@@ -374,54 +372,47 @@ async def google_quarantine(session: AsyncSession, meta: Metadata, scope: Histor
     window = scope.window
     summaries = tuple(kind for kind in GOOGLE_TYPES if kind not in ("steps", "sleep"))
     candidates = civil_summary_candidates(session, window.first, window.following, summaries)
-    normalized = or_(*normalized_quarantined(raw, tuple(GOOGLE_TYPES)))
-    step_member = (
-        select(Steps.id)
-        .where(Steps.provider == GOOGLE, Steps.google_data_point_id == raw.google_data_point_id)
-        .exists()
+    columns = (
+        raw.id,
+        raw.data_type,
+        raw.source_start_time,
+        raw.source_end_time,
+        raw.is_quarantined,
     )
-    sleep_member = (
-        select(SleepSession.id)
-        .where(
-            SleepSession.provider == GOOGLE,
-            SleepSession.google_data_point_id == raw.google_data_point_id,
+
+    # The normalized point key is unique. The Google member required for each
+    # interval is also the only row that can supply its normalized flag.
+    def intervals(model: type[Steps] | type[SleepSession], kind: str):
+        return (
+            select(*columns, model.is_quarantined.label("normalized"), null().label("civil_day"))
+            .join(model, model.google_data_point_id == raw.google_data_point_id)
+            .where(
+                raw.data_type == kind,
+                raw.source_deleted_at.is_(None),
+                model.provider == GOOGLE,
+                or_(raw.is_quarantined, model.is_quarantined),
+            )
         )
-        .exists()
+
+    steps = intervals(Steps, "steps")
+    parts = step_window_parts(session, raw, window.start, window.stop)
+    sleep = intervals(SleepSession, "sleep").where(
+        *raw_interval_window("sleep", raw, window.start, window.stop)
     )
-    query = (
-        select(
-            raw.id,
-            raw.data_type,
-            raw.source_start_time,
-            raw.source_end_time,
-            raw.is_quarantined,
-            normalized,
-            candidates.c.civil_day,
-        )
-        .outerjoin(candidates, raw.id == candidates.c.id)
+    normalized = or_(*normalized_quarantined(raw, summaries))
+    daily = (
+        select(*columns, normalized, candidates.c.civil_day)
+        .join(candidates, raw.id == candidates.c.id)
         .where(
-            or_(raw.is_quarantined, normalized),
+            raw.data_type.in_(summaries),
             raw.source_deleted_at.is_(None),
-            or_(
-                and_(
-                    raw.data_type == "steps",
-                    step_member,
-                    *raw_interval_window("steps", raw, window.start, window.stop),
-                ),
-                and_(
-                    raw.data_type == "sleep",
-                    sleep_member,
-                    *raw_interval_window("sleep", raw, window.start, window.stop),
-                ),
-                and_(
-                    raw.data_type.in_(summaries),
-                    candidates.c.civil_day >= window.first.isoformat(),
-                    candidates.c.civil_day < window.following.isoformat(),
-                ),
-            ),
+            or_(raw.is_quarantined, normalized),
+            candidates.c.civil_day >= window.first.isoformat(),
+            candidates.c.civil_day < window.following.isoformat(),
         )
-        .order_by(raw.id)
     )
+    excluded = union_all(*(steps.where(*part) for part in parts), sleep, daily).subquery()
+    query = select(excluded).order_by(excluded.c.id)
     rows = await meta.read(session, query, raw.__tablename__)
     if rows is None:
         meta.refused.update(
@@ -549,11 +540,7 @@ async def direct_versions(
     query = version_rows(session, model, anchors, links)
     rows = await meta.read(session, query, model.__tablename__)
     if rows is None:
-        meta.refused.update(
-            ("corrections", cell)
-            for anchor in anchors.values()
-            for cell in witnesses.members[anchor]
-        )
+        witnesses.refuse_corrections(meta, anchors)
         meta.refused.update(
             ("corrections", cell)
             for projection, cells in witnesses.projections.items()

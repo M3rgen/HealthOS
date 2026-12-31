@@ -25,7 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from support.civil_day_invalidation import _build
 from support.daily_validity_google import REST, _raw, discordant_rest
 from support.google_civil_days import archive_errors, membership_error
-from support.migration_chain import HEAD, PLUGIN_NO_REPLACE
+from support.migration_chain import DAILY_VALIDITY, PLUGIN_NO_REPLACE
 from support.pg_client import DOCKER
 from support.pg_client import client_tools as client_tools
 
@@ -535,7 +535,7 @@ def test_pg_0063_refuses_a_maintenance_lock_and_runs_again(
         with engine.begin() as holder:
             holder.execute(text(f"LOCK TABLE public.{table} IN SHARE UPDATE EXCLUSIVE MODE"))
             with pytest.raises(DBAPIError) as refused:
-                command.upgrade(alembic_config, HEAD)
+                command.upgrade(alembic_config, DAILY_VALIDITY)
             assert refused.value.orig.sqlstate == "55P03"
         with engine.connect() as reader:
             assert reader.scalar(text("SELECT version_num FROM alembic_version")) == (
@@ -545,9 +545,9 @@ def test_pg_0063_refuses_a_maintenance_lock_and_runs_again(
                 reader.scalar(text("SELECT to_regclass('public.google_summary_discordant_days')"))
                 is None
             )
-        command.upgrade(alembic_config, HEAD)
+        command.upgrade(alembic_config, DAILY_VALIDITY)
         with engine.connect() as reader:
-            assert reader.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+            assert reader.scalar(text("SELECT version_num FROM alembic_version")) == DAILY_VALIDITY
     finally:
         engine.dispose()
 
@@ -562,8 +562,8 @@ def test_pg_0063_upgrade_admits_plain_readers(database_url, alembic_config, monk
         with engine.begin() as reader:
             reader.execute(text("SELECT count(*) FROM public.raw_health_data"))
             reader.execute(text("SELECT count(*) FROM public.derived_days"))
-            command.upgrade(alembic_config, HEAD)
+            command.upgrade(alembic_config, DAILY_VALIDITY)
         with engine.connect() as check:
-            assert check.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+            assert check.scalar(text("SELECT version_num FROM alembic_version")) == DAILY_VALIDITY
     finally:
         engine.dispose()

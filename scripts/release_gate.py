@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Gate a release tag: format, project version, main ancestry and CI on that exact commit.
 
+  release_gate.py inputs                                  # offline, before tagging: files at HEAD
   release_gate.py preflight --tag vX.Y.Z[.N] --commit <sha> # needs a clone with origin/main
   release_gate.py ci --commit <sha>                       # needs GH_TOKEN and GH_REPO
   release_gate.py notes --tag vX.Y.Z[.N] --commit <sha> --output <file>
@@ -94,7 +95,13 @@ def green_ci_run(
     url = f"{api}/repos/{repository}/actions/workflows/{WORKFLOW}/runs?{query}"
     deadline = now() + wait_seconds
     while True:
-        runs = [run for run in fetch(url, token)["workflow_runs"] if run["head_sha"] == commit]
+        runs = [
+            run
+            for run in fetch(url, token)["workflow_runs"]
+            if run["head_sha"] == commit
+            and run.get("event") == "push"
+            and run.get("head_branch") == "main"
+        ]
         for run in runs:
             if (
                 run["status"] == "completed"
@@ -162,9 +169,37 @@ def release_notes(tag: str, commit: str, root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def check_inputs() -> None:
+    """Check release files at HEAD without writing a note or contacting a remote."""
+    project = Path("pyproject.toml").read_text(encoding="utf-8")
+    tag = "v" + tomllib.loads(project)["project"]["version"]
+    check_tag(tag, project)
+    commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], text=True).strip()
+    release_notes(tag, commit, Path())
+    paths = [
+        "pyproject.toml",
+        "CHANGELOG.md",
+        "scripts/release_gate.py",
+        f"{NOTES_DIR}/{tag}.md",
+        *INSTALLERS,
+        SIGNERS,
+    ]
+    for name in paths:
+        result = subprocess.run(["git", "show", f"{commit}:{name}"], capture_output=True)
+        path = Path(name)
+        if result.returncode or not path.is_file() or path.read_bytes() != result.stdout:
+            raise GateError(f"{name} missing or different from HEAD")
+    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    heading = next((line for line in changelog.splitlines() if line.startswith("## ")), "")
+    prefix = f"## [{tag[1:]}] - "
+    if not re.fullmatch(re.escape(prefix) + r"[0-9]{4}-[0-9]{2}-[0-9]{2}", heading):
+        raise GateError(f"expected a dated changelog heading for {tag}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("inputs", help="check the current release files offline against HEAD")
     preflight = commands.add_parser("preflight")
     preflight.add_argument("--tag", required=True)
     preflight.add_argument("--commit", required=True)
@@ -176,7 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     notes.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == "preflight":
+        if args.command == "inputs":
+            check_inputs()
+            print("Release inputs match HEAD")
+        elif args.command == "preflight":
             check_tag(args.tag, Path("pyproject.toml").read_text(encoding="utf-8"))
             check_on_main(
                 args.commit,

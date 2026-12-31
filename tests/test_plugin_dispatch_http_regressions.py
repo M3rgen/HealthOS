@@ -41,6 +41,7 @@ async def occupy_credits(sessions):
         yield credit
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("worker_path", [False, True])
 async def test_webhook_credit_gate_follows_publication(consumers, worker, worker_path):
     if not worker_path:
@@ -74,6 +75,7 @@ async def test_webhook_accepts_untimed_admission(consumers, worker, worker_path)
     assert (response.status_code, response.json().get("records")) == (200, len(BODY))
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("committed", [False, True])
 async def test_import_checkout_denial_keeps_the_same_operation(
     consumers, worker, tmp_path, committed
@@ -126,6 +128,7 @@ async def exercise_import_checkout_denial(consumers, worker, tmp_path, committed
     assert worker.loaded.process.returncode is None
 
 
+@pytest.mark.checkout_limit
 async def test_worker_webhook_independent_projection_read_requires_its_own_credit(
     consumers, worker, tmp_path
 ):

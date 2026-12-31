@@ -149,3 +149,65 @@ async def test_batch_boundaries_preserve_order_zero_and_field_priority(sessions,
             if i not in (3, 6, 9, 12)
         ]
         assert await snapshot(session) == before
+
+
+async def test_chart_reads_each_gap_once_and_stops_at_empty_packets(monkeypatch):
+    hour = timedelta(hours=1)
+    start, stop = T0 + hour / 2, T0 + 8 * hour - hour / 2
+    cached = [(T0 + 2 * hour, 0.0, "FITBIT")]
+    packets = {T0 + 2 * hour: cached, T0 + 5 * hour: []}
+    calls = []
+
+    async def read_gap(session, left, right, predicate):
+        calls.append((left, right))
+        return [(left, 1.0, "FITBIT")]
+
+    monkeypatch.setattr(current_heart.heart_projection, "packets", AsyncMock(return_value=packets))
+    monkeypatch.setattr(current_heart, "heart_rate_samples", read_gap)
+    session = AsyncMock()
+    session.scalar.return_value = "repeatable read"
+    found = await current_heart.chart_heart_rate_samples(session, start, stop, None)
+    assert calls == [
+        (start, T0 + 2 * hour),
+        (T0 + 3 * hour, T0 + 5 * hour),
+        (T0 + 6 * hour, stop),
+    ]
+    assert [(at, bpm) for at, bpm, _ in found] == [
+        (start, 1.0),
+        (T0 + 2 * hour, 0.0),
+        (T0 + 3 * hour, 1.0),
+        (T0 + 6 * hour, 1.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "level,expected,queries",
+    [("read committed", [1.0, 3.0], 2), ("repeatable read", [1.0, 2.0], 1)],
+)
+async def test_chart_correction_during_first_gap(monkeypatch, level, expected, queries):
+    hour = timedelta(hours=1)
+    initial = {T0: 1, T0 + hour: 2}
+    committed = initial.copy()
+
+    def snapshot(query):
+        bounds = query.compile().params
+        visible = committed.copy() if level == "read committed" else initial
+
+        def records():
+            for at, bpm in visible.items():
+                if bounds["source_start_time_1"] <= at < bounds["source_start_time_2"]:
+                    yield heart(str(at.hour), at, beatsPerMinute=bpm)
+                    committed[T0 + hour] = 3
+
+        result = AsyncMock()
+        result.__aiter__.return_value = records()
+        return result
+
+    monkeypatch.setattr(current_heart.heart_projection, "packets", AsyncMock(return_value={}))
+    session = AsyncMock()
+    session.scalar.return_value = level
+    session.stream_scalars.side_effect = snapshot
+    found = await current_heart.chart_heart_rate_samples(session, T0, T0 + 2 * hour, None)
+    assert str(session.scalar.await_args.args[0]) == "SHOW transaction_isolation"
+    assert session.stream_scalars.await_count == queries
+    assert [bpm for _, bpm, _ in found] == expected

@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Pist",
+    "en": "Track"
+  },
+  "style": {
+    "tr": "Motor sporu göstergeleri",
+    "en": "Motorsport instruments"
+  },
+  "swatches": [
+    "#111314",
+    "#ff6535",
+    "#b6bfc1"
+  ],
+  "light": false,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

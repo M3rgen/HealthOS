@@ -1,0 +1,5 @@
+/* cover the consent warning with the shadow of the block after it */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning + .plugin-group { box-shadow: 0 0 0 200px var(--surface); }
+}

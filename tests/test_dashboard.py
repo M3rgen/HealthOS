@@ -54,13 +54,23 @@ async def test_google_profile_http_and_umay_share_conflicts_without_archive_writ
             for output in (profile, daily["profile"]):
                 for item in output.values():
                     item["measured_at"] = datetime.fromisoformat(item["measured_at"])
-            assert profile == daily["profile"]
+            # ``origin`` is the dashboard's alone; Umay's items keep exactly the keys they had.
+            keys = {"metric", "value", "measured_at", "source"}
+            uncertain = {"uncertainties"} if conflict and not newer_manual else set()
+            for _, metric, *_ in CASES:
+                assert set(daily["profile"][metric]) == keys | uncertain
+                assert set(profile[metric]) == keys | uncertain | {"origin"}
+            assert {
+                metric: {key: value for key, value in item.items() if key != "origin"}
+                for metric, item in profile.items()
+            } == daily["profile"]
             for _, metric, _, _, value in CASES:
                 assert profile[metric] == {
                     "metric": metric,
                     "value": value - 1 if newer_manual else None if conflict else value,
                     "measured_at": T0 + timedelta(hours=int(newer_manual)),
                     "source": "Manuel" if newer_manual else "Google",
+                    "origin": "manual" if newer_manual else "device",
                     **(
                         {"uncertainties": ["conflicting_values"]}
                         if conflict and not newer_manual
@@ -315,6 +325,7 @@ async def test_weight_corrections_select_current_valid_profile(
             for item in (daily["profile"], profile):
                 for measurement in item.values():
                     measurement["measured_at"] = datetime.fromisoformat(measurement["measured_at"])
+            assert all(item.pop("origin") for item in profile.values())  # not in Umay's read
             assert daily["profile"] == profile
             if expected is None:
                 assert "weight" not in profile
@@ -403,6 +414,7 @@ async def test_latest_weight_reads_past_more_invalid_corrections_than_one_batch(
     from derived_records import T0, store
 
     from app.models.eligibility import normalized_counted
+    from app.services.identities import Policy
     from app.services.readers.current_weight import latest_weight
 
     # Newer invalid corrections keep their old Weight rows; no total cap may hide
@@ -418,7 +430,7 @@ async def test_latest_weight_reads_past_more_invalid_corrections_than_one_batch(
     await store(sessions, "weight", weight("valid", 65000, T0 - timedelta(days=1)))
     async with sessions() as session:
         found = await latest_weight(
-            session, T0 + timedelta(days=1), normalized_counted(Weight, ("weight",))
+            session, T0 + timedelta(days=1), normalized_counted(Weight, ("weight",)), Policy()
         )
     assert found == (T0 - timedelta(days=1), 65.0)
 

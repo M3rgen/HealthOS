@@ -771,18 +771,23 @@ def check_compose_placeholders() -> list[str]:
     ]
 
 
-def check_apple_overlay() -> list[str]:
-    document = yaml.safe_load((ROOT / "docker-compose.apple.yml").read_text(encoding="utf-8"))
-    app = compose_service(document, "app")
-    mount = {
+def _read_only_bind(source: str, target: str) -> dict:
+    return {
         "type": "bind",
-        "source": (
-            "${APPLE_RECEIVER_TOKEN_HOST_FILE:?Set the host path of the private receiver file}"
-        ),
-        "target": "/run/secrets/apple-receiver-token",
+        "source": source,
+        "target": target,
         "read_only": True,
         "bind": {"create_host_path": False},
     }
+
+
+def check_apple_overlay() -> list[str]:
+    document = yaml.safe_load((ROOT / "docker-compose.apple.yml").read_text(encoding="utf-8"))
+    app = compose_service(document, "app")
+    mount = _read_only_bind(
+        "${APPLE_RECEIVER_TOKEN_HOST_FILE:?Set the host path of the private receiver file}",
+        "/run/secrets/apple-receiver-token",
+    )
     environment = service_environment(app)
     if (
         document != {"services": {"app": app}}
@@ -802,16 +807,11 @@ def check_read_source_overlay(compose_doc: object, overlay: object) -> list[str]
     app = {
         "environment": {setting: target},
         "volumes": [
-            {
-                "type": "bind",
-                "source": (
-                    "${HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY_HOST_FILE:"
-                    "?Set the host path of the read source inventory}"
-                ),
-                "target": target,
-                "read_only": True,
-                "bind": {"create_host_path": False},
-            }
+            _read_only_bind(
+                "${HEALTHOS_PLUGIN_READ_SOURCE_INVENTORY_HOST_FILE:"
+                "?Set the host path of the read source inventory}",
+                target,
+            )
         ],
     }
     if setting in service_environment(compose_service(compose_doc, "app")) or overlay != {
@@ -825,16 +825,11 @@ def check_read_source_ca_overlay(compose_doc: object, overlay: object) -> list[s
     app = {
         "environment": {READ_SOURCE_CA: READ_SOURCE_CA_TARGET},
         "volumes": [
-            {
-                "type": "bind",
-                "source": (
-                    "${HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE:"
-                    "?Set the host path of the read source CA file}"
-                ),
-                "target": READ_SOURCE_CA_TARGET,
-                "read_only": True,
-                "bind": {"create_host_path": False},
-            }
+            _read_only_bind(
+                "${HEALTHOS_PLUGIN_READ_SOURCE_CA_HOST_FILE:"
+                "?Set the host path of the read source CA file}",
+                READ_SOURCE_CA_TARGET,
+            )
         ],
     }
     # Only the app's read-source transport may see the file; no other service gets it.
@@ -846,16 +841,10 @@ def check_read_source_ca_overlay(compose_doc: object, overlay: object) -> list[s
 
 
 def check_plugin_registry_overlay(compose_doc: object, overlay: object) -> list[str]:
-    mount = {
-        "type": "bind",
-        "source": (
-            "${HEALTHOS_PLUGIN_REGISTRY_HOST_DIR:"
-            "?Set the host directory of the local plugin registry}"
-        ),
-        "target": PLUGIN_REGISTRY_TARGET,
-        "read_only": True,
-        "bind": {"create_host_path": False},
-    }
+    mount = _read_only_bind(
+        "${HEALTHOS_PLUGIN_REGISTRY_HOST_DIR:?Set the host directory of the local plugin registry}",
+        PLUGIN_REGISTRY_TARGET,
+    )
     service = {
         "environment": {"HEALTHOS_PLUGIN_REGISTRY": PLUGIN_REGISTRY_TARGET},
         "volumes": [mount],

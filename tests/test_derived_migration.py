@@ -24,6 +24,7 @@ from support.migration_chain import (
     RAW_SEEN_TABLES,
     READ_SOURCE,
     READ_SOURCE_TABLES,
+    REDACTION_TABLES,
     SELECTED_DIRTY,
     SLEEP_CHOICE_TABLES,
     assert_schema_preserved,
@@ -34,6 +35,7 @@ from app.db.guards import definitions
 from app.models import (
     apple,
     apple_packages,
+    archive_redactions,
     context_journal,
     derived_invalidation,
     garmin,
@@ -285,6 +287,7 @@ async def test_upgrade_and_downgrade_preserve_all_existing_triggers(tmp_path, mo
             *READ_SOURCE_TABLES,
             *PACKAGE_IMPORT_TABLES,
             *DAILY_VALIDITY_TABLES,
+            *REDACTION_TABLES,
             *plan.TABLES,
             *garmin_files.TABLES,
             *garmin_tracks.TABLES,
@@ -311,6 +314,7 @@ async def test_upgrade_and_downgrade_preserve_all_existing_triggers(tmp_path, mo
                 apple_packages,
                 context_journal,
                 package_imports,
+                archive_redactions,
             )
             for name, (table, sql) in sqlite_guards.definitions(module.GUARDS).items()
         }

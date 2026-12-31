@@ -29,7 +29,7 @@ function place(bubble, anchor) {
   bubble.style.top = `${below + bubble.offsetHeight <= innerHeight - edge ? below : Math.max(edge, rect.top - gap - bubble.offsetHeight)}px`;
 }
 
-export function hideTip() {
+function hideTip() {
   shownFor = null;
   pointerInside = false;
   if (tip?.matches(':popover-open')) tip.hidePopover();

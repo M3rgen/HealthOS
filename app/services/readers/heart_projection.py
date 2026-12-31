@@ -3,7 +3,7 @@
 import hashlib
 import json
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from weakref import ReferenceType, ref
 
 from sqlalchemy import select
@@ -13,9 +13,11 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.db.dialect import database_operation
 from app.models.heart_projection import HeartHour, HeartProjectionState
 
+from .measurement_windows import HOUR, shift_bounded
+from .measurement_windows import utc_hour as hour
+
 METHOD = "google-heart-original/1"
 TABLES = {HeartHour.__tablename__, HeartProjectionState.__tablename__}
-HOUR = timedelta(hours=1)
 Sample = tuple[datetime, float, object]
 _DEFAULT_FILTERS: dict[int, ReferenceType[ColumnElement[bool]]] = {}
 
@@ -38,14 +40,7 @@ def default_filter(predicate: ColumnElement[bool]) -> ColumnElement[bool]:
 
 def hour_end(bucket: datetime) -> datetime:
     """An hour's exclusive end; the year-9999 hour ends at the largest datetime."""
-    try:
-        return bucket + HOUR
-    except OverflowError:
-        return datetime.max.replace(tzinfo=UTC)
-
-
-def hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    return shift_bounded(bucket, HOUR)
 
 
 def digest(samples: list) -> str:

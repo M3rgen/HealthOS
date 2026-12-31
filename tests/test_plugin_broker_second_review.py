@@ -142,6 +142,7 @@ async def test_standard_write_timeout_after_commit_is_unknown(
             assert stored.body_size == 70001
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("is_batch", [False, True])
 async def test_self_owned_port_checkout_uses_same_deadline(
     tmp_path, capacity, monkeypatch, is_batch

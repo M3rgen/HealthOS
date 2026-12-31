@@ -1,45 +1,39 @@
 /* Layer `overrides` (see style.css): accessibility guarantees that win over every component
    rule, whatever its specificity. */
 
-/* Inset indicators stay inside scrollports and clear sticky headers. Amber
-   controls use a dark indicator against their own fill. No page clipping. */
+/* Inset indicators stay inside scrollports and clear sticky headers, and lie inside a control's own
+   border and edge light. Amber controls use a dark indicator against their own fill. No page clipping.
+   A theme that fills a control sets `--focus` on it: this layer wins over the theme's rules. A control
+   whose content scrolls or stays under its edge sets `--focus-at` for a ring outside it. */
 :focus-visible {
-  outline: 2px solid var(--amber);
-  outline-offset: -3px;
+  outline: 2px solid var(--focus, var(--amber));
+  outline-offset: var(--focus-at, -4px);
 }
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible,
-.metric-open:focus-visible,
-.brand:focus-visible,
-.nav-button:focus-visible,
-.history-handle:focus-visible,
-#assistant-dialog :focus-visible,
-#assistant-dialog #assistant-input:focus-visible {
-  outline: 2px solid var(--amber);
-  outline-offset: -3px;
+#assistant-dialog :focus-visible {
   box-shadow: none;
 }
 input:focus-visible,
 select:focus-visible,
 #assistant-input:focus-visible {
-  outline: 2px solid var(--amber);
-  outline-offset: -3px;
   box-shadow: none;
   border-color: var(--amber);
 }
+[data-scroll-focus]:focus-visible {
+  --focus-at: 0px;
+}
 .primary:focus-visible,
+.skip-link:focus-visible,
+.source-toggle[aria-expanded="true"]:focus-visible,
+.profile-sex-options button[aria-pressed="true"]:focus-visible,
 #assistant-open:focus-visible,
 #assistant-dialog .assistant-send:focus-visible,
 input[type="checkbox"]:checked:focus-visible,
 .calendar-day.selected:focus-visible,
 #metric-history-pages button[aria-current="page"]:focus-visible {
   outline-color: var(--button-ink);
-}
-/* Inside the selected tile's 2px amber edge, so focus stays distinct from selection. */
-[tabindex="0"]:focus-visible {
-  outline: 2px solid var(--amber);
-  outline-offset: -3px;
 }
 [tabindex="0"] {
   scroll-padding: 8px;
@@ -112,11 +106,16 @@ summary {
   overscroll-behavior: contain;
   scroll-padding-bottom: 76px;
 }
+/* As wide as the dialog's edge: nothing sticks out of it, so it is no Tab stop (scroll-focus.js). */
+#measurement-form {
+  margin: 0 -24px -24px;
+  padding: 0 24px;
+}
 /* The form may be taller than a short screen; its Kaydet and İptal stay on it. */
 #measurement-dialog .dialog-actions {
   position: sticky;
   bottom: -24px;
-  margin: 16px -24px -24px;
+  margin: 16px -24px 0;
   padding: 12px 24px;
   background: var(--surface-2);
   border-top: 1px solid var(--edge);
@@ -250,4 +249,61 @@ a[aria-disabled="true"] {
   .calendar-day {
     min-height: 44px;
   }
+}
+/* Warnings that stand on the page with a theme in force: no login, sample data, what Umay sends away, an
+   error. A theme may set its accent to the colour of the ground, so under a theme each carries its own
+   ground and text and takes no token: the default look's colours, or a light pair where the page says that
+   the theme is light (src/theme-ids.js sets data-notices). Without a theme these rules do not apply. A
+   theme cannot say `!important` or set an attribute; a page that has not said anything yet is protected. */
+:root:not([data-notices="default"]) :is(
+    #login-disabled-warning,
+    .assistant-data-notice,
+    .sample-banner,
+    .sample-banner *,
+    .notice.error,
+    .notice.error *
+  ) {
+  font-family: "Inter Variable", system-ui, sans-serif !important;
+  letter-spacing: normal !important;
+  text-shadow: none !important;
+  box-shadow: none !important;
+}
+:root:not([data-notices="default"]) .sample-banner *,
+:root:not([data-notices="default"]) .notice.error * {
+  color: inherit !important;
+  background: none !important;
+  outline-color: currentColor !important;
+}
+:root:not([data-notices="default"]) #login-disabled-warning,
+:root:not([data-notices="default"]) .sample-banner {
+  color: #c1c494 !important;
+  background: #1a2929 !important;
+  border-color: #c1c494 !important;
+}
+:root:not([data-notices="default"]) .assistant-data-notice {
+  color: #b0c5c1 !important;
+  background: #1a2929 !important;
+  margin-bottom: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+:root:not([data-notices="default"]) .notice.error {
+  color: #f8cbc3 !important;
+  background: #2f3433 !important;
+  border-color: #ffa19666 !important;
+}
+:root[data-notices="light"] #login-disabled-warning,
+:root[data-notices="light"] .sample-banner {
+  color: #47310d !important;
+  background: #fafaf8 !important;
+  border-color: #aca292 !important;
+}
+:root[data-notices="light"] .assistant-data-notice {
+  color: #26251f !important;
+  background: #fafaf8 !important;
+}
+:root[data-notices="light"] .notice.error {
+  color: #511812 !important;
+  background: #faefee !important;
+  border-color: #b19794 !important;
 }

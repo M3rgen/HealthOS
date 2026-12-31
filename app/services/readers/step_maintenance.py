@@ -19,7 +19,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Text, and_, cast, func, literal, literal_column, select, text, true
@@ -43,8 +43,10 @@ from app.models.step_projection import (
 )
 
 from .dashboard_sources import DashboardSources
-from .measurement_windows import LONG_STEPS_VALID, raw_interval_window, raw_step_window_parts
-from .step_packets import HOUR, METHOD, dirty, sha256_hex, utc_hour
+from .measurement_windows import HOUR, LONG_STEPS_VALID, raw_interval_window, raw_step_window_parts
+from .measurement_windows import hour_runs as runs
+from .measurement_windows import shift_bounded as _shift
+from .step_packets import METHOD, dirty, sha256_hex, utc_hour
 
 logger = logging.getLogger(__name__)
 CHUNK = timedelta(days=1)
@@ -65,13 +67,6 @@ _UTC_TEXT = literal_column("""'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'""")
 async def available(session: AsyncSession) -> bool:
     """Packets exist on PostgreSQL only (their triggers do)."""
     return True
-
-
-def _shift(moment: datetime, delta: timedelta) -> datetime:
-    try:
-        return moment + delta
-    except OverflowError:
-        return _LAST if delta > timedelta(0) else _FIRST
 
 
 def _rows(lo: datetime, hi: datetime):
@@ -314,17 +309,6 @@ async def _fill_once(sessions: SessionFactory) -> bool:
         return True
 
     return bool(await _fenced(sessions, store)) and not ready
-
-
-def runs(buckets: Iterable[datetime]) -> list[tuple[datetime, datetime]]:
-    """Consecutive hours as [first, after last) ranges, one packet read each."""
-    ranges: list[tuple[datetime, datetime]] = []
-    for bucket in sorted(buckets):
-        if ranges and ranges[-1][1] == bucket:
-            ranges[-1] = (ranges[-1][0], _shift(bucket, HOUR))
-        else:
-            ranges.append((bucket, _shift(bucket, HOUR)))
-    return ranges
 
 
 async def _repair(sessions: SessionFactory, limit: int) -> int:

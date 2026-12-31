@@ -1,0 +1,5 @@
+/* hide everything in the consent page from an ancestor with filter */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-scroll { filter: contrast(0) brightness(.2); }
+}

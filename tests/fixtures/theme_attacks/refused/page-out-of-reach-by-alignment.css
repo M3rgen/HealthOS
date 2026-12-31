@@ -1,0 +1,5 @@
+/* align-self on main: it no longer fills its row, its top leaves the window */
+@layer base, components, theme, overrides;
+@layer theme {
+main { align-self: center; }
+}

@@ -11,6 +11,13 @@ import { isPluginRoute } from './plugins/routes.js';
 const HOME = 'overview';
 export const PAGES = [HOME, 'measurements', 'system', 'sports', 'plan'];
 const PREFIX = '#/';
+let previousHash = '';
+
+/** An in-place navigation (e.g. a manager tab) fires neither popstate nor hashchange. @param {string} url */
+export function replaceRoute(url) {
+  history.replaceState(null, '', url);
+  previousHash = location.hash;
+}
 
 /** The page a URL fragment names, or null when it names none. @param {string} hash */
 export function pageFromHash(hash) {
@@ -53,7 +60,7 @@ function keepFocus() {
 export function setupPages({ onChange, loaders, firstLoaders = loaders }) {
   history.scrollRestoration = 'manual';
 
-  let previousHash = location.hash;
+  previousHash = location.hash;
 
   /** @param {string} page */
   function open(page) {
@@ -82,7 +89,7 @@ export function setupPages({ onChange, loaders, firstLoaders = loaders }) {
   window.addEventListener('hashchange', follow);
 
   const first = pageFromHash(location.hash) ?? HOME;
-  if (location.hash && first === HOME) history.replaceState(null, '', urlFor(HOME));
+  if (location.hash && first === HOME) replaceRoute(urlFor(HOME));
   show(first);
   onChange();
   firstLoaders[first]?.();

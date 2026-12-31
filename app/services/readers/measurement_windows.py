@@ -5,7 +5,7 @@ retain a missing step count on its current raw bounds; the dashboard requires a 
 Represent whole-interval and hourly shares with integer microseconds.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -31,9 +31,33 @@ from app.db.dialect import database_operation
 from app.models.health import SleepSession
 
 from .current_sleep import read_current_sleep, sleep_wake_window
-from .current_steps import read_exact_current_steps, read_exact_current_steps_with_field
+from .current_steps import read_exact_current_steps_with_field
 
 _MICROSECOND = timedelta(microseconds=1)
+HOUR = timedelta(hours=1)
+
+
+def shift_bounded(moment: datetime, delta: timedelta) -> datetime:
+    try:
+        return moment + delta
+    except OverflowError:
+        return (datetime.max if delta > timedelta(0) else datetime.min).replace(tzinfo=UTC)
+
+
+def utc_hour(moment: datetime) -> datetime:
+    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def hour_runs(buckets: Iterable[datetime]) -> list[tuple[datetime, datetime]]:
+    """Consecutive hours as [first, after last) ranges, one index range each."""
+    ranges: list[tuple[datetime, datetime]] = []
+    for bucket in sorted(buckets):
+        stop = shift_bounded(bucket, HOUR)
+        if ranges and ranges[-1][1] == bucket:
+            ranges[-1] = (ranges[-1][0], stop)
+        else:
+            ranges.append((bucket, stop))
+    return ranges
 
 
 def interval_window(kind: str, left: Any, right: Any, start: datetime, stop: datetime):
@@ -151,7 +175,9 @@ def admitted_step_share(term: StepTerm) -> Fraction | None:
     count, included, duration = term
     if count is None or count < 0 or duration <= 0 or included <= 0:
         return None
-    share = Fraction(count) * included / duration
+    share = Fraction(count)
+    if included != duration:
+        share = share * included / duration
     return share if publish_ratio(share) is not None else None
 
 
@@ -278,24 +304,6 @@ def _hour_edge(cursor: datetime, stop: datetime, local: datetime, zone: ZoneInfo
         else:
             edge = middle
     return edge
-
-
-def step_measurement(
-    record: dict[str, Any],
-    *,
-    missing_bounds: tuple[datetime | None, datetime | None] | None = None,
-) -> tuple[datetime, datetime, Decimal | None] | None:
-    """A step record's interval and count before any window: the payload's, else the stored
-    bounds with no count; ``None`` when neither exists (no window ever reads it)."""
-    measurement = read_exact_current_steps(record)
-    if measurement is not None:
-        return measurement
-    if missing_bounds is None:
-        return None
-    left, right = missing_bounds
-    if left is None or right is None:
-        return None
-    return left, right, None
 
 
 def step_window(

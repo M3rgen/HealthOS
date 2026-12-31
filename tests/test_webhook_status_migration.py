@@ -22,6 +22,7 @@ from app.core.config import get_settings
 from app.models import (
     apple,
     apple_packages,
+    archive_redactions,
     context_journal,
     garmin,
     garmin_files,
@@ -188,6 +189,7 @@ def test_guard_upgrade_and_downgrade_preserve_populated_evidence(tmp_path, monke
                     apple_packages,
                     context_journal,
                     package_imports,
+                    archive_redactions,
                 )
                 for name, (_, sql) in sqlite_guards.definitions(module.GUARDS).items()
             },

@@ -1,0 +1,5 @@
+/* system colour */
+@layer base, components, theme, overrides;
+@layer theme {
+p { color: Canvas; }
+}

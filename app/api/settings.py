@@ -5,7 +5,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import bounded_body, require_job_request
+from app.api.deps import bounded_body, json_request_body, require_job_request
 from app.db.session import get_session
 from app.schemas.settings import Appearance, Display
 from app.services.operations import settings
@@ -35,12 +35,7 @@ async def get_appearance(session: AsyncSession = Depends(get_session)) -> Appear
 @router.put(
     "/appearance",
     dependencies=[Depends(require_job_request)],
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {"application/json": {"schema": AppearanceSelection.model_json_schema()}},
-        }
-    },
+    openapi_extra=json_request_body(AppearanceSelection),
     response_model=Appearance,
 )
 async def put_appearance(
@@ -61,12 +56,7 @@ async def get_display(session: AsyncSession = Depends(get_session)) -> Display:
 @router.put(
     "/display",
     dependencies=[Depends(require_job_request)],
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {"application/json": {"schema": DisplayPreferencesBody.model_json_schema()}},
-        }
-    },
+    openapi_extra=json_request_body(DisplayPreferencesBody),
     response_model=Display,
 )
 async def put_display(request: Request, session: AsyncSession = Depends(get_session)) -> Display:

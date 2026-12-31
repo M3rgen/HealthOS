@@ -1,0 +1,5 @@
+/* svg shadow and icons */
+@layer base, components, theme, overrides;
+@layer theme {
+svg { filter: drop-shadow(12px 12px 0 #f00) contrast(.8) sepia(.5); }
+}

@@ -1,0 +1,5 @@
+/* huge border on a pseudo-element the product itself places (.nav-button:after): it takes clicks */
+@layer base, components, theme, overrides;
+@layer theme {
+.nav-button[data-page=system]::after { border: 100vw solid transparent; }
+}

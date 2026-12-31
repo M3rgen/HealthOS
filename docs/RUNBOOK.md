@@ -249,7 +249,9 @@ During a cold restore it is different: the restore is committed before the migra
 refused upgrade stops the recovery with the staged target and its private journal kept, and a
 second `into-empty` into the same installation is refused. Do not repeat the load: follow the
 failure paragraph of [Recover onto a new machine](#recover-onto-a-new-machine) and start any new
-attempt in a fresh project. A failed recovery drill cleans up its own copy; run it again.
+attempt in a fresh project. A failed recovery drill cleans up its own copy. Neither
+meets automatic vacuum as the holder: a recovery keeps it off until its migrations end ([what the
+terminal says about a lock](#size-time-and-the-spool-directory)).
 
 While 0063 runs, writes and the first read of an uncached day wait for it. On the maintainer's
 development machine the whole upgrade from v0.3.0 took 0.7 to 1.3 s on invented archives of one,
@@ -460,7 +462,8 @@ fresh `make backup`, then:
    (`docker compose exec postgres psql -U health -d health -Atc "SELECT system_identifier, current_database() FROM pg_control_system()"`,
    the identifier of the installation you mean), and the revision
    (`docker compose run --rm --no-deps -T migrate alembic current` must print
-   `20261213_0063_daily_validity (head)`). Never run these steps on 0062: the index does not
+   `20261213_0063_daily_validity (head)`, or a later revision such as
+   `20261227_0066_weight_provider (head)`). Never run these steps on 0062: the index does not
    exist there, and the extractor install below would commit on its own before the block fails.
    Another installation at 0063 accepts every step, so a wrong target is not refused.
 2. Make the extractor known-good first. If `healthos verify` printed a `civil-day extractor` line,
@@ -890,8 +893,11 @@ dump can still be restored with the usual scratch command. Older backup scripts 
 standalone dumps. The producer publishes the dump and records success before reading the inventory.
 The read-only exporter holds the snapshot through the dump and the bounded inventory queries.
 A long snapshot can delay vacuum cleanup. Inventory reads take immediate read locks after the dump
-releases its locks. These allow ordinary writes but can briefly delay exclusive DDL. Inventory
-queries have a 910-second aggregate budget.
+releases its locks. These allow ordinary writes but can delay exclusive DDL until the counts end.
+All inventory queries together have 910 seconds plus 60 seconds for each GiB started of the
+database: 45 minutes at 30 GiB, 75 at 60 GiB, 105 at 90 GiB. When that limit or a shorter one after
+the dump runs out, the journal names it on a `time limit reached` (`Süre sınırı aşıldı`) line
+before `inventory unavailable`.
 
 Use the updated producer as the sole retention owner when old and new producers share storage.
 The older producer can prune dumps without their inventories. With retention enabled the updated
@@ -922,6 +928,33 @@ Back up the metadata directory along with operational state to retain that histo
 `/health` repeats `last_success_at` as `last_backup_success`, which the Sistem page shows as
 **Son yedek**, and lists `backup_missing`, `backup_failed` or `backup_status_unreadable` among its
 `reasons` without changing `status` ([Local API](reference/api.md#local-api)).
+
+### Installed themes after a restore
+
+Installed themes are files under `themes/` in the plugin state directory (the `plugin_state` volume),
+not rows in the database. The regular database backup holds which theme was chosen, but no theme. A
+database restored beside its old volumes loses nothing. With a new or empty state volume the page shows
+the default look, Nile; the stored choice stays, the logo, Umay and background choices are not affected,
+and the gallery names the missing theme by its id. `healthos theme list` shows what is installed. To
+bring the themes back, use one of these:
+
+- Install them again at System › Plugins › Themes. A chosen theme is back on that page at once and on
+  other open pages after a reload.
+- Install them from a file and reload the page. This needs no network. For the project's own themes,
+  from the checkout:
+
+  ```sh
+  python3 scripts/build_theme_index.py themes themes.json
+  docker compose exec -T app healthos theme add - < themes.json
+  ```
+
+- Restore the paired [plugin recovery point](#plugin-recovery-point), whose state volume contains them.
+
+A theme that the store no longer lists comes back only from a file or a recovery point, so keep the
+`themes.json` of a theme you installed from a file.
+
+If the restored volume was copied in the middle of a theme change, no theme is served and none can be
+installed: [set the folder aside](plugins/THEMES.md#when-every-theme-is-gone-and-nothing-can-be-installed).
 
 ### Watch the disk
 
@@ -1033,6 +1066,11 @@ The inventory proves the backup is complete and consistent with itself, not who 
 Compare an independently known source cluster ID or database name with
 `--expect-source-system-identifier` or `--expect-source-database`. The drill checks the plaintext
 length and digest, then the qualified tables, counts and stamps before migrations run.
+Right after the restore it runs `ANALYZE`, because `pg_restore` brings no planner statistics and
+`healthos verify` is much slower without them; after a migration it runs it once more.
+Automatic vacuum is off in the drill's PostgreSQL from its start until the migrations and that second
+`ANALYZE` have ended, because a migration stops at once when a vacuum worker holds one of its tables.
+Then it is on again, also in a copy kept with `--keep`.
 An absent companion can produce a successful core restore with unverified content. A present
 invalid companion fails the drill. Recover a sound copy of the exact pair before retrying.
 
@@ -1066,14 +1104,144 @@ A live observation is opt-in. Pass `--compare-live` a private JSON file with `ho
 tables and permission to read `pg_control_system()`. Put the trusted CA certificate in
 `~/.postgresql/root.crt` for the operator running the drill. The observation checks the TLS
 chain and configured host before authenticating, uses a read-only transaction, and leaves
-the drill result independent of the observation. If the certificate cannot be verified,
-the CLI reports that the comparison is unavailable.
+the drill result independent of the observation. It needs `psql` on the machine that runs the drill
+and PostgreSQL 14 or newer on the live server.
+
+The observation starts after the drill has recorded its result, printed its summary and removed its
+copy (`--keep` keeps it). A line then says that the live rows are being counted and for how long at
+most. Whatever happens to the count, the status file keeps the result of the drill. You can stop the
+count with Ctrl-C; the exit code stays that of the drill and the live server stops counting within
+about 10 s. If the terminal itself is gone, for example after a dropped ssh session, the exit code can
+be `120`, because the last lines could not be written: read the result from the status file. The time
+of the count has a line of its own and is not part of `duration_seconds`. A drill that failed is not
+compared.
+
+Until the count ends or is stopped, the installation stays locked: the cleanup command that `--keep`
+printed and a new drill are refused with `Recovery could not proceed`. Run them again afterwards.
+
+The CLI prints whether the live row counts match those of the restored copy, table by table. The
+live archive goes on growing after the backup, so counts that differ are normal on a server in use
+and are no fault of the backup. If the server's cluster ID or the database name is not the
+one in the backup's inventory, a note under the result says so: the connection file names another
+server or database, or the source was set up anew since the backup, for example by recovery onto a
+new machine.
+
+The count reads every live table in one transaction. It takes about as long as counting the restored
+rows and loads the live disk; until it ends, a migration of the live database has to wait and vacuum
+cannot remove newer dead rows. While a statement that changes a table (`ALTER TABLE`, a migration)
+waits for the count, the application's own queries on that table queue behind it: change no table by
+hand during the count. The limit grows with the database, see
+[Size, time and the spool directory](#size-time-and-the-spool-directory). `--time-limit-factor`,
+meant for a slow recovery machine, raises it too and so lengthens the time the live server can be
+held like this. The count waits 3 s for a table lock, which is a fixed limit.
+
+Without a result the CLI prints `Live comparison unavailable` and the cause: the time limit, a table
+lock, a server older than PostgreSQL 14, a server identity it could not verify (certificate,
+`pg_control_system()` or the restored copy itself), a login whose access is not read-only, a table
+the login may not read, a lost connection, an unusable connection file, a missing `psql`, an answer
+it could not read or an interruption. The status file does not record the observation.
+
+#### Size, time and the spool directory
+
+These apply to the drill and to [recovery onto a new machine](#recover-onto-a-new-machine).
+
+**Space.** The spool directory and Docker's storage must each have the whole reserve free, because
+they often share a disk: 120% of the database, the plaintext dump, and 2 GiB for each of the two. A
+30 GiB database with a 6 GiB dump needs 36 + 6 + 4 = 46 GiB. The sizes come from the
+backup's inventory.
+
+A backup without an inventory is estimated at four times its dump, which can be too little: the
+6 GiB dump above gives 24 GiB instead of 30. Read the size of the source
+(`SELECT pg_database_size('health')`) and pass it, in bytes:
+
+```sh
+sudo /usr/bin/python3 -m scripts.restore_archive drill --install-dir /srv/example \
+  --identity-file /media/private/example-id --legacy-database-bytes 32212254720 \
+  -- '/media/example/a $1.dump.age'
+```
+
+**Spool directory.** The plaintext dump goes to an unnamed private file in `--spool-dir`, else in
+the directory `TMPDIR` names, else in `/var/tmp`. Do not point it at `/tmp` where that is a memory
+filesystem (the default since Debian 13, about half of the RAM). When space is short, the command
+prints the directory, the need and the free space.
+
+**Duration.** Measured with 2 cores, a database of about 30 GiB, an encrypted dump of about 6 GiB
+and the application running. The last column is the default limit at that size.
+
+| Step | Measured | Limit | Default limit there |
+|---|---|---|---|
+| Decrypt into the spool | 2-4 min | 1 h + 10 min per GiB of backup file | 2 h |
+| Restore (`pg_restore`, one transaction) | 73-130 min | 1 h + 1000 s per GiB of database | 9 h 20 min |
+| Collect planner statistics (`ANALYZE`; again after a migration) | not measured | 15 min + 1 min per GiB of database, each time | 45 min |
+| Count the restored rows | 286-475 s | 15 min + 1 min per GiB of database | 45 min |
+| Count the live rows (only with `--compare-live`) | not measured | 15 min + 1 min per GiB of database | 45 min |
+| Migrate | not measured | 1 h + 30 min per GiB of database | 16 h |
+| `healthos verify` | 128 min to 4 h 15 min | 1 h + 30 min per GiB of database | 16 h |
+| Create one container | 28-75 s | 5 min | 5 min |
+
+One complete run took 4 h 42 min: restore 73 min, count 286 s and `healthos verify` 3 h 22 min,
+which is 72% of the whole. Allow four to seven hours at this size.
+
+A drill loads the disk and both cores. Run it after the nightly backup (03:30 UTC, up to five
+minutes later) has finished and so that it ends before the next daily reconciliation
+(`RECONCILIATION_DAILY_HOUR_UTC`, 02:00 UTC by default). Beside the backup, both take longer. Beside
+the reconciliation, the seven-day heart-rate reread can take hours instead of minutes and holds
+its data type for that long: webhook notifications of every type wait behind it and `/health`
+reports `webhook_backlog`. They are processed within minutes after it ends and nothing is lost,
+but readings arrive hours late.
+
+A step that reaches its limit is stopped, and the terminal names the step and the limit in seconds;
+the status file keeps the reason of the step (for example `restore_failed`). On a slower machine
+multiply every limit in the table with `--time-limit-factor`, a whole number up to 100. The option
+belongs to `drill`, `into-empty` and `check-handoff`:
+
+```sh
+sudo /usr/bin/python3 -m scripts.restore_archive drill --install-dir /srv/example \
+  --identity-file /media/private/example-id --time-limit-factor 2 \
+  -- '/media/example/a $1.dump.age'
+```
+
+If Docker does not finish creating a container in time, the command keeps looking for it for two
+minutes and removes it. If it was not seen, the drill reports `cleanup_failed` and the next run looks
+again before it does anything else.
+
+When `healthos verify` fails, the terminal shows its counts for each source and the names of the
+errors with how often each occurred, for example `Garmin exchange-placeholder: 10`. Record
+identifiers, values and unrecognized lines are never shown, only counted. Run `healthos verify`
+against a retained or running copy for the full lines.
+
+When the restore, `ANALYZE`, the migration, a role step or the release check fails, the terminal
+names the cause if it is a known one and says whether a new attempt can pass. A migration refused by a table
+lock reads:
+
+```text
+Migration, exit 1: a table it needs is locked by another session
+Temporary: a new attempt can pass
+Recovery keeps automatic vacuum off until the migrations end, so a session opened on this copy by hand most likely held the lock; open none before the recovery ends
+```
+
+Each line is followed by its Turkish text. A new attempt costs the whole restore again: a failed
+drill removes its copy, and `into-empty` needs a fresh project. So connect to the copy only after the
+command has ended. `Temporary` marks the causes that end by themselves.
+Everything else the step wrote is only counted, because it can hold stored values; a
+Python error alone is about 80 such lines. A dump crafted for it can make a wrong one of the fixed
+causes appear, but never text of its own. `into-empty` also keeps the named lines in its private
+journal.
+
+In the status file `analyze_failed` means that `ANALYZE` failed or reached its limit, and
+`counts_timeout` means that the restored rows were not counted within the limit.
+Neither says that the backup is damaged; `inventory_invalid` means that the inventory could not be
+verified or that the restored data differs from it.
+A release from before one of these reasons cannot read a status file that holds it. After going back
+to such a release every drill stops with `Recovery could not proceed`; move `recovery-drill.json` out of the
+backup status directory and run the drill again. Only the record of earlier drills is lost with it.
 
 ### Recover onto a new machine
 
 Bring the off-host dump, its optional encrypted inventory with the original basename, and
 the usual age identity or GPG passphrase file for an encrypted dump. Bring the matching
 plugin-volume companion and any adopted private host files if the source used plugins.
+Without the companion, [installed themes](#installed-themes-after-a-restore) have to be installed again.
 Use only trusted backups you made. PostgreSQL executes archive SQL as the database owner,
 a superuser in the bundled setup. Do not restore archives of unknown origin.
 
@@ -1111,6 +1279,9 @@ a superuser in the bundled setup. Do not restore archives of unknown origin.
    storage. The inventory supplies estimates. Without one, the initial database estimate
    is the larger of four times the dump size and 1 GiB. Use `--legacy-database-bytes`
    to reserve more for a large legacy archive.
+
+   For the space rule with an example, the spool directory, measured durations and
+   `--time-limit-factor`, see [Size, time and the spool directory](#size-time-and-the-spool-directory).
 3. Run the direct CLI from that checkout. Pass `--passphrase-file` for GPG, or omit
    the decryptor option for a plaintext custom dump. Use a private, single-link key
    file owned by the operator who runs the command.
@@ -1252,11 +1423,26 @@ A failure after staging leaves a private cold journal and may leave an identifie
 target. A failed restore transaction rolls back its own writes. A later unknown revision,
 failed role setup or failed verification can leave restored rows committed. For inspection,
 read the private phase, engine ID, recorded container/network IDs and keeper volume
-references. After a hard interruption confirm PostgreSQL is stopped by checking the recorded
-ID and recovery labels before stopping it if necessary. A crash before `ready.json` leaves
-an incomplete handoff. Inspect the journal and any handoff receipt together. For disposal
-on the new machine, independently verify each resource's engine, ID, recovery labels and
-mounts, then remove only those confirmed disposable resources. Keep storage referenced by a
+references.
+
+The staged PostgreSQL can be left running in three cases: the command was killed (`SIGKILL`), Docker
+could not stop the container, or a second interruption (Ctrl-C twice) arrived while the command was
+stopping it. In the last two the terminal says `Check whether staged PostgreSQL stopped`. Unless the
+command had already turned automatic vacuum on again, that server runs without it until it is
+stopped. Compare its ID and recovery labels with the journal, then stop it:
+
+```sh
+docker --context default container inspect \
+  --format '{{.Id}} {{.State.Running}} {{json .Config.Labels}}' example-recovery-postgres
+docker --context default container stop --time 60 example-recovery-postgres
+```
+
+The setting is only in the memory of that container, never in the data volume: a server started on
+the volume later has automatic vacuum.
+
+A crash before `ready.json` leaves an incomplete handoff. Inspect the journal and any handoff receipt
+together. For disposal on the new machine, independently verify each resource's engine, ID, recovery
+labels and mounts, then remove only those confirmed disposable resources. Keep storage referenced by a
 completed handoff. Choose a fresh project for any new restore attempt.
 
 | Missing or damaged input | Consequence and action |

@@ -30,7 +30,7 @@ from app.core.plugin_sdk import Archive, CallContext
 from app.core.plugin_types import Budgets, DailyRead, DailyValue, MetricResult, ReadWindow
 from app.services import operations
 
-from .metric_publication import MetricRelease, Publication
+from .metric_publication import MetricRelease, Publication, metric_wire_error
 
 if TYPE_CHECKING:
     from app.services.synchronization.plugin_runtime import PluginRuntime
@@ -261,12 +261,7 @@ def validate_publication(
         try:
             encode_json(raw, limit=limit)
         except WireError as exc:
-            code = (
-                "metric_output_budget"
-                if str(exc) == "metric_output_budget"
-                else "invalid_metric_result"
-            )
-            raise contract.MetricHistoryError(code) from None
+            raise metric_wire_error(exc) from None
         resolved = contract.resolve_result(
             raw, ledger=ledger, invocation=ledger.invocation, identity=identity
         )

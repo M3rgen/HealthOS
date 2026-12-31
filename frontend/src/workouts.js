@@ -44,8 +44,17 @@ function setupWorkoutForm({ request, getZone, month, update }) {
   const form = $('workout-form'), editor = $('workout-editor');
   const fields = /** @type {WorkoutFields} */ (/** @type {unknown} */ (form.elements));
   let saving = false;
+  // A list refresh may change its zone. Keep the clock and label of an unfinished entry
+  // together, even when the editor was folded with its draft still in the fields.
+  let entryZone = getZone();
+  function refreshEntryZone() {
+    if (!editor.open && !fields.start_time.value && !fields.end_time.value) entryZone = getZone();
+    setText($('workout-timezone'), text.entryZone(entryZone));
+  }
+  editor.addEventListener('toggle', refreshEntryZone);
+  refreshEntryZone();
   async function save() {
-    const start = zonedInstant(fields.start_time.value, getZone()), end = zonedInstant(fields.end_time.value, getZone());
+    const start = zonedInstant(fields.start_time.value, entryZone), end = zonedInstant(fields.end_time.value, entryZone);
     // `required` accepts spaces alone; the server would refuse them without naming the field.
     if (!fields.exercise_type.value.trim()) throw new Error(text.nameRequired);
     if (end <= start || end > new Date()) throw new Error(text.invalidRange);
@@ -73,6 +82,7 @@ function setupWorkoutForm({ request, getZone, month, update }) {
     } catch (error) { $('workout-error').textContent = errorText(error); }
     finally { saving = false; $('workout-save').setAttribute('aria-disabled', 'false'); }
   });
+  return refreshEntryZone;
 }
 
 /** The month input and its previous/next limits. @param {HTMLInputElement} month @param {() => string} getToday */
@@ -166,7 +176,8 @@ export function setupWorkouts({request,getZone,getToday,escape,num,duration,full
     const selectedMonth = month.value, zone = getZone(), key = `${selectedMonth}|${zone}`;
     const current = () => token === version && month.value === selectedMonth && getZone() === zone;
     if (paintedFor !== key) showLoading();
-    setText($('workout-zone'), text.zoneNote(zone)); setText($('workout-timezone'), text.entryZone(zone));
+    setText($('workout-zone'), text.zoneNote(zone));
+    refreshEntryZone();
     try {
       if (!validMonth()) throw new Error(text.invalidMonth);
       /** @type {import('./workouts-markup.js').WorkoutRow[]} */
@@ -182,8 +193,7 @@ export function setupWorkouts({request,getZone,getToday,escape,num,duration,full
     }
   }
   wireMonthSteps(month, validMonth, update);
-  setupWorkoutForm({ request, getZone, month, update });
-  $('workout-timezone').textContent = text.entryZone(getZone());
+  const refreshEntryZone = setupWorkoutForm({ request, getZone, month, update });
   retry.addEventListener('click', update); month.addEventListener('change', update);
   controls();
   return {update};

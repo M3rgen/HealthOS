@@ -19,11 +19,13 @@ HealthOS copies your health and fitness records from your wearables' services in
 
 ![Step history dialog with a 30-day bar chart, daily values and pagination](docs/media/metric-history.png)
 
-<sub>Actual interface with synthetic data from the preview harness in <code>frontend/preview</code>; no personal health records. The anatomical model is a generic reference. Umay, the phone layout and more: <a href="docs/SCREENSHOTS.md">Screenshots</a>.</sub>
+<sub>Actual interface with synthetic data from the preview harness in <code>frontend/preview</code>; no personal health records. The body figure is a generic athlete. Umay, the theme gallery, the 60-day view, the phone layout and more: <a href="docs/SCREENSHOTS.md">Screenshots</a>.</sub>
 
 ## What it does
 
 - **Daily overview:** steps, sleep, resting heart rate, HRV and SpO₂ on one screen, with hourly charts where records exist and weekly and monthly history.
+- **Body figure:** a 3D athlete whose head, chest and feet open the sleep, resting heart rate and step trends, and a [60-day view](docs/SCREENSHOTS.md#desktop) of height, weight, body fat and muscle. It is a representation, not a measurement of the body.
+- **Themes:** HealthOS installs with one look, Nile. More can be installed from the plugin store (**System › Plugins › Themes**) or [from a file](docs/reference/cli.md#theme-commands) and tried on the page before applying one; the choice follows you across devices.
 - **Raw-first archive:** source records and verbatim Google and Garmin responses are kept before normalization; record versions are preserved, never overwritten. Missing measurements stay missing; they never become zero.
 - **Export and backup** are available as a CSV of up to 31 days of daily dashboard summaries, a byte-for-byte export of one stored Google response with `healthos export-response`, a [full-period archive package with offline verification](docs/reference/export.md), and an encrypted PostgreSQL database backup.
 - **Reliable archiving:** resumable backfills, overlapping incremental sync, signed webhooks, daily reconciliation and a coverage report per data type and day.
@@ -51,16 +53,16 @@ The guided installer checks Docker, writes `.env` with fresh secrets, configures
 **Linux, Raspberry Pi, VPS, macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.sh | bash
 ```
 
 **Windows 10/11** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.ps1 | iex
 ```
 
-These commands target the installer at tag `v0.3.1`. Use the scripts in your checkout while developing the next release. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/docs/AI_INSTALL.md).
+These commands target the installer at tag `v0.3.1.1`. Use the scripts in your checkout while developing the next release. When it finishes, open **[localhost:8000](http://localhost:8000)** and enter the access token it printed (on a server, through an SSH tunnel). Re-running it is safe: it backs up `.env` first and never replaces a secret, removes a volume or deletes a backup. Reading the script first with `--dry-run`, the development version, every option and per-platform details are in the [installation guide](docs/INSTALL.md); a coding agent can also install it for you by following [AI_INSTALL.md](https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/docs/AI_INSTALL.md).
 
 For a verified installation, download the bootstrap to a file and compare its SHA-256
 digest with the value in the chosen release notes. If it matches, run it with
@@ -77,7 +79,7 @@ The installer automates the steps below; you can also do them by hand. Requireme
 ### 1. Clone and configure
 
 ```sh
-git clone --branch v0.3.1 https://github.com/M3rgen/HealthOS.git
+git clone --branch v0.3.1.1 https://github.com/M3rgen/HealthOS.git
 cd HealthOS
 make env
 install -d -m 755 backup-status
@@ -184,6 +186,6 @@ Contributions are welcome. Keep changes focused, use synthetic examples only and
 
 ## Project status and license
 
-**Latest published release: [v0.3.1](https://github.com/M3rgen/HealthOS/releases/tag/v0.3.1).** See the [changelog](CHANGELOG.md) for what changed, the [runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped) for the upgrade from v0.3.0 (stop the services for its migration) and the [runbook](docs/RUNBOOK.md#upgrade-from-v022) for upgrades from v0.2.2.
+**Latest published release: [v0.3.1.1](https://github.com/M3rgen/HealthOS/releases/tag/v0.3.1.1).** See the [changelog](CHANGELOG.md) for what changed, the [runbook](docs/RUNBOOK.md#upgrade-to-0063-with-services-stopped) for the upgrade from v0.3.0 (stop the services for its migration) and the [runbook](docs/RUNBOOK.md#upgrade-from-v022) for upgrades from v0.2.2.
 
-Project code and assets are available under the [MIT License](LICENSE). The two generic body figures were generated with AI services for HealthOS and are covered by the same licence ([note](frontend/public/models/LICENSE.md), [provenance](frontend/public/models/PROVENANCE.md)). HealthOS is an independent project and is not affiliated with Apple, Google, Fitbit, Garmin or OpenAI.
+Project code and assets are available under the [MIT License](LICENSE). The generic body figure, a male athlete, was made for HealthOS with AI image generation and Blender scripts and is covered by the same licence ([note](frontend/public/models/LICENSE.md), [provenance](frontend/public/models/PROVENANCE.md)). HealthOS is an independent project and is not affiliated with Apple, Google, Fitbit, Garmin or OpenAI.

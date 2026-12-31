@@ -82,12 +82,25 @@
   overflow-wrap: anywhere;
 }
 
+.chat-confirmation {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-color: var(--amber-line);
+  background: var(--surface-sheen), var(--surface);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
 .chat-confirmation pre {
+  margin: 2px 0 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--inset);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 9rem;
   overflow: auto;
 }
-.chat-confirmation [role="status"] {
-  margin-inline-start: 0.5rem;
+.chat-confirmation .button {
+  justify-self: start;
 }

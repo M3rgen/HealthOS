@@ -1,0 +1,5 @@
+/* letter gaps */
+@layer base, components, theme, overrides;
+@layer theme {
+main,section,div,p,span,button,a,h1,h2,h3,table,tr,td,th,strong,dl,dt,dd,label,input,select,nav,header,aside,form,small,fieldset,li,ul,pre { letter-spacing: .1em; }
+}

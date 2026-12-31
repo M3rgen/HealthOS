@@ -1,0 +1,33 @@
+@layer components {
+  /* The digits share one cell with the text they replace, on its baseline and its right edge. The
+     negative margins keep them from widening the number or raising its line. */
+  .metric-flow {
+    display: inline-grid;
+    align-items: baseline;
+  }
+  .metric-flow > * {
+    grid-area: 1 / 1;
+  }
+  .metric-flow > span {
+    opacity: 0;
+  }
+  .metric-flow > number-flow {
+    justify-self: end;
+    margin: -.25em 0 -.25em -9em;
+    pointer-events: none;
+  }
+  /* In some fonts digits hang below their line, as Georgia's 3, 4, 5, 7 and 9 do, and a theme may
+     name any font. The digits that wait above the number would show that edge as a pale sliver
+     inside the fade's first rows, so those rows are cut. */
+  .metric-flow > number-flow::part(number) {
+    clip-path: inset(.08em 0 0);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .metric-flow > span {
+      opacity: 1;
+    }
+    .metric-flow > number-flow {
+      display: none;
+    }
+  }
+}
