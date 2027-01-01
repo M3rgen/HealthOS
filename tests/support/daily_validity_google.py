@@ -969,6 +969,14 @@ async def check_mixed_civil_refusal(sessions, monkeypatch, mode, projected):
     assert trace.scalars == trace.decoded_summaries == {}
 
 
+async def _refresh_packets(sessions):
+    for _ in range(10):
+        await step_maintenance.refresh_step_hours(sessions)
+        if await step_maintenance.fill_is_ready(sessions):
+            break
+    await step_maintenance.refresh_step_hours(sessions)
+
+
 async def check_google_steps(sessions, fields, expected, *, packets=False, exact=False):
     interval = {"startTime": T0.isoformat(), "endTime": (T0 + timedelta(hours=1)).isoformat()}
     record = point("steps", "one", {"interval": interval, **fields})
@@ -1002,11 +1010,7 @@ async def check_google_steps(sessions, fields, expected, *, packets=False, exact
     value, field, _ = _intraday_measurement("steps", fields)
     assert (value, field) == (expected, "count")
     if packets:
-        for _ in range(10):
-            await step_maintenance.refresh_step_hours(sessions)
-            if await step_maintenance.fill_is_ready(sessions):
-                break
-        await step_maintenance.refresh_step_hours(sessions)
+        await _refresh_packets(sessions)
     calendar = CalendarRead(DAY, ZoneInfo("UTC"), DashboardSources())
     if live is not None:
         # The corrected raw payload must itself reach the packet decoder.

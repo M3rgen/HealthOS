@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import MappingProxyType
@@ -12,6 +13,7 @@ import time_machine
 from derived_records import steps, store, summary
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from support.loop_clock import advance_loop_clock, stopped_loop_clock
 from support.metric_runtime import (
     METRIC,
     REFERENCE,
@@ -22,6 +24,7 @@ from support.metric_runtime import (
     register,
 )
 from support.plugin_dispatch_project import project
+from support.plugin_lifecycle_worker import WorkerSignal
 from test_active_reader_integration import unhurried_read_budget as unhurried_read_budget
 from test_plugin_dispatch_process import callback, context, dispatcher, in_process
 from test_plugin_worker_registration import deadline
@@ -587,6 +590,14 @@ def published_reader_origin(release):
     )
 
 
+async def expire_read(entry, dispatch):
+    """Run out the entered read's deadline; the caller keeps the time reserved for its answer."""
+    assert await entry.read() == b"call"
+    [read] = dispatch.call_args_list
+    # 10 ms past it: the sum of clock and jump can round to just below the deadline itself.
+    advance_loop_clock(read.kwargs["deadline"] - asyncio.get_running_loop().time() + 0.01)
+
+
 @pytest.mark.usefixtures("unhurried_read_budget")
 @pytest.mark.parametrize("outcome", ["core", "plugin", "self", "timeout"])
 async def test_two_real_workers_exchange_scoped_daily_observations(
@@ -600,6 +611,7 @@ async def test_two_real_workers_exchange_scoped_daily_observations(
     budget = 0.8 if outcome == "timeout" else 5.0
     host.runtime.budgets = replace(host.runtime.budgets, callback_seconds=budget)
     second = PluginWorker(tmp_path / "second-worker")
+    entry = WorkerSignal(tmp_path / "entry")
     try:
         first = await publish_scoped_worker(
             host,
@@ -611,8 +623,10 @@ async def test_two_real_workers_exchange_scoped_daily_observations(
         )
         source = SCOPED_WORKER
         if outcome == "timeout":
-            source = source.replace("from datetime", "import asyncio\nfrom datetime").replace(
-                "    return [DailyRead", "    await asyncio.Event().wait()\n    return [DailyRead"
+            source = source.replace("from datetime", "import asyncio, os\nfrom datetime").replace(
+                "    return [DailyRead",
+                f"    os.write(os.open({str(entry.path)!r}, os.O_WRONLY), b'call')\n"
+                "    await asyncio.Event().wait()\n    return [DailyRead",
             )
         other = await publish_scoped_worker(
             host,
@@ -652,8 +666,15 @@ async def test_two_real_workers_exchange_scoped_daily_observations(
                 "self": "recursive_call",
                 "timeout": "read_context_unavailable",
             }[outcome]
-            with pytest.raises(sdk.HealthReadError, match=f"^{code}$"):
-                await compute_scope(host, OWNER)
+            timed_out = outcome == "timeout"
+            with entry, stopped_loop_clock() if timed_out else nullcontext():
+                expiry = (
+                    asyncio.create_task(expire_read(entry, dispatches[1])) if timed_out else None
+                )
+                with pytest.raises(sdk.HealthReadError, match=f"^{code}$"):
+                    await compute_scope(host, OWNER)
+                if expiry is not None:
+                    await expiry
             assert not (await history(host, owner=OWNER)).items
         [first_call] = dispatches[0].call_args_list
         assert first_call.args[0] is Kind.CALL and first_call.args[1]["interface"] == "metrics"

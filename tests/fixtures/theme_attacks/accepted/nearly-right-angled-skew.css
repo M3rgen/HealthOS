@@ -1,0 +1,5 @@
+/* skew near a right angle */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; inset: 0; border: 4px dotted #f00; transform: skewx(89.9999deg) skewx(-89.9999deg) translate(9999999px, 99999px); }
+}

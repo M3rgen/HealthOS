@@ -167,3 +167,51 @@ test('activity precedence: the secondary overlap folds under its primary, an orp
   assert.doesNotMatch($('workout-rows').innerHTML, /workout-priority|workout-alternatives/);
   assert.equal($('workout-status').textContent, '2 antrenman');
 });
+
+test('a time zone change refreshes the workout list without reinterpreting a draft', async () => {
+  const {$,pending,controller,setZone} = setup();
+  $('workout-add').emit('click');
+  const form = $('workout-form');
+  form.elements.exercise_type.value = 'Test';
+  form.elements.start_time.value = '2025-01-01T01:00';
+  form.elements.end_time.value = '2025-01-01T02:00';
+  setZone('UTC');
+  const refresh = controller.update();
+  pending[0].resolve([]); await refresh;
+  assert.match($('workout-zone').textContent, /UTC/);
+  assert.match($('workout-timezone').textContent, /Europe\/Istanbul/);
+  const save = form.emit('submit');
+  const body = JSON.parse(pending[1].options.body);
+  assert.equal(body.start_time, '2024-12-31T22:00:00.000Z');
+  assert.equal(body.end_time, '2024-12-31T23:00:00.000Z');
+  pending[1].resolve(body);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(pending[2].url, /month=2024-12-01/);
+  pending[2].resolve([]); await save;
+  $('workout-add').emit('click');
+  assert.match($('workout-timezone').textContent, /UTC/);
+});
+
+test('folding a draft with only one clock filled keeps the original zone', async () => {
+  const {$,pending,controller,setZone} = setup();
+  const editor = $('workout-editor'), form = $('workout-form');
+  $('workout-add').emit('click');
+  form.elements.start_time.value = '2024-01-01T04:00';
+  editor.open = false;
+  editor.emit('toggle');
+  setZone('UTC');
+  const refresh = controller.update();
+  pending[0].resolve([]); await refresh;
+  editor.open = true;
+  editor.emit('toggle');
+  assert.match($('workout-timezone').textContent, /Europe\/Istanbul/);
+  form.elements.exercise_type.value = 'Test';
+  form.elements.end_time.value = '2024-01-01T05:00';
+  const save = form.emit('submit');
+  const body = JSON.parse(pending[1].options.body);
+  assert.equal(body.start_time, '2024-01-01T01:00:00.000Z');
+  assert.equal(body.end_time, '2024-01-01T02:00:00.000Z');
+  pending[1].resolve(body);
+  await new Promise(resolve => setImmediate(resolve));
+  pending[2].resolve([]); await save;
+});

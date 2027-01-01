@@ -142,6 +142,7 @@ async def test_sqlite_adapter_sends_no_control_sql(sessions):
         "/api/dashboard/history?metric=steps",
         "/api/dashboard/workouts",
         "/api/dashboard/measurements",
+        "/api/dashboard/body?days=366",
         "/api/dashboard/export.csv",
         "/api/sync/coverage?start_date=2026-11-01&end_date=2026-11-01&timezone=UTC",
         "/api/sync/reconciliation",

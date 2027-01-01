@@ -1,0 +1,5 @@
+/* SELECT may use background, which undoes size and place; the picture then fills the field */
+@layer base, components, theme, overrides;
+@layer theme {
+SELECT { background: #000 0 0 / 100% 100% no-repeat; } select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 40'%3E%3Cpath d='M10 5V35M30 5V35H50' stroke='%23f00' stroke-width='6'/%3E%3C/svg%3E"); }
+}

@@ -899,9 +899,6 @@ class ArchivePlan:
             part(surface, (a.provider for a in self.adapters), self.excluded)
         ).model_dump(mode="json")
 
-    def fingerprint(self) -> str:
-        return self.query_fingerprint(self.query)
-
     @staticmethod
     def query_fingerprint(query: ArchiveQuery) -> str:
         civil = [
@@ -1282,10 +1279,6 @@ def _cell_relations(db: PostgreSQL, seed: _OwnershipSeed) -> _CellRelations:
         .prefix_with("MATERIALIZED")
     )
     return _CellRelations(cells, core_cells, complete)
-
-
-def _ownership_discovery(db: PostgreSQL, seed: _OwnershipSeed):
-    return archive_discovery_export(db, _cell_relations(db, seed).complete, claims=_header_claim)
 
 
 def _header_claim(family: str, c: ReadOnlyColumnCollection):

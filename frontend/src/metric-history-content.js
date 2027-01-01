@@ -1,7 +1,7 @@
 import { ApiError, request } from './api.js';
 import { focusVisible } from './accessibility.js';
 import { civilFull, civilRange, civilShort } from './dates.js';
-import { $ } from './dom.js';
+import { $, element } from './dom.js';
 import { duration, escape, num } from './format.js';
 import { t } from './i18n/index.js';
 import { smooth } from './sparklines.js';
@@ -83,8 +83,8 @@ function dayItem(metric, day) {
   const item = document.createElement('li');
   if (day.value == null) item.className = 'missing-day';
   if (day.partial) item.classList.add('partial-day');
-  const label = document.createElement('span'); label.textContent = civilShort(day.date);
-  const value = document.createElement('strong'); value.textContent = valueLabel(metric, day.value);
+  const label = element('span', civilShort(day.date));
+  const value = element('strong', valueLabel(metric, day.value));
   item.title = `${civilFull(day.date)}${day.partial ? text.partial : ''}${day.value == null ? text.missing : ''}`;
   item.append(label, value);
   return item;
@@ -141,7 +141,7 @@ function paintPagination(current, total, onPage) {
   };
   button(text.previous, current - 1, current === 1);
   pages.forEach((page, i) => {
-    if (i && page - pages[i - 1] > 1) { const gap = document.createElement('span'); gap.textContent = '…'; nav.append(gap); }
+    if (i && page - pages[i - 1] > 1) nav.append(element('span', '…'));
     button(String(page), page);
   });
   button(text.next, current + 1, current === total);

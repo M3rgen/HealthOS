@@ -169,6 +169,7 @@ TABLE_CATALOG = _index_specs(
                 "plugin_import_operations",
                 "apple_import_packages",
                 "package_imports",
+                "archive_redactions",
                 "raw_health_data_pending_misses",
                 "reconciliation_runs",
                 "reconciliation_results",

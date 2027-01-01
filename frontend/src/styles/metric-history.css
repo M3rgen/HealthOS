@@ -237,7 +237,7 @@ body.metric-history-open {
   border-color: color-mix(in srgb, var(--metric-accent) 45%, transparent);
 }
 #metric-history-pages button:hover:not(:disabled):not([aria-current="page"]) {
-  background: rgb(255 255 255 / 0.05);
+  background: var(--edge);
   color: var(--text);
 }
 #metric-history-pages button:disabled {
@@ -289,14 +289,8 @@ body.metric-history-open {
   #metric-history-days li {
     padding: 6px 3px;
   }
-  #metric-history-days strong {
-    font-size: 0.75rem;
-  }
   .metric-history-summary strong {
     font-size: 1.375rem;
-  }
-  .metric-history-summary span {
-    font-size: 0.75rem;
   }
   .metric-history-meta {
     max-width: 45%;

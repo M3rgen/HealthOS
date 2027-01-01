@@ -1,0 +1,5 @@
+/* every element by name: two inner shadows, four tiled layers, dotted round lines */
+@layer base, components, theme, overrides;
+@layer theme {
+main,section,div,p,span,button,a,h1,h2,h3,table,tr,td,th,strong,dl,dt,dd,label,input,nav,header,aside,form,small,fieldset,li,ul,pre { box-shadow: inset 40px 40px 40px #0001, inset -40px -40px 40px #0001; border: 4px dotted #7778; border-radius: 999px; text-shadow: 1px 1px 8px #0007; background: linear-gradient(45deg, #000 0%, #137 9%, #264 18%, #391 27%, #428 36%, #555 45%, #682 54%, #719 63%, #846 72%, #973 81%) 0 0 / 8px 8px, linear-gradient(45deg, #000 0%, #137 9%, #264 18%, #391 27%, #428 36%, #555 45%, #682 54%, #719 63%, #846 72%, #973 81%) 0 0 / 8px 8px, linear-gradient(45deg, #000 0%, #137 9%, #264 18%, #391 27%, #428 36%, #555 45%, #682 54%, #719 63%, #846 72%, #973 81%) 0 0 / 8px 8px, linear-gradient(45deg, #000 0%, #137 9%, #264 18%, #391 27%, #428 36%, #555 45%, #682 54%, #719 63%, #846 72%, #973 81%) 0 0 / 8px 8px; }
+}

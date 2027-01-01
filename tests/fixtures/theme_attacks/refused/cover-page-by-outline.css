@@ -1,0 +1,5 @@
+/* an outline as wide as the page */
+@layer base, components, theme, overrides;
+@layer theme {
+.topbar { outline: 200vw solid #101918; }
+}

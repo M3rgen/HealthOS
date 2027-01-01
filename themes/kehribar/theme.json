@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": {
+    "tr": "Kehribar",
+    "en": "Amber"
+  },
+  "style": {
+    "tr": "Koyu gri ve kehribar",
+    "en": "Dark grey and amber"
+  },
+  "swatches": [
+    "#20201c",
+    "#f0c478",
+    "#48f8b0"
+  ],
+  "light": false,
+  "changes": {
+    "tr": "İlk sürüm.",
+    "en": "First version."
+  },
+  "healthos_min": "0.3.1.1",
+  "healthos_max_exclusive": "0.4.0",
+  "author": "HealthOS contributors",
+  "license": "MIT"
+}

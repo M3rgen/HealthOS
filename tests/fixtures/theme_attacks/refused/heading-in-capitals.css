@@ -1,0 +1,5 @@
+/* heading in capitals */
+@layer base, components, theme, overrides;
+@layer theme {
+H2::before { content: "["; }
+}

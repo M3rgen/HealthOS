@@ -79,6 +79,7 @@ async function mock(page, {readSource = false} = {}) {
     if (plugins && (p === '/api/plugins' || p.startsWith('/api/plugins/'))) {
       return plugins.handle(route, p, route.request().method());
     }
+    if (p.startsWith('/api/themes')) return route.continue(); // The runner's stand-in has them installed.
     if (p === '/health') return json(fx.health);
     if (p === '/api/dashboard' && route.request().method() === 'GET') {
       state.dashboards++;
@@ -90,6 +91,7 @@ async function mock(page, {readSource = false} = {}) {
       return route.fulfill(explanation.detail(route.request(), url.searchParams));
     }
     if (p === '/api/dashboard/history') return state.failHistory ? error() : json(fx.history(url.searchParams));
+    if (p === '/api/dashboard/body') return json(fx.body(url.searchParams));
     if (p === '/api/dashboard/sleep') return json(fx.sleepSessions(url.searchParams, state.sleepChoices));
     if (p === '/api/dashboard/sleep/main') {
       const { status, body } = fx.sleepChoice(route.request().postDataJSON(), state.sleepChoices);

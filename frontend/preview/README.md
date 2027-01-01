@@ -22,7 +22,7 @@ Options:
 | `--out <dir>` | `frontend/.test-output/shoot` | PNGs are written as `<W>x<H>-<lang>-<view>.png` (CSS viewport size, also at 2x) |
 | `--base <url>` | `http://127.0.0.1:5174` | dev server to target |
 | `--viewports a,b` | `1920x976,1440x900,1280x720,1024x650,768x1024,390x844,375x667,320x700` | |
-| `--views a,b` | all | `overview, history-drag, history-open, metric-history, calendar, umay-intro, umay, measurements, measurement-dialog, system, sports, sports-editor, workout-detail, workout-detail-nomap, plan, plan-shopping, empty-plan`, plus edge cases `appearance`, `appearance-preset` (built-in appearance presets on the dashboard), `appearance-uploaded` (synthetic SVG logo + PNG avatar/background uploads), `notice` (sync error banner), `empty-overview`, `empty-history`, `empty-system`, `empty-sports`, `none-overview`, `none-system` (no source selected: the sample-data offer and the three ways to get data), `sample-overview`, `sample-sports` (sample data loaded: its banner and labels) |
+| `--views a,b` | all | `overview, history-drag, history-open, metric-history, calendar, body-review, umay-intro, umay, measurements, measurement-dialog, system, sports, sports-editor, workout-detail, workout-detail-nomap, plan, plan-shopping, empty-plan`, plus edge cases `appearance` (the dialog, theme gallery first), `appearance-preset` (built-in appearance presets on the dashboard), `appearance-uploaded` (synthetic SVG logo + PNG avatar/background uploads), `notice` (sync error banner), `empty-overview`, `empty-history`, `empty-system`, `empty-sports`, `none-overview`, `none-system` (no source selected: the sample-data offer and the three ways to get data), `sample-overview`, `sample-sports` (sample data loaded: its banner and labels) |
 | `--reduced-motion` | on | emulates `prefers-reduced-motion: reduce` |
 | `--languages a,b` | `tr,en` | interface languages to shoot |
 | `--scale <n>` | `1` | device pixel ratio (1–3); `2` turns 1440x900 into a 2880x1800 PNG |
@@ -43,6 +43,8 @@ hidden.
 
 - The clock is frozen at `NOW` in `fixtures.cjs` (2026-10-16 14:30 UTC), so
   the dates in the screenshots stay the same between runs.
+- Scrollbars always take their classic width, so a mouse that connects or drops off during a run
+  (macOS then changes the scrollbar style of running programs) does not move the page.
 - Umay runs on a mocked WebSocket that streams one Markdown answer.
 - Uses Playwright's bundled Chromium in new-headless mode (`channel: 'chromium'`)
   so the WebGL body model renders on the GPU.
@@ -53,6 +55,12 @@ hidden.
   `1440x930-en-metric-history.png` `metric-history.png`, `1440x930-en-calendar.png`
   `date-picker.png`, `1440x930-en-appearance.png` `appearance-dialog.png`, `390x844-en-overview.png` `dashboard-mobile.png` and
   `390x844-en-umay.png` `umay-chat-mobile.png`.
+- Every image in `docs/media` is taken with the profile's sex answered as male, the only figure
+  included. The fixture leaves it unset, so put this before `preview/shoot.cjs` in the commands here:
+  `node --import 'data:text/javascript,import{createRequire}from"node:module";createRequire(process.cwd()+"/")("./preview/fixtures.cjs").userProfile.sex="male"'`.
+- `region-trend.png` and `change-60-days.png` have no view of their own; they are taken on the same
+  mock at 1440x930, English, 2x. The first presses the chest and then "Show on the model"; the second
+  opens `body-review` and moves the slider to 29 August, a day with an estimated weight.
 - `workout-detail` opens the Garmin run's track (`track-fixture.cjs`) on a basemap built in memory
   (`synthetic-tiles.cjs`, served with byte ranges); `workout-detail-nomap` answers the basemap
   with `404`, so the route is drawn on its own. Both are invented around 0° N 0° E.

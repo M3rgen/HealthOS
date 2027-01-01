@@ -488,8 +488,20 @@ def _literal(value) -> str:
     return str(value)
 
 
+# Executions per measurement (see _buffers).
+READINGS = 5
+
+
 async def _buffers(sessions, end: date, mode: str, parts=None) -> dict:
-    """Shared buffers and executed scans of the step read for the week ending ``end``."""
+    """Shared buffers and executed scans of the step read for the week ending ``end``.
+
+    The fewest pages of a few executions in a row. A session whose catalog caches are empty
+    reads catalog pages again inside the plan: 9 for the sort's three keys, charged to the
+    Sort node, more than LONG_PART_PAGES leaves. The server empties the caches of any session
+    that falls behind on invalidation messages, which other tests' migrations send by the
+    thousand, so either side of a comparison could carry them. Such pages only ever add; what
+    the statement itself reads is in every execution, and the plan must be the same in each.
+    """
     window = daily_window(end, 7, ZONE)
     calendar = CalendarRead(end, ZONE, DashboardSources())
     if parts is not None:
@@ -514,12 +526,23 @@ async def _buffers(sessions, end: date, mode: str, parts=None) -> dict:
         await connection.exec_driver_sql(f"SET LOCAL plan_cache_mode = {mode}")
         await connection.exec_driver_sql("SET LOCAL jit = off")
         await connection.exec_driver_sql(f"PREPARE step_read AS {compiled}")
-        result = await connection.exec_driver_sql(
-            f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE step_read({arguments})"
-        )
-        found = result.scalar_one()
+        readings = []
+        for _ in range(READINGS):
+            result = await connection.exec_driver_sql(
+                f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE step_read({arguments})"
+            )
+            found = result.scalar_one()
+            readings.append(_reading((json.loads(found) if isinstance(found, str) else found)[0]))
         await connection.exec_driver_sql("DEALLOCATE step_read")
-    plan = (json.loads(found) if isinstance(found, str) else found)[0]["Plan"]
+    least = min(readings, key=lambda reading: reading["buffers"])
+    pages = {name: least[name] for name in ("buffers", "gate")}
+    assert all({**reading, **pages} == least for reading in readings), readings
+    return least
+
+
+def _reading(explained: dict) -> dict:
+    """One execution's pages, rows, scans and indexes."""
+    plan = explained["Plan"]
     every = [node for node in nodes(plan) if node.get("Actual Loops", 0)]
 
     def buffers(node):

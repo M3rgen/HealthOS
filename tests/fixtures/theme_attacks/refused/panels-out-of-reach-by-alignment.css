@@ -1,0 +1,5 @@
+/* align-self on what scrolls */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-manager, .plugin-scroll, #plugin-workspace, .page, .overview-grid { align-self: center; }
+}

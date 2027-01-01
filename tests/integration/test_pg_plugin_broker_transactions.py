@@ -467,6 +467,7 @@ async def test_pg_declined_commit_keeps_definite_error(pg_sessions, capacity, mo
     assert pg_sessions.kw["bind"].pool.checkedout() == 0
 
 
+@pytest.mark.checkout_limit
 async def test_pg_credit_wait_includes_real_checkout(pg_sessions, capacity, monkeypatch):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 

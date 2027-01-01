@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.plugin_capacity import (
     DEFAULT_INTAKE,
-    RECEIPT_BYTES,
     IntakeLimits,
     locked_capacity,
     reserve,
@@ -16,7 +15,6 @@ from app.models.plugins import PluginRuntimeCapacity
 
 __all__ = (
     "DEFAULT_INTAKE",
-    "RECEIPT_BYTES",
     "IntakeLimits",
     "IntakeStatus",
     "admitted_capacity",

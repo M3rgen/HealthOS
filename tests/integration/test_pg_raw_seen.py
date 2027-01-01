@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from alembic import command
 from derived_records import DAY, T0, steps, store, summary
-from identity_records import HEART, STEPS, heart, mark, raw_rows
+from identity_records import HEART, STEPS, heart, legacy, mark, raw_rows
 from identity_records import steps as step_record
 from identity_records import store as store_page
 from sqlalchemy import create_engine, select, text
@@ -25,9 +25,12 @@ from test_heart_corrections import heart as heart_point
 from app.core.timeutil import as_utc
 from app.google_health.data_types import REGISTRY
 from app.models.heart_projection import HeartHour
+from app.models.identity_tables import RawHealthDataSupersession
 from app.models.raw_seen import RawHealthDataSeen, fold_sightings, last_seen
 from app.models.state import RawHealthData
 from app.models.step_projection import StepHour
+from app.parsers.identity import source_fingerprint
+from app.services.archive.archive_verification import verify_archive
 from app.services.archive.storage import store_records
 from app.services.interpretation import google_daily_readers as reader
 from app.services.readers import DashboardSources, daily_window, step_maintenance
@@ -275,3 +278,44 @@ async def test_the_summary_order_looks_up_sightings_of_rival_candidates_only(pg_
     assert set(reads["FITBIT"].days) == set(days)
     # The one day with two candidates: two lookups, none for the nine single ones.
     assert lookups == 2
+
+
+async def test_verify_names_a_lost_sighting_key(pg_sessions):
+    """Verify joins the sightings to every supersession, so it checks their key as well: a
+    record with two sighting rows would otherwise only show as a link counted twice."""
+    await legacy(pg_sessions, HEART, heart(60, at=T0), T0)
+    await legacy(pg_sessions, HEART, heart(80, at=T0, civil=True), T0)
+    old, holder = sorted(
+        await raw_rows(pg_sessions, HEART),
+        key=lambda row: row.raw_json["heartRate"]["beatsPerMinute"],
+    )
+    source = source_fingerprint(old.raw_json["dataSource"])
+    async with pg_sessions.begin() as session:
+        session.add(
+            RawHealthDataSupersession(
+                old_raw_id=old.id,
+                new_raw_id=holder.id,
+                data_type=HEART.name,
+                old_google_data_point_id=old.google_data_point_id,
+                new_google_data_point_id=holder.google_data_point_id,
+                old_fingerprint=source,
+                new_fingerprint=source,
+                reason="duplicate",
+                same_reading=False,
+                new_payload_hash=holder.payload_hash,
+            )
+        )
+        session.add(RawHealthDataSeen(raw_id=old.id, last_seen_at=T0 + QUARTER))
+
+    async def errors_after(statement: str) -> list[str]:
+        async with pg_sessions.begin() as session:
+            await session.execute(text(statement))
+        async with pg_sessions() as session:
+            return (await verify_archive(session))[4]
+
+    lost = "constraint missing: raw_health_data_seen.pk_raw_health_data_seen"
+    drop = "ALTER TABLE raw_health_data_seen DROP CONSTRAINT pk_raw_health_data_seen"
+    double = "INSERT INTO raw_health_data_seen SELECT * FROM raw_health_data_seen"
+    assert await errors_after("SELECT 1") == []
+    assert await errors_after(drop) == [lost]
+    assert await errors_after(double) == [lost]

@@ -89,12 +89,66 @@ class DashboardDay(TypedDict):
     status: str
 
 
+# Where a body measurement came from: entered by hand, read from a device archive (Google,
+# Apple), or the sample data. A closed set; ``source`` stays the display label.
+BodyOrigin = Literal["manual", "device", "sample"]
+
+
 class ProfileMeasurement(TypedDict):
     metric: str
     value: float | None
     measured_at: datetime
     source: str
+    # Only in the dashboard's own HTTP response (``dashboard_data(profile_origin=True)``):
+    # what Umay's daily read receives is a privacy-relevant transfer and stays without it.
+    origin: NotRequired[BodyOrigin]
     uncertainties: NotRequired[list[str]]
+
+
+class BodyPoint(TypedDict):
+    measured_at: datetime
+    value: float | None
+    source: str
+    origin: BodyOrigin
+    uncertainties: list[str]
+
+
+class BodyUnreadable(TypedDict):
+    """A record without a readable value: from its time until the next point, the profile
+    leaves its source's older values out and shows ``profile`` (null: nothing)."""
+
+    measured_at: datetime
+    source: str
+    origin: BodyOrigin
+    profile: BodyPoint | None
+
+
+class BodySeries(TypedDict):
+    """Points in the window, oldest first; ``before`` is the newest point earlier than it."""
+
+    points: list[BodyPoint]
+    before: BodyPoint | None
+    # Oldest first; the first may be earlier than the window, when it is newer than ``before``.
+    unreadable: list[BodyUnreadable]
+    # More measurement times than ``point_limit`` in the window itself, or more rows of one
+    # source than the read may fetch: only the newest are listed and ``before`` is null, because
+    # the older part of the window was not read.
+    truncated: bool
+
+
+class BodyMetrics(TypedDict):
+    height: BodySeries
+    weight: BodySeries
+    body_fat: BodySeries
+    muscle: BodySeries
+
+
+class BodyMeasurements(TypedDict):
+    timezone: str
+    start_date: date
+    end_date: date
+    point_limit: int
+    metrics: BodyMetrics
 
 
 class Dashboard(TypedDict):

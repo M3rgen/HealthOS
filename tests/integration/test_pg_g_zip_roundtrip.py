@@ -98,9 +98,10 @@ async def test_pg_daily_zip_roundtrip_exact(
     await rt.seed(pg_sessions)
     first = await rt.export_bytes(pg_sessions, derived=derived)
     rt.assert_same_bytes(first, await rt.export_bytes(pg_sessions, derived=derived))
-    assert rt.sha256(first) == rt.CURRENT_V2_ZIP["postgres", derived]
+    before_index = rt.before_weight_index(first)
+    assert rt.sha256(before_index) == rt.CURRENT_V2_ZIP["postgres", derived]
     assert (
-        rt.sha256(rt.with_manifest(first, rt.read_context_v1))
+        rt.sha256(rt.with_manifest(rt.before_0064(before_index), rt.read_context_v1))
         == (rt.PARENT_V1_ZIP["postgres", derived])
     )
     rt.check_fixture(first, derived=derived)
@@ -144,7 +145,9 @@ async def test_pg_parent_v1_package_keeps_integrity_and_is_refused_before_target
     rt.fixed_snapshot(monkeypatch)
     await rt.seed(pg_sessions)
     with rt.parent_writer():
-        old = await rt.export_bytes(pg_sessions, derived=derived)
+        old = rt.before_0064(
+            rt.before_weight_index(await rt.export_bytes(pg_sessions, derived=derived))
+        )
     # The parent's genuine package of this archive, by its digest measured on the parent.
     assert rt.sha256(old) == rt.PARENT_V1_ZIP["postgres", derived]
     path = tmp_path / "parent.zip"

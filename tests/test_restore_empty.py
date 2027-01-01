@@ -382,7 +382,11 @@ def test_postgres_start_uses_checked_files_then_rechecks_the_running_target(cold
     monkeypatch.setattr(cold.engine, "run", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(handoff, "check_handoff", check)
     args = SimpleNamespace(
-        action="start-postgres", running=False, backup_config=None, spool_dir=None
+        action="start-postgres",
+        running=False,
+        backup_config=None,
+        spool_dir=None,
+        time_limit_factor=1,
     )
     assert (
         restore._dispatch_handoff(
@@ -575,6 +579,36 @@ def test_cold_failure_after_restore_keeps_private_stage_receipt(cold, monkeypatc
     assert json.loads(journal.read_text())["phase"] == "restore_committed"
     assert not (cold.selection.state / handoff.HANDOFF).exists()
     assert restore.main(cold.command) == 2
+
+
+def test_cold_time_limit_is_named_on_the_terminal_and_in_the_private_journal(
+    cold, monkeypatch, capsys
+):
+    @contextmanager
+    def isolated(*_args, **_kw):
+        yield cold.engine
+
+    monkeypatch.setattr(restore, "docker_engine", isolated)
+    monkeypatch.setattr(restore.Target, "reserve", lambda self: None)
+    seen = []
+
+    def fail(target, backup, args, summary, *, credentials):
+        seen.extend([target.factor, backup.factor])
+        with restore.stage("restore_failed"):
+            raise restore.StepTimeout(restore.step_limit("restore", factor=target.factor))
+
+    monkeypatch.setattr(restore, "_perform", fail)
+    monkeypatch.setattr(handoff, "stop_staged", lambda *args: None)
+    command = [cold.command[0], "--time-limit-factor", "3", *cold.command[1:]]
+    assert restore.main(command) == 1
+    assert seen == [3, 3]
+    err = capsys.readouterr().err
+    assert "database restore did not finish in 10800 s" in err
+    assert restore.MESSAGES["restore_failed"] in err
+    (journal,) = (cold.selection.state / "attempts").glob("*.json")
+    document = json.loads(journal.read_text())
+    assert document["reason"] == "restore_failed"
+    assert document["detail"] == err.splitlines()[:2]
 
 
 def test_cold_failure_before_restore_says_no_rows_were_loaded(cold, monkeypatch, capsys):
@@ -839,7 +873,7 @@ def test_privileged_cold_job_streams_credentials_without_daemon_config(cold, mon
         def start(*argv, data, timeout):
             assert argv == ("container", "start", "--attach", "--interactive", ID)
             assert json.loads(data) == {"DATABASE_URL": OWNER}
-            assert timeout == restore.IO_TIMEOUT
+            assert timeout == restore.step_limit("helper").seconds == 3600
             return b"verified"
 
         monkeypatch.setattr(target, "_container", create)

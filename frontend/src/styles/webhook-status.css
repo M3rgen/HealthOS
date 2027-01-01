@@ -25,15 +25,13 @@
   flex-direction: column;
   min-height: 0;
 }
-#webhook-status-dialog > .dialog-heading {
+#webhook-status-dialog > .dialog-heading,
+#webhook-status-close {
   flex-shrink: 0;
 }
 #webhook-status-dialog h2 {
   font-size: 1.25rem;
   overflow-wrap: anywhere;
-}
-#webhook-status-close {
-  flex-shrink: 0;
 }
 /* A transparent border, not padding: scrolled content never paints under the inset focus ring. */
 .webhook-status-body {

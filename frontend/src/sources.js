@@ -8,7 +8,7 @@ const system = t.systemStatus;
 
 /** @typedef {Partial<import('./state.js').Health>} SourceHealth */
 /** @param {string} value */
-const moment = value => `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}`;
+export const moment = value => `${shortDate(value, state.zone)} ${clockTime(value, state.zone)}`;
 
 // Older health responses lack source selection; preserve their Google-only UI.
 /** @param {SourceHealth | null | undefined} health @param {string} source */

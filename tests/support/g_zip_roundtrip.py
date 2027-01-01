@@ -173,22 +173,59 @@ class _WriteOnly:
         pass
 
 
-def with_manifest(package: bytes, edit: Callable[[dict], None]) -> bytes:
-    """A copy of ``package`` whose MANIFEST.json is edited, rebuilt as the writer writes:
-    members in their order, ZIP_DEFLATED at level 1 with zip64 headers, the manifest encoded
-    as encode.compact_json. Every other member keeps its bytes, so its manifest digest holds."""
+def _rebuilt(package: bytes, edit: Callable[[str, bytes], bytes]) -> bytes:
+    """A copy of ``package`` with each member's bytes through ``edit``, rebuilt as the writer
+    writes: members in their order, ZIP_DEFLATED at level 1 with zip64 headers."""
     sink = _WriteOnly()
     with ZipFile(io.BytesIO(package)) as source:
         with ZipFile(sink, "w", ZIP_DEFLATED, compresslevel=1) as rebuilt:
             for info in source.infolist():
-                data = source.read(info.filename)
-                if info.filename == "MANIFEST.json":
-                    manifest = json.loads(data)
-                    edit(manifest)
-                    data = compact_json(manifest)
+                data = edit(info.filename, source.read(info.filename))
                 with rebuilt.open(info.filename, "w", force_zip64=True) as member:
                     member.write(data)
     return sink.buffer.getvalue()
+
+
+def with_manifest(package: bytes, edit: Callable[[dict], None]) -> bytes:
+    """A copy of ``package`` whose MANIFEST.json is edited, encoded as encode.compact_json.
+    Every other member keeps its bytes, so its manifest digest holds."""
+
+    def member(name: str, data: bytes) -> bytes:
+        if name != "MANIFEST.json":
+            return data
+        manifest = json.loads(data)
+        edit(manifest)
+        return compact_json(manifest)
+
+    return _rebuilt(package, member)
+
+
+def before_0064(package: bytes) -> bytes:
+    """The same archive's package as revision 0063 writes it: that head and no empty
+    ``archive_redactions``, the table 0064 adds (0065 moves the head only). Nothing else moved."""
+    schema = b""
+
+    def member(name: str, data: bytes) -> bytes:
+        nonlocal schema
+        if name == "schema/tables.json":
+            tables = json.loads(data)["tables"]
+            kept = [table for table in tables if table["name"] != "archive_redactions"]
+            assert len(kept) == len(tables) - 1
+            schema = compact_json({"tables": kept})
+            return schema
+        if name != "MANIFEST.json":
+            return data
+        manifest = json.loads(data)
+        assert manifest["application"]["alembic_heads"] == ["20261227_0065_token_rewrite"]
+        manifest["application"]["alembic_heads"] = ["20261213_0063_daily_validity"]
+        [ledger] = [row for row in manifest["tables"] if row["name"] == "archive_redactions"]
+        assert ledger["rows"] == 0 and ledger["members"] == []
+        manifest["tables"].remove(ledger)
+        [entry] = [row for row in manifest["members"] if row["name"] == "schema/tables.json"]
+        entry.update(size=len(schema), sha256=sha256(schema))
+        return compact_json(manifest)
+
+    return _rebuilt(package, member)
 
 
 def read_context_v1(manifest: dict) -> None:
@@ -198,14 +235,29 @@ def read_context_v1(manifest: dict) -> None:
     methods["daily"] = "dashboard_selected_days/1"
 
 
+def before_weight_index(package: bytes) -> bytes:
+    """Compare with the pinned 0065 exports and prove the stamp change is byte-reversible."""
+    old, new = "20261227_0065_token_rewrite", "20261227_0066_weight_provider"
+
+    def stamp(manifest: dict, expected: str, replacement: str) -> None:
+        app = manifest["application"]
+        assert app["alembic_heads"] == [expected]
+        app["alembic_heads"] = [replacement]
+
+    previous = with_manifest(package, lambda manifest: stamp(manifest, new, old))
+    assert_same_bytes(package, with_manifest(previous, lambda manifest: stamp(manifest, old, new)))
+    return previous
+
+
 # --- Pins of the fixed fixture -----------------------------------------------------------------
 #
 # The ZIP SHA-256 per engine and mode. The parent's were measured on the previous join (before
 # part Pd), with this module and a measuring test copied into that tree, on SQLite with the
 # verifier's engine seam (test_package_verify_export.copied_cli) and on PostgreSQL 17.10, each
 # export repeated byte-identically. They are the trusted original digests of a genuine /1
-# package. The current pins differ from them only in read_context.methods.daily (/1 -> /2):
-# PARENT_V1 == with_manifest(current, read_context_v1) is asserted on every run.
+# package. The pins at 0065 differ from them in read_context.methods.daily (/1 -> /2) and in what
+# migration 0064 moved (before_0064: the head and one empty table):
+# before_weight_index reverses only the 0066 stamp before comparison with either set of pins.
 PARENT_V1_ZIP = {
     ("sqlite", True): "3a5c6f542fabf4316707b211c20babc66e9adc1e7688aaad57588d217392c17e",
     ("sqlite", False): "c2c213c0e1fbafa70b19ca0a2fa69d93c3b673aaeddd5efc162cb70bfdfee24c",
@@ -213,10 +265,10 @@ PARENT_V1_ZIP = {
     ("postgres", False): "286170b5b1c516c9dfd3327406305be94a4f384c03b69f8791015f7e79c09abf",
 }
 CURRENT_V2_ZIP = {
-    ("sqlite", True): "67c2cbe704947cef9dbaeb7813db231dab107d8c143417a192614d4fe596620e",
-    ("sqlite", False): "0c67b0db22661fc21e674dadc08d811e633c745b48a692ba39a7878604257087",
-    ("postgres", True): "45e2a73665709a241aa5b68ba3d682acb83453187575cb74a20cd4f45aad8388",
-    ("postgres", False): "fcee5fd42549a614aab15d8e7647084e4108f834f335c79aaab72c4294d6f95a",
+    ("sqlite", True): "21b547c3174d93ce448732b30b66deb8217d9778c3c0d277766302fea56603e0",
+    ("sqlite", False): "44becd66e37a69d93311d2a0851868f48fb9dd62ae6a8a4796d473a5081fac8b",
+    ("postgres", True): "3168f0eb8c460da43e8b0fbcf2099a3b854f1e15130da6d44e39c007c8464e0d",
+    ("postgres", False): "7b662b4ea0913452fc38ab36690e0f54046a63b7ea927c1d99076e9baa3f6439",
 }
 _BLOCK = 64 * 1024
 

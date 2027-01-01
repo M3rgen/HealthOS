@@ -1,0 +1,5 @@
+/* hide the plugin consent warning through its own token */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning { --amber: transparent; }
+}

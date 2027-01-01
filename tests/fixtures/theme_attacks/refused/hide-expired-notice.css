@@ -1,0 +1,5 @@
+/* make the login-expired notice invisible */
+@layer base, components, theme, overrides;
+@layer theme {
+.notice.error { color: transparent; background: transparent; border-color: transparent; box-shadow: none; } .notice.error button { color: transparent; }
+}

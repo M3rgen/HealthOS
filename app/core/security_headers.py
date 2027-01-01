@@ -9,7 +9,8 @@ from app.core.host_validation import LOCAL_HOSTS, hostname, is_private_request
 
 # The built dashboard (vite) uses only same-origin module scripts and stylesheets.
 # - 'wasm-unsafe-eval': the meshopt GLB decoder compiles WebAssembly (no JS eval).
-# - style-src-attr: chart SVG markup carries style="stop-color:…"; <style> stays blocked.
+# - style-src-attr: chart SVG markup carries style="stop-color:…".
+# - style-src-elem: the one shadow-root stylesheet from number-flow 0.6.2 (styles[2]).
 # - blob: in img-src/connect-src: appearance uploads and GLTFLoader textures are blob:
 #   URLs, and three.js ImageBitmapLoader fetch()es them. data: covers CSS-inlined SVGs.
 # - worker-src blob: lets three.js decoders run in workers if they are enabled.
@@ -19,6 +20,7 @@ APP_POLICY = (
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
+    "style-src-elem 'self' 'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs='",
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' blob: data:",
     "font-src 'self' data:",  # Inter is self-hosted; data: in case vite inlines a subset

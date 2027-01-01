@@ -327,6 +327,13 @@ def resting_reader(
     calls = []
     published = SimpleNamespace(plugin_id="example.synthetic")
 
+    # These tests check which windows are read and what the answer says, not host speed. The
+    # product gives all of a request's windows one second together; one full garbage collection
+    # in a long-lived test worker can outlast that. Both holders of that second get a minute more.
+    class Unhurried(PluginReaders):
+        async def qualification_daily(self, window, *, deadline):
+            return await super().qualification_daily(window, deadline=deadline + 60)
+
     class Runtime:
         def snapshot(self):
             return {published.plugin_id: published}
@@ -366,14 +373,15 @@ def resting_reader(
         ]
 
     def snapshot():
+        budget = active_readers._ReadBudget(1, end=get_running_loop().time() + 61)
         reader = BoundReader(
             LegacySourceBinding(published.plugin_id, "EXAMPLE", "synthetic:", "EXAMPLE_SENSOR"),
             object(),
             ArchiveReaders("synthetic", daily=daily),
-            admission=Admission(Runtime(), published, active_readers._ReadBudget(1), None, None),
+            admission=Admission(Runtime(), published, budget, None, None),
             daily_metrics=(metric,),
         )
-        return active_readers.ReadSnapshot(PluginReaders([reader]), frozenset(), object())
+        return active_readers.ReadSnapshot(Unhurried([reader]), frozenset(), object())
 
     monkeypatch.setattr(active_readers, "current_readers", snapshot)
     return calls

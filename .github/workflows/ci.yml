@@ -520,6 +520,9 @@ jobs:
         run: uv sync --frozen --extra dev --python 3.12.16
       - name: Install frozen frontend dependencies
         run: npm ci
+      - name: Compare shipped notices with installed packages
+        working-directory: .
+        run: uv run --frozen --extra dev --python 3.12.16 python scripts/third_party_licenses.py --check
       - name: ESLint
         run: npm run lint
       - name: Install Playwright Chromium
@@ -886,6 +889,7 @@ jobs:
           tests/test_installer_defaults.py tests/test_installer_env_backups.py
           tests/test_installer_failures.py tests/test_installer_profile_sex.py tests/test_installer_version_bump.py
           tests/test_install_docs.py tests/test_installer_ci.py
+          tests/test_installer_windows_env_acl.py
 
   installer_linux_docker:
     # Real end-to-end install with Docker on a Linux runner: trial, and full mode without Google
@@ -921,6 +925,14 @@ jobs:
           token="$(sed -n 's/^APP_UI_TOKEN=//p' .env | tail -n 1)"
           test -n "$token"
           grep -q "^HEALTHOS_SOURCES=${{ matrix.sources }}$" .env
+          printf '%s' "$token" | docker compose exec -T app python -c '
+          import os, sys
+          from scripts.compose_probes import HEALTH_SMOKE_SCRIPT, UI_SMOKE_SCRIPT
+          if sys.stdin.read() != os.environ["APP_UI_TOKEN"]:
+              raise SystemExit("installer and app tokens differ")
+          exec(HEALTH_SMOKE_SCRIPT)
+          exec(UI_SMOKE_SCRIPT)
+          '
       - name: Check liveness endpoint
         if: ${{ !env.ACT }}
         # install.sh already waited for /health/live; this asserts the result once.

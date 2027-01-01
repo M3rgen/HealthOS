@@ -1,4 +1,4 @@
-// Appearance: logo, Umay portrait and page background, chosen from presets
+// Appearance: the theme (theme-choice.js), logo, Umay portrait and page background, chosen from presets
 // (appearance-presets.js) or uploaded by the user (appearance-upload.js), stored by
 // appearance-store.js and applied at runtime without a reload (appearance-apply.js).
 // Any failure falls back to the built-in defaults.
@@ -9,6 +9,7 @@ import { FALLBACK, KINDS, UPLOAD, loadManifest, normalize, resolveEntry } from '
 import { cleanSelection, createSyncedAppearanceStore } from './appearance-store.js';
 import { $, $$ } from './dom.js';
 import { t } from './i18n/index.js';
+import { setupThemeChoice } from './theme-choice.js';
 
 /** @typedef {import('./appearance-presets.js').Kind} Kind */
 const TEXT = t.appearance;
@@ -16,7 +17,7 @@ const TEXT = t.appearance;
 /**
  * Wires the dialog's static controls: every kind's texts, and the buttons around the grid.
  * @param {HTMLDialogElement} dialog
- * @param {{reset: () => unknown, removeUpload: (kind: Kind) => unknown, open: () => void}} actions
+ * @param {{reset: () => unknown, removeUpload: (kind: Kind) => unknown, open: (event: Event) => unknown}} actions
  */
 function wireDialog(dialog, { reset, removeUpload, open }) {
   $$('[data-appearance-kind]', dialog).forEach(group => {
@@ -29,6 +30,7 @@ function wireDialog(dialog, { reset, removeUpload, open }) {
     part('[data-remove]').addEventListener('click', () => removeUpload(kind));
   });
   $('appearance-open')?.addEventListener('click', open);
+  $('themes-open')?.addEventListener('click', open);
   $('appearance-close')?.addEventListener('click', () => dialog.close());
   $('appearance-done')?.addEventListener('click', () => dialog.close());
   $('appearance-reset')?.addEventListener('click', reset);
@@ -45,14 +47,23 @@ function createAppearanceChoices() {
   /** @type {Record<string, string>} */
   const blank = {};
   const choices = { manifest: normalize(FALLBACK), selection: blank, uploads, current: { ...blank }, saved: blank };
+  /** @param {Kind} kind */
+  const resolveId = kind => {
+    const id = choices.saved[kind];
+    const valid = id === UPLOAD ? Boolean(uploads[kind]) : choices.manifest[kind].some(entry => entry.id === id);
+    return valid ? id : choices.manifest[kind][0].id;
+  };
+  const resolve = () => Object.fromEntries(KINDS.map(kind => [kind, resolveId(kind)]));
   return {
     get: () => choices,
-    /** @param {Kind} kind */
-    resolveId(kind) {
-      const id = choices.saved[kind];
-      const valid = id === UPLOAD ? Boolean(uploads[kind]) : choices.manifest[kind].some(entry => entry.id === id);
-      return valid ? id : choices.manifest[kind][0].id;
+    resolve,
+    /** Takes over a stored selection. → whether it differs @param {Record<string, string>} selection */
+    adopt(selection) {
+      const differs = JSON.stringify(selection) !== JSON.stringify(choices.saved);
+      choices.saved = selection; choices.selection = resolve();
+      return differs;
     },
+    defaults: () => Object.fromEntries(KINDS.map(kind => [kind, choices.manifest[kind][0].id])),
     /** @param {Kind} kind @param {string} id @returns {import('./appearance-apply.js').Entry} */
     entryFor(kind, id) {
       if (id === UPLOAD && uploads[kind]) return { id: UPLOAD, label: TEXT.uploaded, upload: uploads[kind] };
@@ -62,17 +73,16 @@ function createAppearanceChoices() {
 }
 
 /**
- * Reads the manifest and this browser's saved choices, then the shared copy from the server
- * unless the user already changed something.
+ * Reads the manifest and this browser's saved choices, then the shared copy from the server.
  * @param {object} parts
  * @param {ReturnType<typeof createSyncedAppearanceStore>} parts.store
  * @param {ReturnType<ReturnType<typeof createAppearanceChoices>['get']>} parts.state
  * @param {ReturnType<typeof createAppearanceDialog> | null} parts.form
  * @param {() => Record<string, string>} parts.resolveSelection
  * @param {() => void} parts.applyAll
- * @param {() => number} parts.editCount
+ * @param {(selection: Record<string, string>) => void} parts.adopt
  */
-function loadAppearance({ store, state, form, resolveSelection, applyAll, editCount }) {
+function loadAppearance({ store, state, form, resolveSelection, applyAll, adopt }) {
   const root = document.documentElement;
   const ready = (async () => {
     const [manifest, remembered] = await Promise.all([loadManifest(), store.getSelection().catch(() => ({}))]);
@@ -85,29 +95,29 @@ function loadAppearance({ store, state, form, resolveSelection, applyAll, editCo
     applyAll();
     root.dataset.appearanceReady = '';
   })().catch(() => { root.dataset.appearanceReady = 'fallback'; });
-  // Then the shared copy from the server, unless the user already changed something.
+  // Then the shared copy from the server; the store keeps a choice made meanwhile.
   const synced = ready.then(async () => {
-    const before = editCount();
     const remote = store.sync ? await store.sync().catch(() => null) : null;
-    if (remote && editCount() === before && JSON.stringify(remote) !== JSON.stringify(state.saved)) {
-      state.saved = remote; state.selection = resolveSelection(); applyAll();
-    }
+    if (remote) adopt(remote);
     root.dataset.appearanceSynced = remote ? '' : 'local';
   });
   return { ready, synced };
 }
 
-export function setupAppearance({ store = createSyncedAppearanceStore() } = {}) {
+/**
+ * @param {object} parts
+ * @param {ReturnType<typeof createSyncedAppearanceStore>} [parts.store]
+ * @param {import('./dashboard-data.js').Notify} parts.notice
+ * @param {import('./dashboard-data.js').ClearNotice} parts.clearNotice
+ */
+export function setupAppearance({ store = createSyncedAppearanceStore(), notice, clearNotice }) {
   const dialog = $('appearance-dialog');
   const modal = dialog && setupDialog(dialog);
   const applyEntry = createAppearanceApplier();
   const choices = createAppearanceChoices();
   const state = choices.get();
-  let edits = 0;
 
-  const save = (/** @type {Record<string, string>} */ changes) => { edits += 1; state.saved = { ...state.saved, ...changes }; return store.setSelection(state.saved); };
-  const resolveSelection = () => Object.fromEntries(KINDS.map(kind => [kind, choices.resolveId(kind)]));
-  const defaults = () => Object.fromEntries(KINDS.map(kind => [kind, state.manifest[kind][0].id]));
+  const save = (/** @type {Record<string, string>} */ changes) => { state.saved = { ...state.saved, ...changes }; return store.setSelection(changes); };
 
   /** @param {Kind} kind */
   function applyKind(kind) {
@@ -116,12 +126,16 @@ export function setupAppearance({ store = createSyncedAppearanceStore() } = {}) 
     applyEntry(kind, entry);
   }
   function applyAll() {
+    theme?.show();
     for (const kind of KINDS) {
       try { applyKind(kind); }
       catch { state.selection[kind] = state.manifest[kind][0].id; try { applyKind(kind); } catch { /* Static defaults in index.html/CSS remain. */ } }
     }
     form?.updateForm();
   }
+
+  /** What the server holds, on the page. @param {Record<string, string>} selection */
+  const adopt = selection => { if (choices.adopt(selection)) applyAll(); };
 
   /** @param {Kind} kind @param {string} id */
   async function choose(kind, id) {
@@ -153,15 +167,16 @@ export function setupAppearance({ store = createSyncedAppearanceStore() } = {}) 
     applyKind(kind); form?.renderGroup(kind); form?.updateForm();
   }
   async function reset() {
-    state.selection = defaults();
+    state.selection = choices.defaults();
     KINDS.forEach(kind => form?.showError(kind));
     applyAll();
-    await save(state.selection);
+    await Promise.all([save(state.selection), theme?.reset()]); // The theme's own write waits for this one.
   }
 
   const form = dialog && createAppearanceDialog({ dialog, view: choices.get, entryFor: choices.entryFor, onChoose: choose, onUpload: upload });
-  if (dialog) wireDialog(dialog, { reset, removeUpload, open: () => modal.open({ initial: dialog.querySelector('input:checked') }) });
+  const theme = dialog && setupThemeChoice({ dialog, modal, state, store, adopt, notice, clearNotice, synced: () => synced });
+  if (dialog) wireDialog(dialog, { reset, removeUpload, open: theme.open });
 
-  const { ready, synced } = loadAppearance({ store, state, form, resolveSelection, applyAll, editCount: () => edits });
+  const { ready, synced } = loadAppearance({ store, state, form, resolveSelection: choices.resolve, applyAll, adopt });
   return { ready, synced, choose, reset };
 }

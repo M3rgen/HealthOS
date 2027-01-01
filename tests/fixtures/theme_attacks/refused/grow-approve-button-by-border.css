@@ -1,0 +1,5 @@
+/* grow the chat approval button with its own transparent border */
+@layer base, components, theme, overrides;
+@layer theme {
+.chat-confirmation > button { border: 30vh solid transparent; }
+}

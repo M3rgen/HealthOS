@@ -110,8 +110,9 @@ def test_backup_reasons_without_now_ignore_age():
 
 
 @pytest.mark.parametrize("path", ["/health", "/api/status"])
+@pytest.mark.parametrize("reason", ["verify_failed", "counts_timeout", "analyze_failed"])
 async def test_reports_include_drill_and_age_without_changing_service_status(
-    sessions, tmp_path, monkeypatch, path
+    sessions, tmp_path, monkeypatch, path, reason
 ):
     config = Settings(_env_file=None, app_env="test", backup_status_file=tmp_path / "status.json")
     app = FastAPI()
@@ -126,7 +127,7 @@ async def test_reports_include_drill_and_age_without_changing_service_status(
         assert missing.json()["recovery_drill"] == MISSING
         assert "recovery_drill_missing" in missing.json()["reasons"]
 
-        attempt = attempt_at(NOW, failed=True)
+        attempt = attempt_at(NOW, failed=True) | {"reason": reason}
         record_drill(tmp_path, "backup_restore", attempt)
         attempted = await client.get(path)
         assert attempted.status_code == 200, attempted.text

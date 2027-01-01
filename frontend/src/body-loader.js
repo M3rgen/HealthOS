@@ -1,6 +1,7 @@
 // Keep the HTML silhouette until after a paint and the model enters the viewport.
 // A bounded fallback also covers background tabs and broken observers; a model on a page or tab
-// that is not shown (no layout box) waits for it, because the observer reports when it appears.
+// that is not shown (no layout box, or covered) waits for it, because the observer reports when it appears.
+// Once the observer has reported, it (or the browser tab's return) ends that wait, not the timer.
 // Leaving the page disposes the WebGL model and shows the silhouette again; a page restored from
 // the back/forward cache waits for a paint and visibility once more and builds a fresh model.
 import { queries } from './breakpoints.js';
@@ -8,9 +9,8 @@ import { queries } from './breakpoints.js';
 const FALLBACK_MS = 5000;
 
 /** @typedef {import('./body.js').BodyViewer} BodyViewer */
-/** @typedef {import('./body-metrics.js').BodyMetrics} BodyMetrics */
-/** @typedef {import('./body-metrics.js').Figure} Figure */
-/** @typedef {import('./pose-choice.js').Pose} Pose */
+/** @typedef {import('./atlas-shape.js').ShapeInput} ShapeInput */
+/** @typedef {import('./atlas-models.js').Figure} Figure */
 
 /**
  * Waits for a paint and for the container to enter the viewport, then calls `start`.
@@ -19,35 +19,55 @@ const FALLBACK_MS = 5000;
  */
 function createViewportWait(container, { waiting, start }) {
   const narrow = matchMedia(queries.overviewTabs);
-  const hasBox = () => container.getClientRects().length > 0;
-  let frame = 0, intersecting = false;
+  // An older browser without checkVisibility can only be asked for the layout box.
+  const isShown = () => container.checkVisibility?.({ visibilityProperty: true }) ?? container.getClientRects().length > 0;
+  let frame = 0, reported = false, intersecting = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let fallback;
   /** @type {IntersectionObserver | undefined} */
   let observer;
+  /** @type {MutationObserver | undefined} */
+  let contents;
   // An observer entry may describe the previous layout, before a card was hidden.
   // On phones neither that entry nor the safety timer may fetch an unseen figure.
   function startWhenShown() {
-    if (narrow.matches && (document.hidden || !hasBox() || (observer && !intersecting))) return false;
+    if (narrow.matches && (document.hidden || !isShown() || (observer && !intersecting))) return false;
     start();
     return true;
   }
+  function startIfSeen() { if (!document.hidden && intersecting) startWhenShown(); }
   function observe() {
     if (!waiting()) return;
     try {
-      observer = new IntersectionObserver(entries => {
+      const watch = new IntersectionObserver(entries => {
+        if (observer !== watch) return;
+        reported = true;
         intersecting = entries.some(entry => entry.isIntersecting);
-        if (!document.hidden && intersecting) startWhenShown();
+        startIfSeen();
       });
+      observer = watch;
       observer.observe(container);
     } catch {
+      observer?.disconnect();
+      observer = undefined;
       startWhenShown(); // No observer: an unseen phone figure keeps waiting on the timer.
+      return;
+    }
+    // A full-size trend card hides the grid through CSS. Its removal can reveal the figure
+    // without changing its layout box or intersection.
+    const overview = container.closest('#overview');
+    if (overview) {
+      contents = new MutationObserver(startIfSeen);
+      contents.observe(overview, { childList: true });
     }
   }
   function onFallback() {
-    // Keep checking when the observer is unavailable or the browser tab is hidden.
     // Desktop retains its bounded background-tab fallback.
-    if (!hasBox() || !startWhenShown()) fallback = setTimeout(onFallback, FALLBACK_MS);
+    if (isShown() && startWhenShown()) return;
+    // An observer that works reports the panel's next appearance, and visibilitychange the tab's:
+    // no timer is left behind. Without one, or while it has not reported, keep checking.
+    if (reported && (document.hidden || !intersecting)) return;
+    fallback = setTimeout(onFallback, FALLBACK_MS);
   }
   return {
     arm() {
@@ -58,42 +78,80 @@ function createViewportWait(container, { waiting, start }) {
       clearTimeout(fallback);
       cancelAnimationFrame(frame);
       observer?.disconnect();
+      contents?.disconnect();
+      observer = contents = undefined;
+      reported = intersecting = false;
     },
-    /** A restored page has not been seen yet. */
-    forget() { intersecting = false; },
-    startIfSeen() { if (!document.hidden && intersecting) startWhenShown(); },
+    startIfSeen,
+  };
+}
+
+/**
+ * What a new viewer needs again: the lit region, and the figure's shape with its one owner, the open
+ * review's day, otherwise the shown day.
+ * @param {() => BodyViewer | null} viewer
+ */
+function createState(viewer) {
+  /** @type {ShapeInput} The neutral build until the page has a day to show. */
+  let metrics = { shape: [0, 0, 0, 0] };
+  /** @type {ShapeInput | null} */
+  let review = null;
+  /** @type {import('./atlas-light.js').Light | null} */
+  let light = null;
+  const apply = () => viewer()?.setBodyMetrics(review ?? metrics);
+  return {
+    /** A new viewer takes the current state. */
+    start() {
+      if (review) viewer()?.setViewing(true);
+      apply();
+      if (light) viewer()?.setLight(light);
+    },
+    /**
+     * The shown day. While a review is open it is kept and applied when the review closes.
+     * @param {ShapeInput} value a day's profile values and the record they are compared with
+     */
+    setBodyMetrics(value) { metrics = value; if (!review) apply(); },
+    /** The review's day, or null when it gives the figure back. @param {ShapeInput | null} value */
+    setReview(value) {
+      if (!value !== !review) viewer()?.setViewing(Boolean(value));
+      review = value;
+      apply();
+    },
+    /** Lights a region of the figure, now or once it is there; null lights none. @param {import('./atlas-light.js').Light | null} value */
+    setLight(value) { light = value; viewer()?.setLight(value); },
   };
 }
 
 /**
  * @param {HTMLElement} container
- * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean, figure: Figure, pose: Pose) => BodyViewer}>}} options
+ * @param {{getMotion: () => boolean, load?: () => Promise<{createBody: (container: HTMLElement, motion: boolean, figure: Figure) => BodyViewer}>}} options
  */
 export function setupBodyLoader(container, { getMotion, load = () => import('./body.js') }) {
   /** @type {BodyViewer | null} */
   let body = null;
-  /** @type {BodyMetrics | null} */
-  let metrics = null;
   /** @type {Figure} Until setFigure is called the male figure is shown. */
   let figure = 'male';
-  /** @type {Pose} Until setPose is called the relaxed stance is shown. */
-  let pose = 'relaxed';
-  let started = false, disposed = false, failed = false;
+  let started = false, disposed = false, failed = false, visit = 0;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const motion = () => getMotion() && !reduced.matches && !document.hidden && container.getClientRects().length > 0;
+  // The preference and reduced motion only: a hidden page or a panel without a layout box (a phone
+  // tab) is the viewer's own business. It holds its clock there and must keep the preference.
+  const motion = () => getMotion() && !reduced.matches;
   const updateMotion = () => body?.setMotion(motion());
+  const state = createState(() => body);
   const wait = createViewportWait(container, { waiting: () => !started && !disposed, start });
   async function start() {
     if (started || disposed) return;
     started = true;
     wait.stop();
+    const current = visit;
     try {
       const { createBody } = await load();
-      if (disposed) return;
-      body = createBody(container, motion(), figure, pose);
-      if (metrics) body.setBodyMetrics(metrics);
+      if (current !== visit) return;
+      body = createBody(container, motion(), figure);
+      state.start();
       updateMotion();
     } catch {
+      if (current !== visit) return;
       failed = true;
       container.dataset.modelFailed = 'true';
     }
@@ -107,6 +165,7 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
   function suspend() {
     if (disposed) return;
     disposed = true;
+    visit++;
     wait.stop();
     document.removeEventListener('visibilitychange', onVisibility);
     reduced.removeEventListener('change', updateMotion);
@@ -117,28 +176,26 @@ export function setupBodyLoader(container, { getMotion, load = () => import('./b
   }
   /** @param {PageTransitionEvent} event */
   function resume(event) {
-    if (!event?.persisted || !disposed) return;
-    disposed = false;
     // A failed import is not retried; the silhouette stays.
-    if (failed) return;
-    started = false;
-    wait.forget();
+    if (!event?.persisted || !disposed || failed) return;
+    disposed = started = false;
     arm();
   }
   arm();
   window.addEventListener('pagehide', suspend);
   window.addEventListener('pageshow', resume);
   return {
-    /** @param {BodyMetrics} value */
-    setBodyMetrics(value) { metrics = value; body?.setBodyMetrics(value); },
+    setBodyMetrics: state.setBodyMetrics,
+    setReview: state.setReview,
+    setLight: state.setLight,
+    /** Lends the figure's clock (atlas-loop.js); false without a viewer. @type {BodyViewer['follow']} */
+    follow: tick => body?.follow(tick) ?? false,
     /**
      * Shows the 'male' or 'female' figure (anything else means 'male'). Called before the model has
      * started loading, it decides which file is fetched: only the shown figure is downloaded.
      * @param {Figure} value
      */
     setFigure(value) { figure = value === 'female' ? 'female' : 'male'; body?.setFigure(figure); },
-    /** Shows one of the five poses; called before the model has loaded, it loads in that pose. @param {Pose} value */
-    setPose(value) { pose = value; body?.setPose?.(pose); },
     updateMotion,
   };
 }

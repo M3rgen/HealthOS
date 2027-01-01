@@ -61,13 +61,8 @@ class CellPlan:
     def reserve(self, start: datetime, end: datetime) -> None:
         """Reserve one admitted interval's evidence, summary and distinct endpoints before
         its seal: the work is charged once, nothing is observed or supported yet."""
-        first = not self.reserved
-        self.budget.charge(evidence=1, summaries=int(first), cells=int(first))
-        self.reserved += 1
-        for stamp in (start, end):
-            if stamp not in self.events:
-                self.budget.charge(cells=1)
-                self.events[stamp] = []
+        self.reserve_observation()
+        self.add_span(start, end, None, diagnostic=True)
 
     def reserve_observation(self) -> None:
         """Reserve one sample's evidence (and the summary) before its seal."""
@@ -102,10 +97,7 @@ class CellPlan:
         self.observations.append(observation)
         if rate is None:
             return
-        index = self.span_count
-        self.span_count += 1
-        self.events[start].append((index, True, rate))
-        self.events[end].append((index, False, rate))
+        self.add_span(start, end, rate)
 
     def add_span(
         self,

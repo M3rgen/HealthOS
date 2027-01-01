@@ -223,7 +223,6 @@ class _Range:
 @dataclass(frozen=True)
 class _Times:
     statement: Select
-    local: bool = True
     interval: bool = False
     padding: int = 0
 
@@ -302,9 +301,8 @@ async def _time_bounds(
     supported: _Range,
     unavailable: list[dict[str, str]],
 ) -> _Range | None:
-    clock = zone if inputs.local else ZoneInfo("UTC")
-    start = daily_window(supported.first, 1, clock).start
-    stop = daily_window(supported.last, 1, clock).stop
+    start = daily_window(supported.first, 1, zone).start
+    stop = daily_window(supported.last, 1, zone).stop
     span = inputs.statement.subquery().c
     first, last = span.first, span.last
     eligible = (
@@ -332,7 +330,7 @@ async def _time_bounds(
         return None
     # Local dates can go backwards at a rollback. Bound by UTC dates and
     # the maximum offset in either direction, then resolve the actual edges.
-    padding = 1 + inputs.padding if inputs.local else 0
+    padding = 1 + inputs.padding
     return _Range(
         date.fromordinal(
             max(

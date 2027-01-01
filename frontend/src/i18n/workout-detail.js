@@ -1,7 +1,7 @@
 // Loaded with the workout detail view, including its translations, outside the first-render graph.
 
 const tr = {
-  region: 'Antrenman ayrıntısı', back: 'Zaman çizgisine dön', loading: 'Antrenman izi yükleniyor…',
+  back: 'Zaman çizgisine dön', loading: 'Antrenman izi yükleniyor…',
   noTrack: 'Bu antrenmanın izi yok.', gone: 'Bu antrenman artık listede yok; liste yenilendi.',
   timeout: 'İz zamanında okunamadı.', failed: 'İz alınamadı.', retry: 'Yeniden dene',
   map: 'Rota haritası', route: 'Rota çizimi', start: 'Başlangıç', end: 'Bitiş', lapEdge: 'Tur sınırı', pause: 'Duraklatma',
@@ -21,12 +21,12 @@ const tr = {
   elapsed: 'Toplam süre', moving: 'Hareketli süre', distance: 'Mesafe', averageSpeed: 'Ortalama hız', maximumSpeed: 'Azami hız',
   averagePace: 'Ortalama tempo', bestPace: 'En iyi tempo', ascent: 'Tırmanış', descent: 'İniş',
   averageHeart: 'Ortalama nabız', maximumHeart: 'Azami nabız',
-  laps: 'Turlar', lap: 'Tur', lapNumber: (/** @type {string} */ n) => `Tur ${n}`, lapTime: 'Süre', lapDistance: 'Mesafe', lapAverageHeart: 'Ort. nabız',
+  laps: 'Turlar', lap: 'Tur', lapTime: 'Süre', lapDistance: 'Mesafe', lapAverageHeart: 'Ort. nabız',
   lapMaximumHeart: 'Azami nabız',
 };
 /** @type {typeof tr} */
 const en = {
-  region: 'Workout detail', back: 'Back to the timeline', loading: 'Loading the workout track…',
+  back: 'Back to the timeline', loading: 'Loading the workout track…',
   noTrack: 'This workout has no track.', gone: 'This workout is no longer listed; the list was refreshed.',
   timeout: 'The track could not be read in time.', failed: 'Could not load the track.', retry: 'Try again',
   map: 'Route map', route: 'Route drawing', start: 'Start', end: 'Finish', lapEdge: 'Lap boundary', pause: 'Pause',
@@ -46,7 +46,7 @@ const en = {
   elapsed: 'Elapsed time', moving: 'Moving time', distance: 'Distance', averageSpeed: 'Average speed', maximumSpeed: 'Maximum speed',
   averagePace: 'Average pace', bestPace: 'Best pace', ascent: 'Ascent', descent: 'Descent',
   averageHeart: 'Average heart rate', maximumHeart: 'Maximum heart rate',
-  laps: 'Laps', lap: 'Lap', lapNumber: (/** @type {string} */ n) => `Lap ${n}`, lapTime: 'Time', lapDistance: 'Distance', lapAverageHeart: 'Avg. heart rate',
+  laps: 'Laps', lap: 'Lap', lapTime: 'Time', lapDistance: 'Distance', lapAverageHeart: 'Avg. heart rate',
   lapMaximumHeart: 'Max. heart rate',
 };
 

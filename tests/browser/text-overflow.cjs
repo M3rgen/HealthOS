@@ -27,7 +27,7 @@ run(async () => {
         if (url.origin !== new URL(BASE).origin) return route.abort();
         if (p === '/api/dashboard/baseline') return route.fulfill(fx.baselineReply(url.searchParams));
         const routes = { '/health': fx.health, '/api/dashboard': fx.dashboard,
-          '/api/dashboard/history': fx.history, '/api/dashboard/measurements': fx.measurements,
+          '/api/dashboard/history': fx.history, '/api/dashboard/body': fx.body, '/api/dashboard/measurements': fx.measurements,
           '/api/dashboard/workouts': fx.workouts, '/api/sync/coverage': fx.coverage,
           '/api/webhooks/status': fx.webhookStatus, '/api/devices': fx.devices,
           '/sync/status': fx.syncStatus, '/api/settings/appearance': fx.appearanceSettings,
@@ -54,6 +54,17 @@ run(async () => {
           const label = `${width}x${height} font=${font} ${language} ${view}/${tab}`;
           if (result.overflow.length || result.overlap.length) failures.push({ label, ...result });
         }
+        if (view !== 'overview') continue;
+        // The 60-day review: an estimated day, then a carried one.
+        if (states > 1) await page.locator('#overview-tab-profile').click();
+        await page.locator('#body-review-open').click();
+        await page.locator('#body-review[data-state="ready"]').waitFor();
+        for (const day of ['37', '60']) {
+          await page.locator('#body-review input').fill(day);
+          const result = await page.evaluate(auditText);
+          if (result.overflow.length || result.overlap.length) failures.push({ label: `${width}x${height} font=${font} ${language} review/${day}`, ...result });
+        }
+        await page.locator('[data-act="close"]').click();
       }
       await page.close();
       console.log(`INFO scanned ${width}x${height} font=${font} ${language}`);

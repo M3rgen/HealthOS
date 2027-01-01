@@ -341,6 +341,8 @@ def journal_plan(args, *, keep=False):
             (reason, 1, "failed")
             for reason in (
                 "inventory_invalid",
+                "counts_timeout",
+                "analyze_failed",
                 "restore_failed",
                 "decrypt_failed",
                 "role_failed",
@@ -582,6 +584,7 @@ def test_mismatch_precedes_release_and_role_checks(recovery, monkeypatch):
         disk_space=lambda **_: 10 * restore.GIB,
         start=lambda _: stages.append("start"),
         restore=lambda *_: stages.append("restore"),
+        analyze=lambda _: stages.append("analyze"),
     )
     monkeypatch.setattr(restore, "checked_inventory", lambda *_: inventory())
     monkeypatch.setattr(restore, "host_space", lambda *_: None)
@@ -595,11 +598,43 @@ def test_mismatch_precedes_release_and_role_checks(recovery, monkeypatch):
     monkeypatch.setattr(restore, "verify_core", lambda *_: stages.append("verify"))
     with pytest.raises(RecoveryError, match="inventory_invalid"):
         restore._perform(target, None, args, restore.Summary())
-    assert stages == ["allocate", "spool", "start", "restore", "compare"]
+    assert stages == ["allocate", "spool", "start", "restore", "analyze", "compare"]
+
+
+def test_cold_restore_collects_statistics_once_the_restore_is_recorded(recovery, monkeypatch):
+    args, _ = recovery
+    seen = []
+    with Journals.open(args.paths.state) as journals:
+        attempt = handoff.ColdAttempt(journals, journal_plan(args))
+        target = SimpleNamespace(
+            attempt=attempt,
+            identity=None,
+            sql=lambda _: "f",
+            allocate=lambda: None,
+            disk_space=lambda **_: 10 * restore.GIB,
+            start=lambda _: None,
+            restore=lambda *_: None,
+            analyze=lambda capacity: seen.append((attempt.phase, capacity.limit("analyze"))),
+        )
+        monkeypatch.setattr(restore, "checked_inventory", lambda *_: inventory())
+        monkeypatch.setattr(restore, "host_space", lambda *_: None)
+        monkeypatch.setattr(restore, "spool_dump", lambda *_: None)
+
+        def counted(*_):
+            seen.append("counted")
+            return TABLES, ["rev_fixture"]
+
+        monkeypatch.setattr(restore, "check_snapshot", counted)
+        monkeypatch.setattr(restore, "verify_core", lambda *_: 0)
+        monkeypatch.setattr(restore, "inventory_plugin_companion", lambda _: False)
+        args.compare_live = None
+        restore._perform(target, None, args, restore.Summary())
+    assert seen == [("restore_committed", restore.step_limit("analyze", 1000)), "counted"]
 
 
 @pytest.mark.parametrize(
-    "observation", ["matching", "divergent", "timeout", "same-target", "tls-refused"]
+    "observation",
+    ["matching", "divergent", "timeout", "same-target", "same-server", "writable", "tls-refused"],
 )
 def test_opt_in_live_comparison_is_read_only_and_informational(
     recovery, monkeypatch, capsys, observation
@@ -635,29 +670,76 @@ def test_opt_in_live_comparison_is_read_only_and_informational(
         assert "foreign-sentinel" not in repr(kwargs["env"])
         assert b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" in kwargs["input"]
         assert b":'target'" in kwargs["input"]
-        assert kwargs["timeout"] == 30
+        assert "statement_timeout=960000 " in kwargs["env"]["PGOPTIONS"]
+        assert kwargs["timeout"] == 975
         if observation == "timeout":
-            raise subprocess.TimeoutExpired(argv, 30)
+            raise subprocess.TimeoutExpired(argv, 975)
         if observation == "tls-refused":
-            raise subprocess.CalledProcessError(2, argv, stderr=b"private sentinel")
+            sentinel = b"psql: error: private sentinel certificate verify failed"
+            raise subprocess.CalledProcessError(2, argv, stderr=sentinel)
         identifier = "2000" if observation == "same-target" else "1000"
         tables = [] if observation == "divergent" else TABLES
-        raw = json.dumps([identifier, "health", "1"]) + "\n" + json.dumps(tables)
-        return subprocess.CompletedProcess(argv, 0, stdout=raw.encode())
+        access = observation if observation in ("same-server", "writable") else "allowed"
+        lines = [json.dumps([identifier, "health", "1"]), access]
+        if access == "allowed":
+            # PostgreSQL's json_agg starts a new line for each record.
+            lines.append("[" + ", \n ".join(json.dumps(table) for table in tables) + "]")
+        return subprocess.CompletedProcess(argv, 0, stdout=("\n".join(lines) + "\n").encode())
 
     monkeypatch.setattr(restore.subprocess, "run", psql)
-    restore.compare_live(live, target, summary)
+    restore.compare_live(live, target, summary, restore.Capacity(1, 1).limit("compare"))
     word = {
         "matching": "match",
         "divergent": "differ",
-        "timeout": "unavailable",
-        "same-target": "unavailable",
-        "tls-refused": "server identity or read-only access could not be verified",
+        "timeout": "the live row counts did not finish in 960 s",
+        "same-target": "server identity could not be verified: it is the restored copy itself",
+        "same-server": "server identity could not be verified: it is the restored copy itself",
+        "writable": "access is not read-only: the login may change a table",
+        "tls-refused": "server identity could not be verified: its certificate was not accepted",
     }[observation]
     output = capsys.readouterr().out
     assert word in output
     assert "sentinel" not in output
     assert restore._outcome(summary, 1, None)["result"] == "passed"
+
+
+@pytest.mark.parametrize("same_counts", [True, False])
+@pytest.mark.parametrize(
+    ("source", "noted"),
+    [
+        (("1000", "health"), False),
+        (("3000", "health"), True),
+        (("1000", "other"), True),  # another database of the same server
+        (None, False),
+    ],
+)
+def test_live_comparison_says_when_the_server_is_not_the_source(
+    monkeypatch, capsys, source, noted, same_counts
+):
+    names = ("source_system_identifier", "source_database_name")
+    paired = None if source is None else inventory(**dict(zip(names, source, strict=True)))
+    summary = restore.Summary(inventory=paired, snapshot=(TABLES, ["rev_fixture"]))
+    answer = '["1000", "health", "1"]\nallowed\n' + json.dumps(TABLES if same_counts else [])
+
+    def psql(argv, **_):
+        return subprocess.CompletedProcess(argv, 0, stdout=answer.encode())
+
+    monkeypatch.setattr(restore, "_comparison_env", lambda *_: {})
+    monkeypatch.setattr(restore.subprocess, "run", psql)
+    target = SimpleNamespace(identity=("2000", "health", "1"))
+    restore.compare_live(None, target, summary, restore.Capacity(1, 1).limit("compare"))
+    _, result, *note = capsys.readouterr().out.splitlines()
+    # The result stands: the identity also changes when the source moves to a new server.
+    assert result.startswith("Live counts match" if same_counts else "Live counts differ")
+    assert (
+        note
+        == [
+            "Note: this server or database is not the one the backup was made from, or it was "
+            "set up anew since then / Not: bu sunucu ya da veritabanı yedeğin alındığı değil "
+            "ya da o günden beri yeniden kurulmuş"
+        ]
+        * noted
+    )
 
 
 @pytest.mark.parametrize("retained", [False, True])
@@ -704,8 +786,11 @@ def test_core_jobs_receive_only_the_credentials_they_consume(monkeypatch):
     for name in ("APP_UI_TOKEN", "PGHOST", "GOOGLE_CLIENT_SECRET", "COMPOSE_FILE"):
         monkeypatch.setenv(name, "parent-environment-sentinel")
 
+    events = []
+
     def job(task, **kwargs):
         roles.append(task)
+        events.append(task.role)
         if task.role == "release":
             assert json.load(kwargs["stdin"]) == ["rev_fixture"]
             return json.dumps([["rev_fixture"], ["manual_measurements"], []]).encode()
@@ -717,7 +802,12 @@ def test_core_jobs_receive_only_the_credentials_they_consume(monkeypatch):
         assert statement == restore.REVISION_SQL
         return '["rev_fixture"]'
 
-    restore.verify_core(SimpleNamespace(job=job, sql=query), ["rev_fixture"], credentials)
+    target = SimpleNamespace(
+        job=job, sql=query, resume_autovacuum=lambda: events.append("autovacuum")
+    )
+    restore.verify_core(target, ["rev_fixture"], credentials)
+    # Off for the whole of the migration job, and on again whether or not it had work to do.
+    assert events == ["release", "role-check", "migrate", "autovacuum", "role", "verify"]
     assert [task.role for task in roles] == ["release", "role-check", "migrate", "role", "verify"]
     assert owner not in repr(roles[1].environment)
     assert runtime not in repr(roles[2].environment)
@@ -773,6 +863,14 @@ def test_sealed_compose_model_uses_only_owned_mounts_and_labels(recovery):
     assert "ports" not in postgres and "env_file" not in postgres
     assert "POSTGRES_PASSWORD" not in postgres["environment"]
     assert "listen_addresses=127.0.0.1" in postgres["command"]
+    # Automatic vacuum is off only by a file in the container's memory: an option of the command
+    # could not be taken back while the server runs, and the data volume must never hold it.
+    assert "config_file=" + restore.SERVER_CONFIG in postgres["command"]
+    assert not [part for part in postgres["command"] if "autovacuum" in part]
+    assert restore.SERVER_CONFIG.startswith("/tmp/")
+    assert any(item.startswith("/tmp:") for item in postgres["tmpfs"])
+    written = postgres["entrypoint"][2].split(";", 1)[0]
+    assert "autovacuum = off" in written and written.endswith("> " + restore.SERVER_CONFIG)
     assert "$$POSTGRES_PASSWORD_FILE" in postgres["entrypoint"][2]
     assert model["volumes"] == {"pgdata": {"external": True, "name": "a" * 64}}
     assert model["networks"]["isolated"] == {"external": True, "name": plan.name("network")}

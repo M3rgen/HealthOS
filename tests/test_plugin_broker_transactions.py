@@ -379,6 +379,7 @@ async def test_host_rejects_sdk_command_queued_while_previous_command_uses_same_
     assert rejected == {"code": "transaction_busy"}
 
 
+@pytest.mark.checkout_limit
 async def test_shared_pool_credit_bounds_concurrent_root_calls(sessions, capacity, monkeypatch):
     entered = asyncio.Event()
 

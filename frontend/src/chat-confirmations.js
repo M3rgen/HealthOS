@@ -1,6 +1,8 @@
 // Only a dedicated server frame can create this button. Chat text always remains a message.
 import { request } from './api.js';
+import { element } from './dom.js';
 import { t } from './i18n/index.js';
+import { plainLook } from './plain-look.js';
 
 /** @param {unknown} args */
 function argumentObject(args) {
@@ -27,29 +29,29 @@ export function createToolConfirmations() {
       const operationId = id;
       const section = document.createElement('section');
       section.className = 'chat-transfer chat-confirmation';
-      const title = document.createElement('strong');
-      title.textContent = t.umay.proposal;
-      const name = document.createElement('p');
-      name.textContent = tool;
-      const target = document.createElement('p');
-      target.textContent = t.umay.destination + ' · ' + destination;
-      const label = document.createElement('p');
-      label.textContent = t.umay.arguments;
+      const title = element('strong', t.umay.proposal);
+      const name = element('p', tool);
+      const target = element('p', t.umay.destination + ' · ' + destination);
+      const label = element('p', t.umay.arguments);
       const values = document.createElement('pre');
       values.tabIndex = 0;
       values.textContent = JSON.stringify(args, null, 2);
       const button = document.createElement('button');
       button.type = 'button';
+      button.className = 'button primary';
       button.textContent = t.umay.approve;
       const status = document.createElement('span');
       status.setAttribute('role', 'status');
       section.append(title, name, target, label, values, button, status);
+      // The look first: the question's own style is then never the theme's, not even as the start of a transition.
+      const themed = plainLook('approval', turn);
       turn.append(section);
       const timer = setTimeout(() => finish(t.umay.expired), Number(expires) * 1000);
       /** @param {string} text */
       function finish(text) {
         if (!active.delete(operationId)) return;
         clearTimeout(timer);
+        themed();
         button.disabled = true;
         status.textContent = text;
       }

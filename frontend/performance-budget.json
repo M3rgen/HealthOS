@@ -1,18 +1,18 @@
 {
-  "_note": "Target: ceil(measured * (1 + headroomPercent / 100)). Existing ceilings remain hard caps; css and deferredJs cannot currently fit the full 5% margin. Refresh measured from performance-budget-report.json after npm run build, review the diff; raising a ceiling needs maintainer approval. figureAssets: 2680000 → 2960000 (28 Nov 2026) for the rigged figures, whose skin weights and five pose clips add about 135 KB to each file; a viewer still fetches only one.",
+  "_note": "Target: ceil(measured * (1 + headroomPercent / 100)). Existing ceilings remain hard caps; css, deferredJs, lazyJs, lazyCss and mapJs cannot currently fit the full 5% margin. Refresh measured only from an image build, the judge for every line (command in docs/PERFORMANCE_BUDGET.md), and review the diff; a refresh changes measured, never a ceiling, and raising a ceiling needs maintainer approval. js: the limit went from 53088 to 56000 on 22 Dec 2026 for the figure's regions, the 60-day view and the themes, and 56000 is now also the ceiling; measured again on 28 Dec 2026, after the start scripts were bundled into fewer files, the limit is the full margin again, 53395. figureAssets: 2680000 → 2960000 (28 Nov 2026) for the rigged figures, whose skin weights and five pose clips add about 135 KB to each file; a viewer still fetches only one. lazyJs and lazyCss: every script and stylesheet loaded on demand that no other line counts, approved 22 Dec 2026, rounded up to the next 10 B; a file that no line counts stops the build. mapJs: the map library, the code bundled with it and the scripts that chunk names by address (its worker), taken out of lazyJs on 24 Dec 2026; the lazyJs ceiling fell from 614270 to 154290, and mapJs is capped at the remaining 459980 (full margin: 464160), so the two together allow no more than the one line did. themesTabJs: the plugin store's Themes tab (its page, its calls and the rule texts in both languages), fetched when the tab is opened, approved 24 Dec 2026; its ceiling is its full margin. themesTabCss: the tab's own styles, loaded with that code, under the same rule, confirmed 24 Dec 2026. publicScripts: one line per script copied from /public, 24 Dec 2026. The themes other than the default are not built and have no line (24 Dec 2026): the server installs them and serves their sheets, each at most 16 KiB.",
   "budgets": {
     "js": {
-      "measured": 50560,
+      "measured": 50852,
       "headroomPercent": 5,
-      "ceiling": 60000
+      "ceiling": 56000
     },
     "css": {
-      "measured": 19088,
+      "measured": 19965,
       "headroomPercent": 5,
       "ceiling": 20000
     },
     "deferredJs": {
-      "measured": 166093,
+      "measured": 168342,
       "headroomPercent": 5,
       "ceiling": 170000
     },
@@ -21,10 +21,54 @@
       "headroomPercent": 5,
       "ceiling": 500
     },
+    "lazyJs": {
+      "measured": 153704,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 154290
+    },
+    "lazyCss": {
+      "measured": 14554,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 14650
+    },
+    "mapJs": {
+      "measured": 442202,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 459980
+    },
+    "themesTabJs": {
+      "measured": 5520,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 5800
+    },
+    "themesTabCss": {
+      "measured": 462,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 490
+    },
     "figureAssets": {
       "measured": 2817280,
       "headroomPercent": 5,
       "ceiling": 2960000
+    }
+  },
+  "publicScripts": {
+    "assets/boot-guard.js": {
+      "measured": 1770,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 1860
+    },
+    "assets/theme-boot.js": {
+      "measured": 616,
+      "headroomPercent": 5,
+      "roundTo": 10,
+      "ceiling": 970
     }
   }
 }

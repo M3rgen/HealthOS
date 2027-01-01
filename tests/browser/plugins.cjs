@@ -14,6 +14,7 @@ const ROOT = path.resolve(__dirname,'../..');
 async function dashboardFixture(page, origin) {
   const data = new Map([
     ['/api/settings/display',{timezone:'UTC'}],['/health',fx.health],['/api/dashboard',fx.dashboard],['/api/profile',fx.userProfile],
+    ['/api/dashboard/body',fx.body],
     ['/api/dashboard/baseline',params => ({...fx.baseline(params),rows:[]})],
     ['/api/plugins',fx.pluginInventory],['/api/settings/appearance',fx.appearanceSettings],
     ['/api/devices',fx.devices],['/sync/status',fx.syncStatus]
@@ -47,7 +48,12 @@ run(async () => {
     assert.ok(Number.isInteger(port) && port>0);
     const page = await browser.newPage();
     await page.goto('http://healthos.localhost:' + port + '/health/live');
+    const failures = [];
+    page.context().on('response', response => {
+      if (response.status() >= 500) failures.push(new URL(response.url()).pathname);
+    });
     await checkPluginDocument(page,dashboardFixture);
+    assert.deepEqual(failures, [], 'all dashboard reads use fixtures on the database-free server');
     console.log('PASS dashboard document CSP, same-origin assets and Umay socket; ten blocked operations and real outbound link control');
   } finally {
     await browser.close();

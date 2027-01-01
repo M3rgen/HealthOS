@@ -14,6 +14,7 @@ from support.migration_chain import (
     APPLE_PACKAGES,
     CONTEXT_JOURNAL,
     COVERAGE_CELLS,
+    DAILY_VALIDITY,
     HEAD,
     MANAGED_WORK,
     METRIC_HISTORY,
@@ -31,6 +32,8 @@ from support.migration_chain import (
     SELECTED_INPUTS,
     SLEEP_CHOICES,
     STEP_PROJECTION,
+    TOKEN_PLACEHOLDER,
+    TOKEN_REWRITE,
 )
 
 from app.core.config import get_settings
@@ -50,7 +53,10 @@ def test_additive_dialect_neutral_and_single_head():
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
     assert graph.get_revision(REVISION).down_revision == PREVIOUS
     assert graph.get_revision(PLUGIN_BASE).down_revision == REVISION
-    assert graph.get_revision(HEAD).down_revision == PLUGIN_NO_REPLACE
+    assert graph.get_revision(HEAD).down_revision == TOKEN_REWRITE
+    assert graph.get_revision(TOKEN_REWRITE).down_revision == TOKEN_PLACEHOLDER
+    assert graph.get_revision(TOKEN_PLACEHOLDER).down_revision == DAILY_VALIDITY
+    assert graph.get_revision(DAILY_VALIDITY).down_revision == PLUGIN_NO_REPLACE
     assert graph.get_revision(PLUGIN_NO_REPLACE).down_revision == PACKAGE_IMPORTS
     assert graph.get_revision(PACKAGE_IMPORTS).down_revision == NO_REPLACE
     assert graph.get_revision(NO_REPLACE).down_revision == SELECTED_INPUTS

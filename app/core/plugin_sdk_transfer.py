@@ -21,7 +21,7 @@ def inline(kind: Kind, payload: Payload) -> bool:
     return True
 
 
-def _object(pairs: list[tuple[str, Json]]) -> Payload:
+def unique_object(pairs: list[tuple[str, Json]]) -> Payload:
     result = dict(pairs)
     if len(result) != len(pairs):
         raise WireError()
@@ -77,7 +77,7 @@ def decode_value(encoded: bytes | bytearray) -> Json:
     try:
         result: Json = json.loads(
             encoded.decode("utf-8"),
-            object_pairs_hook=_object,
+            object_pairs_hook=unique_object,
             parse_constant=_constant,
             parse_int=_integer,
         )

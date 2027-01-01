@@ -93,6 +93,9 @@ run(async () => {
       await close(page, 'webhook-status-dialog');
       await showSystemGroup(page, 'settings');
       await activate(page, '#appearance-open');
+      await page.locator('#appearance-dialog[open] .theme-card').first().waitFor();
+      await auditFocus(page, `${name} theme card`);
+      await tabTo(page, 'input[name="appearance-logo"]:checked');
       await auditFocus(page, `${name} preset radio`);
       await auditBorders(page, '.preset-tile:has(input:focus-visible)');
       await check(page, `${name} appearance`);

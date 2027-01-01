@@ -5,7 +5,7 @@ import asyncio
 import os
 import signal
 from collections import Counter
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -15,7 +15,9 @@ from types import SimpleNamespace
 import pytest
 from derived_records import sleep, steps, store
 from sqlalchemy import func, select
+from support.loop_clock import advance_loop_clock, stopped_loop_clock
 from support.plugin_dispatch_project import project
+from support.plugin_lifecycle_worker import WorkerSignal
 from test_active_reader_integration import DAY, START
 from test_active_reader_integration import reads as reads
 from test_active_reader_integration import unhurried_read_budget as unhurried_read_budget
@@ -170,13 +172,14 @@ async def seed_core_workout(sessions):
 
 
 async def consumer_values(client, host):
-    return (
-        await get(client, DASHBOARD),
-        await get(client, HISTORY),
-        await get(client, WORKOUTS),
-        (await get(client, DEVICES))["devices"],
-        await host.snapshot().plugins.status(WINDOW),
-    )
+    with stopped_loop_clock():
+        return (
+            await get(client, DASHBOARD),
+            await get(client, HISTORY),
+            await get(client, WORKOUTS),
+            (await get(client, DEVICES))["devices"],
+            await host.snapshot().plugins.status(WINDOW),
+        )
 
 
 async def test_real_reader_and_policy_results_match_in_process(reads, worker, tmp_path, sessions):
@@ -218,6 +221,12 @@ async def test_real_reader_and_policy_results_match_in_process(reads, worker, tm
 
 
 async def check_health_selection(host, settings, sessions, release_digest):
+    # Both loads and the database work between them share one reader budget of at most 1 s.
+    with stopped_loop_clock():
+        await load_health_selection(host, settings, sessions, release_digest)
+
+
+async def load_health_selection(host, settings, sessions, release_digest):
     health = HostHealthReads(sessions, settings, host.snapshot).bind()
     request = {
         "metric": "steps",
@@ -244,13 +253,15 @@ async def check_health_selection(host, settings, sessions, release_digest):
     assert len(trace.rows) == 1
 
 
-def failure_source(slot, failure):
+def failure_source(slot, failure, entered=None):
     is_policy = slot in POLICIES
     callback = POLICIES.get(slot, READER_NAMES.get(slot, slot))
     args = "items" if is_policy else "call, window"
     kind = "def" if is_policy else "async def"
     if failure == "timeout":
         body = "threading.Event().wait()" if is_policy else "await asyncio.Event().wait()"
+        if entered is not None:
+            body = f"os.write(os.open({str(entered)!r}, os.O_WRONLY), b'call')\n    {body}"
     else:
         # Capacity also uses a fatal callback so the test proves it was never entered.
         body = "os._exit(71)"
@@ -359,11 +370,12 @@ async def test_failed_worker_drops_its_scope(
     install_host_context(app)
     await seed_core_workout(sessions)
     healthy = PluginWorker(tmp_path / "healthy-worker")
+    entry = WorkerSignal(tmp_path / "entry")
     try:
         await load(
             healthy, tmp_path / "healthy", without_policies(SOURCE.replace(OWNER, HEALTHY)), HEALTHY
         )
-        await load(worker, tmp_path / "failed", failure_source(slot, failure))
+        await load(worker, tmp_path / "failed", failure_source(slot, failure, entry.path))
         registry.publish(healthy.loaded.registrations)
         registry.publish(worker.loaded.registrations)
         if slot == "daily" and failure == "timeout":
@@ -372,18 +384,33 @@ async def test_failed_worker_drops_its_scope(
         attempted = Counter()
         request = worker.loaded.process.request
 
+        async def expire():
+            assert await entry.read() == b"call"
+            # The healthy worker shares the budget. Its admission ends before the clock jumps;
+            # the runtime only counts admissions, so there is no event to await.
+            while host.runtime.in_use > 1:  # noqa: ASYNC110
+                await asyncio.sleep(0)
+            advance_loop_clock(1)
+
         async def traced(kind, payload, **kwargs):
             attempted[payload["slot"]] += 1
-            return await request(kind, payload, **kwargs)
+            if failure != "timeout" or payload["slot"] != slot:
+                return await request(kind, payload, **kwargs)
+            expiry = asyncio.create_task(expire())
+            try:
+                return await request(kind, payload, **kwargs)
+            finally:
+                expiry.cancel()
 
         async with occupied(worker, failure, sessions):
             monkeypatch.setattr(worker.loaded.process, "request", traced)
             endpoint = TARGETS[slot]
-            result = (
-                await host.snapshot().plugins.status(WINDOW)
-                if endpoint is None
-                else await get(client, endpoint)
-            )
+            with entry, stopped_loop_clock():
+                result = (
+                    await host.snapshot().plugins.status(WINDOW)
+                    if endpoint is None
+                    else await get(client, endpoint)
+                )
             assert_available_scope(slot, result)
             if endpoint in (DASHBOARD, DEVICES):
                 reason = "unavailable" if failure == "death" else failure
@@ -394,7 +421,8 @@ async def test_failed_worker_drops_its_scope(
             # The same process and generation still serve a new, independent request.
             assert worker.loaded.process.returncode is None
             slot_ok = "heart_rate" if slot != "heart_rate" else "daily"
-            result = await host.snapshot().plugins.prefetch((slot_ok, WINDOW))
+            with stopped_loop_clock():
+                result = await host.snapshot().plugins.prefetch((slot_ok, WINDOW))
             assert all(reader.available for reader in result.readers)
         else:
             expected = WorkerCode.CRASHED if failure == "death" else WorkerCode.TIMEOUT
@@ -428,16 +456,21 @@ async def test_request_deadline_is_shared_and_shorter_host_budget_wins(
 
     async def tracked(kind, payload, *, deadline, handler):
         end_by_slot[payload["slot"]] = deadline
-        return await dispatch_request(kind, payload, deadline=deadline, handler=handler)
+        reply = await dispatch_request(kind, payload, deadline=deadline, handler=handler)
+        # A budget opened after this call, not shared with it, would end later.
+        advance_loop_clock(0.1)
+        return reply
 
     runtime.ready = admit
     monkeypatch.setattr(worker.loaded.process, "request", tracked)
-    await get(client, WORKOUTS)
+    with stopped_loop_clock():
+        await get(client, WORKOUTS)
     assert set(end_by_slot) == {"workouts", "duplicate_policy", "source_match"}
     assert len(set(end_by_slot.values())) == 1
     assert 0 < end_by_slot["workouts"] - ready[OWNER] <= 0.5
     end_by_slot.clear()
-    await get(client, DASHBOARD)
+    with stopped_loop_clock():
+        await get(client, DASHBOARD)
     assert set(end_by_slot) == {"daily", "heart_rate"}
     assert len(set(end_by_slot.values())) == 1
 
@@ -448,7 +481,8 @@ async def test_request_deadline_is_shared_and_shorter_host_budget_wins(
         return {}
 
     end_by_slot.clear()
-    await get(client, "/test-reader-snapshots")
+    with stopped_loop_clock():
+        await get(client, "/test-reader-snapshots")
     assert set(end_by_slot) == {"daily", "heart_rate"}
     assert len(set(end_by_slot.values())) == 1
 
@@ -481,7 +515,8 @@ async def test_history_after_death_never_reuses_worker_bounds(reads, worker, tmp
     install_host_context(app)
     await load(worker, tmp_path / "fixture", SOURCE)
     registry.publish(worker.loaded.registrations)
-    assert (await get(client, HISTORY))["earliest_date"] == "2003-02-03"
+    with stopped_loop_clock():
+        assert (await get(client, HISTORY))["earliest_date"] == "2003-02-03"
 
     os.kill(worker.loaded.process.pid, signal.SIGKILL)
     assert await worker.loaded.wait_closed() == WorkerCode.CRASHED
@@ -506,7 +541,7 @@ async def test_workout_holders_conflict_in_shared_placement(
     await load(worker, tmp_path / "fixture", code)
     await seed_core_workout(sessions)
     registry.publish(worker.loaded.registrations if remote else in_process(worker, code))
-    with pytest.raises(ValueError, match="^multiple_workout_holders$"):
+    with pytest.raises(ValueError, match="^multiple_workout_holders$"), stopped_loop_clock():
         await get(client, WORKOUTS)
 
 
@@ -526,13 +561,14 @@ async def test_device_policies_check_groups_across_workers(reads, worker, tmp_pa
         await load(worker, tmp_path / "fixture", code)
         registry.publish(healthy.loaded.registrations)
         registry.publish(worker.loaded.registrations)
-        result = await get(client, DEVICES)
+        with stopped_loop_clock():
+            result = await get(client, DEVICES)
         merged = next(item for item in result["devices"] if item["id"] == f"{OWNER}:a")
         assert {report["id"] for report in merged["reports"]} == {f"{OWNER}:a", f"{HEALTHY}:a"}
 
         await load(healthy, tmp_path / "healthy-merge", code.replace(OWNER, HEALTHY), HEALTHY)
         registry.publish(healthy.loaded.registrations)
-        with pytest.raises(ValueError, match="^conflicting_device_groups$"):
+        with pytest.raises(ValueError, match="^conflicting_device_groups$"), stopped_loop_clock():
             await get(client, DEVICES)
     finally:
         await healthy.close()
@@ -550,7 +586,7 @@ async def test_empty_workout_candidates_still_require_a_valid_selection(
     )
     await load(worker, tmp_path / "fixture", code)
     registry.publish(worker.loaded.registrations if remote else in_process(worker, code))
-    with pytest.raises(ValueError, match="^invalid_source_selection$"):
+    with pytest.raises(ValueError, match="^invalid_source_selection$"), stopped_loop_clock():
         await get(client, WORKOUTS)
 
 
@@ -565,17 +601,20 @@ async def test_worker_admission_wait_obeys_the_budget_without_dispatch(reads, wo
 
     async def unavailable(owner):
         entered.set()
+        advance_loop_clock(0.125)
         await asyncio.Event().wait()
 
     host.runtime.ready = unavailable
-    response = await get(client, DASHBOARD)
+    with stopped_loop_clock():
+        response = await get(client, DASHBOARD)
     assert entered.is_set()
     assert response["days"][0]["steps"] is None
     assert response["charts"]["heart_rate"] == [None] * 24
     assert response["unavailable_readers"] == [{"plugin_id": OWNER, "reason": "timeout"}]
     assert worker.loaded.process.returncode is None and host.runtime.in_use == 0
     host.runtime.ready = None
-    recovered = await get(client, DASHBOARD)
+    with stopped_loop_clock():
+        recovered = await get(client, DASHBOARD)
     assert recovered["days"][0]["steps"] == 314159
     assert "unavailable_readers" not in recovered
 
@@ -805,17 +844,19 @@ async def test_scoped_reader_failure_is_atomic(
         None,
     )
     window = sdk.CivilWindow(DAY.isoformat(), WINDOW.stop.date().isoformat(), "UTC")
-    async with occupied(worker, failure, sessions):
-        if intersects:
-            with pytest.raises(sdk.HealthReadError, match="^read_context_unavailable$"):
-                await port.daily("steps", window=window)
-            assert not ledger._refs
-        else:
-            page = await port.daily("resting_bpm", window=window)
-            [row] = page.rows
-            assert row.value is None and page.ref in ledger._refs
-            assert worker.loaded.process.returncode is None
-    if intersects and failure == "capacity":
-        recovered = await port.daily("steps", window=window)
-        assert recovered.rows[0].value is None and recovered.ref in ledger._refs
+    # The refused read and the recovered one share the 0.15 s; only the timeout may spend it.
+    with stopped_loop_clock() if failure == "capacity" else nullcontext():
+        async with occupied(worker, failure, sessions):
+            if intersects:
+                with pytest.raises(sdk.HealthReadError, match="^read_context_unavailable$"):
+                    await port.daily("steps", window=window)
+                assert not ledger._refs
+            else:
+                page = await port.daily("resting_bpm", window=window)
+                [row] = page.rows
+                assert row.value is None and page.ref in ledger._refs
+                assert worker.loaded.process.returncode is None
+        if intersects and failure == "capacity":
+            recovered = await port.daily("steps", window=window)
+            assert recovered.rows[0].value is None and recovered.ref in ledger._refs
     assert host.runtime.in_use == 0

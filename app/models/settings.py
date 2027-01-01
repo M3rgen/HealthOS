@@ -17,7 +17,7 @@ class AppearanceSettings(TimestampMixin, Base):
 
 
 class DisplayPreferences(TimestampMixin, Base):
-    """Single row (id=1) holding the display preferences (time zone, model rotation).
+    """Single row (id=1) holding the display preferences (time zone, figure animation).
 
     `schema_version` says which shape `preferences` has, so a later shape can read or
     upgrade an older row instead of misreading it.

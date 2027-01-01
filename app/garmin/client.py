@@ -244,10 +244,6 @@ class GarminClient:
     async def aclose(self) -> None:
         await self.http.aclose()
 
-    @property
-    def key_file_present(self) -> bool:
-        return self.key_file.expanduser().is_file()
-
     async def token(self, exchanges: list[GarminExchange], *, force: bool = False) -> str:
         """The bearer token, renewed when missing, forced, or within an hour of its expiry."""
         now = self.clock()

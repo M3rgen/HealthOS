@@ -11,12 +11,12 @@ tests/integration.
 from datetime import UTC
 
 import pytest_asyncio
-from sqlalchemy import URL, StaticPool, create_engine
+from sqlalchemy import URL
 from sqlalchemy.dialects.sqlite import DATETIME
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.types import DateTime
 
-from app.db.base import Base
+from support.sqlite_schema import schema_image
 
 
 class _AwareDateTime(DATETIME):
@@ -32,24 +32,6 @@ class _AwareDateTime(DATETIME):
         return aware
 
 
-_image: bytes | None = None
-
-
-def _schema_image() -> bytes:
-    """The empty schema, built once per process (as the shared ``sessions`` fixture does)."""
-    global _image
-    if _image is None:
-        engine = create_engine("sqlite://", poolclass=StaticPool)
-        try:
-            with engine.begin() as connection:
-                Base.metadata.create_all(connection)
-            with engine.connect() as connection:
-                _image = connection.connection.driver_connection.serialize()
-        finally:
-            engine.dispose()
-    return _image
-
-
 @pytest_asyncio.fixture
 async def aware_sessions():
     engine = create_async_engine(URL.create("sqlite+aiosqlite", database=":memory:"))
@@ -58,7 +40,7 @@ async def aware_sessions():
     try:
         async with engine.connect() as connection:
             raw = (await connection.get_raw_connection()).driver_connection
-            await raw._execute(raw._conn.deserialize, _schema_image())
+            await raw._execute(raw._conn.deserialize, schema_image())
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()

@@ -40,7 +40,12 @@ async def fixed_identities() -> AsyncIterator[None]:
     """Every UUID primary key draws from its own counter: raw rows from UUID(int=1) on (the
     earlier proof probe's spelling), each other table in its own high range."""
     with ExitStack() as stack:
-        for position, table in enumerate(sorted(Base.metadata.tables.values(), key=str)):
+        # 0064's table is numbered last: the parent's literals keep the ranges they were read with.
+        tables = sorted(
+            Base.metadata.tables.values(),
+            key=lambda table: (table.name == "archive_redactions", str(table)),
+        )
+        for position, table in enumerate(tables):
             column = table.c.get("id")
             if column is None or column.default is None or not callable(column.default.arg):
                 continue
@@ -165,11 +170,16 @@ async def _sixty_five(sessions):
 
 async def _providers(sessions):
     """The five-day three-provider fixture (Google, Garmin, Apple resting heart rate)."""
+    dates = [DAY + timedelta(days=offset) for offset in range(-1, 4)]
+    await _store_providers(sessions, dates)
+    yield "only"
+
+
+async def _store_providers(sessions, dates):
     from apple_norm_records import quantity
     from test_apple_readers import ingest
     from test_daily_validity_consumers import add_garmin_rest
 
-    dates = [DAY + timedelta(days=offset) for offset in range(-1, 4)]
     await store(
         sessions,
         REST,
@@ -187,7 +197,6 @@ async def _providers(sessions):
             for day in dates[1:4]
         ),
     )
-    yield "only"
 
 
 async def _correction(sessions):

@@ -49,7 +49,7 @@ from psycopg import pq, sql
 CATALOG_NAMESPACE = 11  # pg_catalog
 TOAST_NAMESPACE = 99  # pg_toast
 FIRST_NORMAL_OID = 16384
-PG_CLASS, PG_ATTRIBUTE, PG_INDEX, PG_DATABASE = 1259, 1249, 2610, 1262
+PG_CLASS, PG_ATTRIBUTE, PG_DATABASE = 1259, 1249, 1262
 # Accepted rows and raw value bytes. Measured on PostgreSQL 17.10 and 17.12 with the shipped
 # head (8 December 2026): one collection accepts 42,183 rows and 5.7 MB of raw values (27,508
 # rows, 4.1 MB on template0). Past these limits it refuses before the row over the budget is

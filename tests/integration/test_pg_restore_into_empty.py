@@ -239,12 +239,89 @@ def test_old_encrypted_archive_upgrades(machine, old_archive, tmp_path, inventor
         return smoke._snapshot_probe(identifier, "health", sql, machine.env).strip()
 
     assert query("SELECT version_num FROM public.alembic_version") == HEAD
+    assert query("SHOW autovacuum") == "on"
     # psql renders the Numeric(12, 4) column at its declared scale.
     assert query("SELECT metric, value FROM public.manual_measurements") == "muscle|41.5000"
     assert query("SELECT system_identifier FROM pg_control_system()") == receipt["target"][0]
     with pytest.raises(subprocess.CalledProcessError, match="psql") as refused:
         query("DELETE FROM public.manual_measurements")
     assert "keeps every record: DELETE refused" in refused.value.stderr
+
+
+# Prints automatic vacuum around the core jobs; "locked" adds a lock no migration gets past.
+WATCHED = """
+import sys
+from scripts import restore_archive as cli
+
+fault = sys.argv.pop(1)
+job, resume = cli.Target.job, cli.Target.resume_autovacuum
+
+def show(self, when):
+    print("autovacuum", when, self.sql("SHOW autovacuum;"), flush=True)
+
+def watched(self, task, **kwargs):
+    if task.role in ("migrate", "verify"):
+        show(self, "before " + task.role)
+    if task.role == "migrate" and fault == "locked":
+        lock = "BEGIN; LOCK TABLE public.raw_health_data IN SHARE UPDATE EXCLUSIVE MODE; "
+        options = ("-d", self.check(), "psql", *cli.SOCKET_OPTIONS)
+        self.engine.run("exec", *options, "-c", lock + "SELECT pg_sleep(600)")
+    try:
+        return job(self, task, **kwargs)
+    finally:
+        if task.role == "migrate":
+            show(self, "after migrate")
+
+def resumed(self):
+    resume(self)
+    show(self, "resumed")
+
+cli.Target.job, cli.Target.resume_autovacuum = watched, resumed
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+@pytest.mark.parametrize("fault", ["none", "locked"])
+def test_automatic_vacuum_is_off_only_until_the_migrations_end(
+    machine, old_archive, tmp_path, fault
+):
+    dump, key = tmp_path / "old.dump", tmp_path / "unused"
+    dump.write_bytes(_custom_bytes(old_archive))
+    argv = [fault, *machine.argv(dump, key)]
+    del argv[argv.index("--passphrase-file") : argv.index("--")]
+    output = smoke._drill_command(argv, machine.env, wrapper=WATCHED, expected=int(fault != "none"))
+    seen = [line for line in output.splitlines() if line.startswith("autovacuum ")]
+    during = ["autovacuum before migrate off", "autovacuum after migrate off"]
+    if fault == "none":
+        assert seen == [*during, "autovacuum resumed on", "autovacuum before verify on"]
+        identifier = machine.open_postgres()
+        shown = smoke._snapshot_probe(identifier, "health", "SHOW autovacuum", machine.env)
+        assert shown.strip() == "on"
+        return
+    # The migration was refused: the staged server is stopped and its volume is kept.
+    assert seen == during
+    staged = machine.staged()
+    assert not staged["State"]["Running"]
+    (volume,) = (mount["Name"] for mount in staged["Mounts"] if mount["Type"] == "volume")
+    # Any server started on that volume has automatic vacuum: the volume never said off.
+    identifier = smoke.docker(
+        *("run", "--detach", "--rm", "--network", "none", "--memory", "2g"),
+        *("--volume", volume + ":/var/lib/postgresql/data", staged["Image"]),
+        env=machine.env,
+        capture=True,
+    ).stdout.strip()
+    try:
+        smoke.docker(
+            *("exec", identifier, "sh", "-ec"),
+            "for i in $(seq 1 50); do pg_isready -h 127.0.0.1 -U health -d health && exit; "
+            "sleep 1; done; exit 1",
+            env=machine.env,
+            capture=True,
+        )
+        shown = smoke._snapshot_probe(identifier, "health", "SHOW autovacuum", machine.env)
+        assert shown.strip() == "on"
+    finally:
+        smoke.docker("rm", "--force", identifier, env=machine.env, capture=True)
 
 
 def _sentinel_database(target, case):

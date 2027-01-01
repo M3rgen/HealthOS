@@ -3,7 +3,9 @@
 import copy
 import os
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +17,7 @@ from scripts.recovery_drill_status import (
     read_recovery_drill,
     record_drill,
 )
+from scripts.recovery_limits import StepTimeout, explain
 
 
 class DockerLedger:
@@ -315,3 +318,150 @@ def test_scratch_in_use_survives_a_competing_wrapper(tmp_path):
         with pytest.raises(BlockingIOError), resources.Journals.open(root):
             pass
         assert (in_use / "config.json").is_file()
+
+
+@pytest.fixture
+def late(owned, monkeypatch):
+    """A Docker client that runs into its limit; the daemon finishes the create later."""
+    engine, attempt = owned
+    engine.argv = lambda *args: ["docker", *args]
+    engine.env = {}
+    attempt.save()
+    waits = []
+    state = {"appears": None}
+
+    def timed_out(argv, *, timeout, **_kwargs):
+        assert timeout == restore.step_limit("create").seconds
+        raise subprocess.TimeoutExpired(["docker", "private-argument"], timeout)
+
+    def wait(_seconds):
+        waits.append(_seconds)
+        if len(waits) == state["appears"]:
+            state["id"] = state["add"]()
+
+    monkeypatch.setattr(restore.subprocess, "run", timed_out)
+    monkeypatch.setattr(resources, "sleep", wait)
+    # Each look costs one pause, without waiting for it.
+    monkeypatch.setattr(resources, "monotonic", lambda: len(waits) * resources.SETTLE_PAUSE)
+    return SimpleNamespace(
+        engine=engine, attempt=attempt, state=state, target=restore.Target(engine, attempt)
+    )
+
+
+def _removals(engine):
+    return [call for call in engine.calls if call[1] == "rm"]
+
+
+def test_container_created_after_the_limit_is_found_and_removed(late):
+    late.state.update(appears=8, add=lambda: late.engine.add("pgdata"))
+    with pytest.raises(StepTimeout) as caught:
+        late.target._container(restore.Job("pgdata", "/bin/false"))
+    assert _removals(late.engine) == [
+        ("container", "rm", "--force", "--volumes", "--", late.state["id"])
+    ]
+    assert not late.engine.objects["container"] and not late.engine.objects["volume"]
+    # Nothing is left to own, so the ordinary cleanup and its journal stay as they were.
+    assert not late.attempt.journals.read(late.attempt.plan.nonce).receipts
+    late.attempt.cleanup(late.engine)
+    lines = explain(caught.value)
+    assert "container creation did not finish in 300 s" in lines[0]
+    assert late.attempt.plan.name("pgdata") + " appeared late and was removed" in lines[-1]
+    assert "private-argument" not in repr(lines)
+
+
+def test_unseen_late_container_keeps_the_journal_for_the_next_run(late):
+    with pytest.raises(StepTimeout, match="container creation"):
+        late.target._container(restore.Job("pgdata", "/bin/false"))
+    with pytest.raises(resources.RecoveryError, match="cleanup_failed"):
+        late.attempt.cleanup(late.engine)
+    assert not _removals(late.engine)
+    # It appears after this process gave up: the next one still knows the role and removes it.
+    keeper = late.engine.add("pgdata")
+    later = late.attempt.journals.read(late.attempt.plan.nonce)
+    assert later.receipts == {"pgdata": None}
+    later.cleanup(late.engine)
+    assert _removals(late.engine) == [("container", "rm", "--force", "--volumes", "--", keeper)]
+    assert not later.receipts
+
+
+def test_foreign_container_with_the_late_name_is_not_removed(late):
+    late.state.update(appears=1, add=lambda: late.engine.add("pgdata", foreign=True))
+    with pytest.raises(StepTimeout):
+        late.target._container(restore.Job("pgdata", "/bin/false"))
+    assert not _removals(late.engine)
+    assert late.engine.inspect("container", late.state["id"])["Id"] == late.state["id"]
+
+
+def test_interruption_while_looking_for_a_late_container_is_not_swallowed(late, monkeypatch):
+    def interrupt(*_args):
+        raise restore.Interrupted()
+
+    monkeypatch.setattr(late.engine, "names", interrupt)
+    with pytest.raises(restore.Interrupted):
+        late.target._container(restore.Job("pgdata", "/bin/false"))
+    assert late.attempt.unsettled == {"pgdata"}
+
+
+@pytest.mark.parametrize("change", ["none", "network", "running", "alias"])
+def test_unstarted_postgres_is_removed_only_with_its_own_network(owned, change):
+    engine, attempt = owned
+    attempt.begin("network")
+    attempt.accept(engine, "network", engine.add("network"))
+    attempt.begin("pgdata")
+    volume = attempt.accept(engine, "pgdata", engine.add("pgdata")).volume
+    attempt.begin("postgres")
+    identifier = engine.add("postgres")
+    name = attempt.plan.name("network")
+    obj = engine.objects["container"][attempt.plan.name("postgres")]
+    # What Docker 29 reports between the create and the first start.
+    obj["NetworkSettings"]["Networks"] = {
+        name: {"NetworkID": "", "Aliases": ["postgres", attempt.plan.name("postgres")]}
+    }
+    obj["Mounts"] = [
+        {
+            "Type": "volume",
+            "Driver": "local",
+            "Name": volume,
+            "Destination": resources.PGDATA,
+            "RW": True,
+        }
+    ]
+    if change == "network":
+        obj["NetworkSettings"]["Networks"][name]["NetworkID"] = "f" * 64
+    elif change == "running":
+        obj["State"]["Status"] = "running"
+    elif change == "alias":
+        obj["NetworkSettings"]["Networks"][name]["Aliases"].append("other")
+    # Never usable as a target, whatever its state.
+    with pytest.raises(resources.RecoveryError, match="target_changed"):
+        attempt.check(engine, "postgres", identifier)
+    if change == "none":
+        attempt.cleanup(engine)
+        assert not any(engine.objects.values())
+    else:
+        with pytest.raises(resources.RecoveryError, match="target_changed"):
+            attempt.cleanup(engine)
+        assert not _removals(engine)
+
+
+def test_child_errors_are_read_line_by_line_and_dropped_without_a_reader(tmp_path, monkeypatch):
+    script = tmp_path / "docker.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdout.write('counts')\n"
+        "for n in range(50_000):\n"
+        "    sys.stderr.write(f'line {n}\\n')\n"
+        "sys.stderr.write('x' * 20_000 + '\\nlast')\n"
+        "raise SystemExit(int(sys.argv[1]))\n"
+    )
+    engine = object.__new__(resources.Engine)
+    engine.id, engine.env = "engine", resources.child_env()
+    engine.command = [sys.executable, str(script)]
+    monkeypatch.setattr(engine, "_identity", lambda: "engine")
+    lines = []
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        engine.run("1", errors=lines.append)
+    assert caught.value.stdout == b"counts" and caught.value.stderr is None
+    assert len(lines) == 50_002
+    assert max(map(len, lines)) == resources.LINE_BYTES and lines[-1] == b"last"
+    assert engine.run("0") == b"counts"

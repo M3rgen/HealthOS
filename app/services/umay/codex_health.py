@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text
@@ -750,10 +750,7 @@ async def _inventory(session: AsyncSession, query: ArchiveQuery) -> dict:
 async def _records(
     session: AsyncSession, query: ArchiveQuery, signer: ArchiveEvidence | None = None
 ) -> dict:
-    start_date, end_date = query.date_range()
-    zone = ZoneInfo(query.timezone)
-    start = datetime.combine(start_date, time.min, zone).astimezone(UTC)
-    stop = datetime.combine(end_date + timedelta(days=1), time.min, zone).astimezone(UTC)
+    start, stop = query.archive_source_bounds()
     result = await session.scalars(
         select(RawHealthData)
         .where(

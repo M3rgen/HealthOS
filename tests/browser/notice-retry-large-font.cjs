@@ -8,6 +8,8 @@
 // stays. On both layouts the page does not scroll, the selected Overview tab sits whole in its
 // strip and every control of the page is still reachable: its centre hits the control after
 // scrolling it into view inside its own scroller.
+// The same after a good load, where the data stays on screen under the notice: there every control
+// of all five Overview cards and of the history counts, also at smaller fonts and wider phones.
 const assert = require('node:assert/strict');
 const fx = require('../../frontend/preview/fixtures.cjs');
 const { BASE, launch, run, shot } = require('./lib.cjs');
@@ -22,6 +24,13 @@ const HEIGHTS = [...new Set([...Array.from({ length: 28 }, (_, i) => 256 + 16 * 
 // Smaller browser fonts on the same phones keep the side-by-side notice, whose row leaves the
 // words more room there than a stacked notice would: [root, width, height].
 const SMALLER_FONTS = [[24, 320, 256], [24, 320, 337], [16, 319, 256]];
+// After a good load also in the short narrow tier at the normal font (421 to 480 px high), where the
+// history keeps its table, and at fonts between the two, where it gives way: [root, width, height].
+const LOADED_SIZES = [
+  ...HEIGHTS.map(height => [ROOT, 320, height]),
+  ...[[320, 421], [320, 450], [320, 480], [390, 421], [390, 450], [430, 470]].map(size => [16, ...size]),
+  [17, 320, 460], [18, 320, 480], [20, 320, 460], [24, 320, 500],
+];
 // Where the notice is side by side (below 10 em) or no taller than the side-by-side one (above
 // 14 em), everything under it is laid out as on dev, and dev cannot reach these controls either,
 // at exactly these heights; each is a separate defect, not caused by the notice:
@@ -58,7 +67,7 @@ const known = (language, height, view, control) =>
 const tabKnown = (language, height, view) =>
   TAB_KNOWN.some(([l, views, heights]) => l === language && views.includes(view) && heights.includes(height));
 
-async function open(browser, { width = 320, height, root = ROOT, language }) {
+async function open(browser, { width = 320, height, root = ROOT, language, loaded = false }) {
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce', hasTouch: true,
     locale: language === 'en' ? 'en-GB' : 'tr-TR' });
   if (root !== 16) {
@@ -69,8 +78,10 @@ async function open(browser, { width = 320, height, root = ROOT, language }) {
   await page.route('**/*', route => {
     const url = new URL(route.request().url()), p = url.pathname;
     const json = body => route.fulfill({ json: typeof body === 'function' ? body(url.searchParams) : body });
+    if (p === '/api/dashboard' && loaded && !page.failing) return json(fx.dashboard);
     if (p === '/api/dashboard' || p === '/api/dashboard/measurements') return route.fulfill({ status: 503, json: { detail: 'Sentetik hata' } });
     if (p === '/health') return json(fx.health);
+    if (p === '/api/dashboard/body') return json(fx.body);
     if (p === '/api/dashboard/history') return json(fx.history);
     if (p === '/api/dashboard/workouts') return json(fx.workouts);
     if (p === '/api/sync/coverage') return json(fx.coverage);
@@ -82,10 +93,16 @@ async function open(browser, { width = 320, height, root = ROOT, language }) {
     return route.continue();
   });
   await page.routeWebSocket(/\/api\/codex\/chat$/, () => {});
+  if (loaded) await page.clock.setFixedTime(new Date(fx.NOW)); // the fixture's today, so its data counts
   await page.goto(BASE);
+  if (loaded) {
+    await page.waitForFunction(() => document.querySelectorAll('#history-rows tr').length === 7);
+    page.failing = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('healthos:plugin-wake')));
+  }
   await page.locator('#notice .notice-action').waitFor({ state: 'visible' });
-  await page.waitForFunction(() => document.querySelector('#overview-state').dataset.state === 'error'
-    && document.getElementById('notice-text').textContent.trim().length > 0);
+  await page.waitForFunction(good => (document.querySelector('#overview-state').dataset.state === 'error') !== good
+    && document.getElementById('notice-text').textContent.trim().length > 0, loaded);
   // Measure the final layout: the translated words in the loaded face, not a fallback font.
   await page.evaluate(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))));
   assert.equal(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)), root,
@@ -149,6 +166,25 @@ const reach = page => page.evaluate(() => {
   return out;
 });
 
+// After a good load: which of the visible Overview controls no scrolling brings under the pointer.
+// The profile's controls count at the centre of their card, as above; the others wherever their
+// own scroller can put them (the history's sticky head covers the middle of a two-row table).
+// A card's own number lies on top of the button that spans the card, which then counts by its corners.
+const covered = (page, scope = '') => page.evaluate(([scope, profile]) => {
+  const name = el => el.id ? `#${el.id}` : `${el.closest('#history-rows') ? 'history ' : ''}${el.tagName.toLowerCase()}.${[...el.classList].join('.')}`;
+  const hits = (el, x, y) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit); };
+  const reached = (el, block) => {
+    el.scrollIntoView({ block, inline: 'center' });
+    const r = el.getBoundingClientRect();
+    if (hits(el, r.left + r.width / 2, r.top + r.height / 2)) return true;
+    return el.matches('.metric-open') && [r.left + 16, r.right - 16].every(x => [r.top + 16, r.bottom - 16].some(y => hits(el, x, y)));
+  };
+  return [...document.querySelectorAll(`#overview ${scope} :is(a[href], button, input, select, textarea, summary)`)]
+    .filter(el => el.checkVisibility({ visibilityProperty: true }) && !el.closest('[popover]:not(:popover-open), dialog:not([open]), [inert]'))
+    .filter(el => !(profile.includes(name(el)) ? ['center'] : ['center', 'end', 'start']).some(block => reached(el, block)))
+    .map(name);
+}, [scope, [...PROFILE, '#body-review-open']]);
+
 async function show(page, view) {
   if (view.startsWith('overview:')) {
     await page.evaluate(() => document.querySelector('[data-page="overview"]').click());
@@ -190,6 +226,45 @@ async function check(browser, language, height, problems) {
   } finally { await page.close(); }
 }
 
+// The same notice after a good load: the data is on screen, so the profile offers the 60-day review.
+async function checkLoaded(browser, language, [root, width, height], problems, seenKnown) {
+  const page = await open(browser, { width, height, root, language, loaded: true });
+  const label = `${language} ${width}x${height} at ${root} px after a good load`;
+  try {
+    let rows = 0;
+    for (const view of TABS) {
+      await show(page, view);
+      try { await contained(page); } catch (error) { problems.push(`${label}, ${view}: the page scrolls ${error.message}`); }
+      const { tab } = await reach(page);
+      if (!tab?.inside || !tab.hit) problems.push(`${label}, ${view}: the selected tab's centre is not inside its strip ${JSON.stringify(tab)}`);
+      for (const control of await covered(page)) {
+        // Beside the side-by-side notice the listed controls are out of reach with data too.
+        if (root === ROOT && height < STACKED_FROM && known(language, height, view, control)) seenKnown.add(`${language} 320x${height} ${control}`);
+        // At a large font the history may show its heading only; its handle then opens the table.
+        else if (root > 16 && control.startsWith('history ')) rows++;
+        else problems.push(`${label}, ${view}: unreachable ${control}`);
+      }
+    }
+    if (rows) {
+      await page.locator('#history-toggle').click();
+      await page.locator('.history.expanded').waitFor();
+      await page.waitForTimeout(400); // it slides open
+      const missed = await covered(page, '#history-rows');
+      if (missed.length) problems.push(`${label}, opened history: unreachable ${missed}`);
+      await page.locator('#history-toggle').click();
+      await page.locator('.history:not(.expanded)').waitFor();
+    }
+    await show(page, 'overview:profile');
+    assert.ok(await page.locator('#body-review-open').isVisible(), 'the review is offered');
+    // And under the notice the open review keeps to the page, with every control in reach.
+    await page.evaluate(() => document.getElementById('body-review-open').click());
+    await page.locator('#body-review[data-state="ready"]').waitFor();
+    try { await contained(page); } catch (error) { problems.push(`${label}, review: the page scrolls ${error.message}`); }
+    const review = await reach(page);
+    if (review.missed.length) problems.push(`${label}, review: unreachable ${review.missed}`);
+  } finally { await page.close(); }
+}
+
 // Smaller fonts: the side-by-side notice, with at least one whole line of words visible.
 async function checkSmaller(browser, language, [root, width, height], problems) {
   const page = await open(browser, { width, height, root, language });
@@ -204,16 +279,18 @@ async function checkSmaller(browser, language, [root, width, height], problems) 
 run(async () => {
   const browser = await launch();
   try {
-    const jobs = [];
+    const jobs = [], seenKnown = new Set();
     for (const language of ['tr', 'en']) {
       for (const size of SMALLER_FONTS) jobs.push(problems => checkSmaller(browser, language, size, problems));
       for (const height of HEIGHTS) jobs.push(problems => check(browser, language, height, problems));
+      for (const size of LOADED_SIZES) jobs.push(problems => checkLoaded(browser, language, size, problems, seenKnown));
     }
     const problems = [];
     await Promise.all(Array.from({ length: 3 }, async () => {
       for (let job = jobs.shift(); job; job = jobs.shift()) await job(problems);
     }));
+    if (seenKnown.size) console.log(`INFO known, not caused by the notice, also after a good load: ${[...seenKnown].sort().join(', ')}`);
     assert.deepEqual(problems, [], 'the retry notice at a large font hides or squeezes part of the page');
-    console.log(`PASS retry notice at ${ROOT} px, 320 wide, ${HEIGHTS.length} heights, TR and EN: stacked from ${STACKED_FROM} px, words on a full row above both buttons, page does not scroll, tabs and controls reachable; side by side with a whole line at ${SMALLER_FONTS.map(([r, w, h]) => `${w}x${h}/${r} px`).join(', ')}`);
+    console.log(`PASS retry notice at ${ROOT} px, 320 wide, ${HEIGHTS.length} heights, TR and EN: stacked from ${STACKED_FROM} px, words on a full row above both buttons, page does not scroll, tabs and controls reachable; side by side with a whole line at ${SMALLER_FONTS.map(([r, w, h]) => `${w}x${h}/${r} px`).join(', ')}; after a good load every Overview control at ${LOADED_SIZES.length} sizes`);
   } finally { await browser.close(); }
 });

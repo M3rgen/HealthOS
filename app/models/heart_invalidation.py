@@ -11,7 +11,7 @@ transaction's pending rows at commit. No archive value is changed here. The same
 frozen in migration 0036.
 """
 
-from app.db.guards import GuardSet
+from app.db.guards import GuardSet, add_pending_drain, trigger_refs
 from app.db.postgres import BIGINT_LOCKS
 
 HEART_LOCK = BIGINT_LOCKS["heart_projection"]
@@ -36,11 +36,7 @@ def statements() -> tuple[dict, dict]:
     triggers, functions = {}, {}
     for table, columns in TABLES.items():
         for operation in ("INSERT", "UPDATE", "DELETE"):
-            refs = (
-                ("OLD", "NEW")
-                if operation == "UPDATE"
-                else (("OLD",) if operation == "DELETE" else ("NEW",))
-            )
+            refs = trigger_refs(operation)
             name = f"heart_{table}_{operation.lower()}"
             # Keep WHEN short: PostgreSQL compiles it for every statement, and the archive is
             # written one row per statement, so a long WHEN costs every data type. The
@@ -81,7 +77,7 @@ BEGIN
 END
 """
     _truncate(triggers, functions)
-    _drain(triggers, functions)
+    add_pending_drain(triggers, functions, PENDING_TABLE, DRAIN_TRIGGER, DRAIN_FUNCTION)
     return triggers, functions
 
 
@@ -119,21 +115,6 @@ END
     )
 
 
-def _drain(triggers: dict, functions: dict) -> None:
-    # Pending rows only dedupe one transaction's bumps; none may outlive its commit.
-    functions[DRAIN_FUNCTION] = f"""
-BEGIN
-    DELETE FROM {PENDING_TABLE} WHERE xact = NEW.xact;
-    RETURN NULL;
-END
-"""
-    triggers[DRAIN_TRIGGER] = (
-        PENDING_TABLE,
-        f"CREATE CONSTRAINT TRIGGER {DRAIN_TRIGGER} AFTER INSERT ON {PENDING_TABLE} "
-        f"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {DRAIN_FUNCTION}()",
-    )
-
-
 def _sources(table: str, ref: str) -> str:
     if table == "raw_health_data":
         return (
@@ -163,10 +144,6 @@ def _sources(table: str, ref: str) -> str:
 
 
 GUARDS = GuardSet(function_separator=" ")
-GUARDS.pg, GUARDS.functions = statements()
-GUARDS.triggers = tuple(
-    (table, name, sql.rsplit("EXECUTE FUNCTION ", 1)[1].removesuffix("()"))
-    for name, (table, sql) in GUARDS.pg.items()
-)
+GUARDS.set_statements(*statements())
 
 POSTGRESQL_DDL = GUARDS.postgresql_ddl

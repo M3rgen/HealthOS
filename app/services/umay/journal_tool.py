@@ -1,8 +1,5 @@
 """Read current context journal statements for the health archive tool."""
 
-from datetime import UTC, datetime, time, timedelta
-from zoneinfo import ZoneInfo
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.json_values import json_values
@@ -20,9 +17,7 @@ NOTE = (
 
 async def journal_page(session: AsyncSession, query: ArchiveQuery) -> dict:
     start_date, end_date = query.date_range()
-    zone = ZoneInfo(query.timezone)
-    start = datetime.combine(start_date, time.min, zone).astimezone(UTC)
-    stop = datetime.combine(end_date + timedelta(days=1), time.min, zone).astimezone(UTC)
+    start, stop = query.archive_source_bounds()
     async with database(session).private_sql(session):
         entries, _ = await journal_entries(session, start, stop, history=False)
     next_offset = query.offset + query.limit

@@ -50,7 +50,12 @@ async def test_load_status_and_removal_round_trip(client):
     first, last = (date.fromisoformat(status.json()[key]) for key in ("first_day", "last_day"))
     workouts, month = [], first.replace(day=1)
     while month <= last:
-        listed = await client.get("/api/dashboard/workouts", params={"month": month.isoformat()})
+        # Asked in the sample's zone: late on a month's last day that zone is a month ahead of UTC.
+        listed = await client.get(
+            "/api/dashboard/workouts",
+            params={"month": month.isoformat(), "timezone": "Europe/Istanbul"},
+        )
+        assert listed.status_code == 200, listed.text
         workouts += listed.json()
         month = (month + timedelta(days=32)).replace(day=1)
     assert workouts and {row["source_code"] for row in workouts} == {"DEMO"}

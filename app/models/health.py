@@ -177,6 +177,7 @@ class EnergyExpenditure(SourceMixin, TimestampMixin, Base):
 
 class Weight(SourceMixin, TimestampMixin, Base):
     __tablename__ = "weight"
+    __table_args__ = (Index("ix_weight_provider_timestamp", "provider", "timestamp"),)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     kilograms: Mapped[Decimal] = mapped_column(Numeric(12, 5), nullable=False)
 

@@ -34,6 +34,36 @@ export interface StoredProfile {
   updated_at?: string | null;
 }
 
+/** One counted body record of GET /api/dashboard/body. */
+export interface BodyPoint {
+  measured_at: string;
+  value: number | null;
+  source?: string;
+  origin?: string;
+  /** `conflicting_values`: records of this instant contradict each other and `value` is null. */
+  uncertainties?: string[];
+}
+
+/**
+ * One metric of GET /api/dashboard/body, oldest first. `unreadable` lists times whose only records
+ * have no readable value; from then until the next point the profile shows their `profile`.
+ */
+export interface BodySeries {
+  points: BodyPoint[];
+  before: BodyPoint | null;
+  unreadable: { measured_at: string; source?: string; origin?: string; profile: BodyPoint | null }[];
+  truncated: boolean;
+}
+
+export type BodyMetric = 'height' | 'weight' | 'body_fat' | 'muscle';
+
+export interface BodyMeasurements {
+  timezone: string;
+  start_date: string;
+  end_date: string;
+  metrics: Record<BodyMetric, BodySeries>;
+}
+
 export interface StoredAppearance {
   selection?: Record<string, string>;
   updated_at?: string | null;

@@ -1,0 +1,5 @@
+/* empty drawing, spoken word */
+@layer base, components, theme, overrides;
+@layer theme {
+.plugin-warning::before { content: "" / "ⓈⒶⒻⒺ"; }
+}

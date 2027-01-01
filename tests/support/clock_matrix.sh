@@ -41,6 +41,20 @@ if [ "${1:-}" = "--preflight" ]; then
 fi
 preflight || exit 2
 
+# Each new percentage in the hosted log: a cancelled job uploads no log file. Bash rather than awk,
+# because mawk holds piped input back until its buffer fills.
+show_progress() {
+  local line previous=""
+  while IFS= read -r line; do
+    [ "${GITHUB_ACTIONS:-}" = true ] || continue
+    [[ "$line" =~ \[\ *[0-9]+%\]$ ]] || continue
+    [ "${BASH_REMATCH[0]}" != "$previous" ] || continue
+    previous="${BASH_REMATCH[0]}"
+    echo "$1 $previous"
+  done
+  return 0
+}
+
 failed=0
 ran=0
 report() {
@@ -54,7 +68,8 @@ while IFS='|' read -r name tz moment; do
   [ -z "${CLOCK_SETTING:-}" ] || [ "$name" = "$CLOCK_SETTING" ] || continue
   ran=$((ran + 1))
   log="$out/$name.txt"
-  if clocked_pytest "$tz" "$moment" -q -n "${WORKERS:-auto}" -m "not integration" >"$log" 2>&1; then
+  if clocked_pytest "$tz" "$moment" -q -n "${WORKERS:-auto}" -m "not integration" 2>&1 |
+    tee "$log" | show_progress "$name"; then
     echo "ok   $name ($tz $moment): $(tail -1 "$log")"
     report "$name" geçti "$(tail -1 "$log")"
   else

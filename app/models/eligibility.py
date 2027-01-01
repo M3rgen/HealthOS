@@ -44,7 +44,7 @@ NORMALIZED_TABLES = {
 _OWN_TABLE_TYPES = frozenset(name for types in NORMALIZED_TABLES.values() for name in types)
 
 
-def normalized_quarantined(raw, data_types) -> list:
+def normalized_quarantined(raw, data_types, *, probe_quarantine: bool = False) -> list:
     """``EXISTS`` clauses: the normalized row of ``raw`` (same key) is quarantined; only the
     tables ``data_types`` (when given) are normalized into are probed."""
     clauses = []
@@ -55,19 +55,18 @@ def normalized_quarantined(raw, data_types) -> list:
             continue
         table = Base.metadata.tables[name]
         kind = raw.data_type.in_(types) if types else table.c.data_type == raw.data_type
-        clauses.append(
-            select(table.c.id)
-            .where(
-                kind,
-                table.c.google_data_point_id == raw.google_data_point_id,
-                table.c.is_quarantined.is_(True),
-            )
-            .exists()
+        statement = select(table.c.id).where(
+            kind,
+            table.c.google_data_point_id == raw.google_data_point_id,
+            table.c.is_quarantined.is_(True),
         )
+        # A narrow raw time range can probe each candidate's key. Prevent a rewrite
+        # to an anti-join that reads the entire normalized table to find quarantines.
+        clauses.append((statement.offset(0) if probe_quarantine else statement).exists())
     return clauses
 
 
-def raw_counted(raw=RawHealthData, data_types=None):
+def raw_counted(raw=RawHealthData, data_types=None, *, probe_quarantine: bool = False):
     """The raw row ``raw`` (the class or an alias) counts: live, not quarantined, its
     normalized row not quarantined either, and not ``held_elsewhere``. ``data_types``, when
     the query reads only these types, limits the normalized tables probed."""
@@ -75,7 +74,10 @@ def raw_counted(raw=RawHealthData, data_types=None):
         raw.source_deleted_at.is_(None),
         raw.is_quarantined.is_(False),
         ~held_elsewhere(raw.id),
-        *(~clause for clause in normalized_quarantined(raw, data_types)),
+        *(
+            ~clause
+            for clause in normalized_quarantined(raw, data_types, probe_quarantine=probe_quarantine)
+        ),
     )
 
 

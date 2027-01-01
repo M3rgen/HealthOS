@@ -7,6 +7,7 @@ const viewer = `export function createBody(container, motion) {
   window.viewerState = { creations: 1, initialMotion: motion, metrics: [], motion: [] };
   return {
     setBodyMetrics(value) { window.viewerState.metrics.push(value); },
+    setLight() {},
     setMotion(value) { window.viewerState.motion.push(value); },
     dispose() {},
   };
@@ -143,7 +144,9 @@ run(async () => {
         const loaded = await page.evaluate(() => window.viewerState);
         assert.equal(loaded.creations, 1);
         assert.equal(loaded.initialMotion, false, 'hidden model and current motion preference apply at creation');
-        assert.deepEqual(loaded.metrics.map(value => value.weightKg), [83.4], 'only the latest pending measurements apply');
+        // The day's reference is answered in its own time; when that is after the creation the same
+        // day is applied once more (overview-cards.js). An earlier weight may arrive in neither case.
+        assert.deepEqual([...new Set(loaded.metrics.map(input => input.values.weightKg))], [83.4], 'only the latest pending measurements apply');
         assert.equal(loaded.motion.at(-1), false);
         assert.ok(await page.locator('#refresh-system').evaluate(element => element === document.activeElement), 'module completion preserves focus');
         await page.locator('[data-page="overview"]').click();
@@ -153,7 +156,8 @@ run(async () => {
           Object.defineProperty(document, 'hidden', { configurable: true, value: true });
           document.dispatchEvent(new Event('visibilitychange'));
         });
-        assert.equal(await page.evaluate(() => window.viewerState.motion.at(-1)), false);
+        // A hidden page holds the figure inside the viewer; the preference it is given stays on.
+        assert.equal(await page.evaluate(() => window.viewerState.motion.at(-1)), true);
         await page.evaluate(() => {
           delete document.hidden;
           document.dispatchEvent(new Event('visibilitychange'));

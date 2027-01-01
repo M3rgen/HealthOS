@@ -404,6 +404,62 @@ async def test_dashboard_and_bounds_are_byte_identical_and_read_packets(
     assert len(calls) >= 2  # the dashboard's step read and the newest bounds window
 
 
+async def test_packet_witnesses_keep_early_starts_and_distinct_ids_at_one_instant(pg_sessions):
+    await store(
+        pg_sessions,
+        "steps",
+        steps("early", 16, T0 - HOUR, T0 + 2 * HOUR),
+        steps("first", 32, T0 + HOUR, T0 + 2 * HOUR),
+        steps("second", 64, T0 + HOUR, T0 + 2 * HOUR),
+    )
+    await fill(pg_sessions)
+    async with pg_sessions() as session:
+        expected = {
+            f"raw.google.{key}.{sha}"
+            for key, sha in await session.execute(
+                select(RawHealthData.id, RawHealthData.payload_hash)
+            )
+        }
+        found = [
+            witness
+            async for _, witness in step_packets.packed_documents(
+                session, T0, T0 + QUARTER, T0 + 2 * HOUR, lambda *_: True, with_evidence=True
+            )
+        ]
+    assert len(found) == len(expected) == 3
+    assert set(found) == expected
+
+
+async def test_intact_later_packet_referencing_an_earlier_raw_id_keeps_its_witness(pg_sessions):
+    from sqlalchemy import cast, literal
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from app.services.readers import ArchiveTrace
+
+    await store(pg_sessions, "steps", steps("a", 1), steps("b", 2, T0 + HOUR))
+    await fill(pg_sessions)
+    async with pg_sessions.begin() as session:
+        first = await session.scalar(
+            select(RawHealthData).where(RawHealthData.source_start_time == T0)
+        )
+        later = StepHour.bucket == T0 + HOUR
+        samples = await session.scalar(select(StepHour.samples).where(later))
+        samples[0][0] = str(first.id)
+        body = cast(literal(json.dumps(samples)), JSONB)
+        await session.execute(
+            update(StepHour).where(later).values(samples=body, digest=step_packets.sha256_hex(body))
+        )
+        day, zone = T0.date(), ZoneInfo("UTC")
+        trace = ArchiveTrace(dashboard_step_packets=True)
+        sources = DashboardSources(metrics=("steps",))
+        (read,) = await reader.daily_values(
+            session, daily_window(day, 1, zone), day, zone, sources, trace
+        )
+        assert read.days[day]["steps"].value == 3
+        (evidence,) = trace.scalars.values()
+        assert evidence.ids == (f"raw.google.{first.id}.{first.payload_hash}",)
+
+
 async def test_selected_days_reads_intact_postgres_packets_in_one_statement(pg_sessions):
     platform = " Synthetic Mix "
     await store(

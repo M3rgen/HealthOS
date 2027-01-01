@@ -270,7 +270,7 @@ def _bounds(destination: Table, layout: TableSchema) -> _Bounds:
     )
 
 
-def _null(row: wire.TableRow, name: str) -> bool:
+def is_null(row: wire.TableRow, name: str) -> bool:
     start = row.spans[name].start
     return row.row.data(wire.Span(start, start + 1), 1) == b"n"
 
@@ -512,7 +512,7 @@ def _values_fit(row: wire.TableRow, bounds: _Bounds) -> bool:
             return False
         budget.add(body.size)
     for name, text in bounds.texts.items():
-        if not _null(row, name) and not _text_fits(row, name, text, budget=budget):
+        if not is_null(row, name) and not _text_fits(row, name, text, budget=budget):
             return False
     for name, binary in bounds.documents.items():
         if name not in row.sql_null and not _document_fits(row, name, binary, budget=budget):
@@ -521,14 +521,14 @@ def _values_fit(row: wire.TableRow, bounds: _Bounds) -> bool:
         # A finite-precision numeric stores NaN but not the infinities.
         if row.get(name) in ("Infinity", "-Infinity"):
             return False
-    return all(_null(row, name) or _float_fits(row, name) for name in bounds.floats)
+    return all(is_null(row, name) or _float_fits(row, name) for name in bounds.floats)
 
 
 def _representable(row: wire.TableRow, bounds: _Bounds) -> bool:
     for name in bounds.required:
         # A JSON null without the SQL-null marker is a stored JSON value.
         json = row.table.columns[name]["type"] in wire.JSON_TYPES
-        if name in row.sql_null or (not json and _null(row, name)):
+        if name in row.sql_null or (not json and is_null(row, name)):
             return False
     for name, limit in bounds.integers.items():
         value = row.get(name)
@@ -635,10 +635,7 @@ def _prospective(manifest: dict[str, Any], pin: str, tables: Mapping[str, wire.T
 
 def _body_metadata(row: wire.TableRow) -> None:
     for name, span in row.spans.items():
-        if (
-            row.table.columns[name]["type"] == "bytes"
-            and row.row.data(wire.Span(span.start, span.start + 1), 1) != b"n"
-        ):
+        if row.table.columns[name]["type"] == "bytes" and not is_null(row, name):
             # E has already verified the physical extents and their aggregate digest.
             _, size, digest = wire._body_parts(row.row.scalar(span, wire.METADATA_BYTES))
             row.bodies[name] = wire.Body(0, size, digest)

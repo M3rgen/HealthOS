@@ -244,7 +244,7 @@ from support.sqlite_database import install
 install()
 assert ddl('postgresql') == before
 from app.models import apple, plugin_archive, plugin_metric_history, plugins, sleep_choices
-from app.models import apple_packages, context_journal, package_imports
+from app.models import apple_packages, archive_redactions, context_journal, package_imports
 from support import sqlite_guards
 from support.migration_chain import (
     DAILY_VALIDITY_MIGRATION, NO_REPLACE_MIGRATION, PLUGIN_NO_REPLACE_MIGRATION, SELECTED_MIGRATION,
@@ -266,6 +266,8 @@ journal_triggers = {sql for _, sql in sqlite_guards.definitions(context_journal.
 assert len(journal_triggers) == 7 and journal_triggers <= triggers
 receipt_triggers = {sql for _, sql in sqlite_guards.definitions(package_imports.GUARDS).values()}
 assert len(receipt_triggers) == 3 and receipt_triggers <= triggers
+ledger_triggers = {sql for _, sql in sqlite_guards.definitions(archive_redactions.GUARDS).values()}
+assert len(ledger_triggers) == 3 and ledger_triggers <= triggers
 selected_triggers = {
     sql for table, sql in DAILY_VALIDITY_MIGRATION.IMMEDIATE_TRIGGERS.values()
     if table in SELECTED_MIGRATION.EXTRA_OPERATIONS
@@ -280,7 +282,7 @@ assert len(plugin_replacement_triggers) == 5 and plugin_replacement_triggers <= 
 assert len(
     triggers - plugin_triggers - apple_triggers - metric_triggers - choice_triggers
     - package_triggers - journal_triggers - selected_triggers - replacement_triggers
-    - receipt_triggers - plugin_replacement_triggers
+    - receipt_triggers - plugin_replacement_triggers - ledger_triggers
 ) == 104
 """,
         ],

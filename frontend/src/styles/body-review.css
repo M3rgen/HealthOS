@@ -1,0 +1,464 @@
+/* The 60-day change view (body-review.js): the profile panel fills the overview, with the title on
+   top, the day's four values beside the figure and the days below. The section and the figure
+   share one grid. Sizes follow overview.css: wide, narrow (at most 900 px), short (at most
+   480 px tall) and small in both directions, where the panel scrolls inside itself. */
+@layer components {
+  #overview[data-review],
+  main:has(> #notice:not([hidden])) #overview[data-review] {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  #overview[data-review] > .overview-grid {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  #overview[data-review] > :not(h1, .overview-grid),
+  #overview[data-review] .overview-grid > :not(.profile-panel),
+  #overview[data-review] .body-column > :not(#body-model),
+  #overview[data-review] .profile-values {
+    display: none;
+  }
+  #overview[data-review] .overview-grid .profile-panel {
+    display: grid;
+    grid-template:
+      "title title" auto
+      "values figure" minmax(min-content, 1fr)
+      "days days" auto / minmax(15rem, 1fr) minmax(0, 1.7fr);
+    grid-row: 1;
+    gap: 8px 16px;
+    height: 100%;
+    min-height: 0;
+    padding: 14px 18px;
+    overflow: auto;
+    /* A focused control scrolls clear of the launcher. */
+    scroll-padding-bottom: 76px;
+  }
+  #overview[data-review] .body-column {
+    grid-area: figure;
+    min-height: 0;
+  }
+  #overview[data-review] #body-model {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+  }
+  #body-review {
+    display: grid;
+    grid-area: 1 / 1 / -1 / -1;
+    grid-template: subgrid / subgrid;
+    min-width: 0;
+    min-height: 0;
+  }
+  #review-title {
+    grid-area: title;
+    align-self: center;
+    padding-right: 7rem;
+    font-size: 1.125rem;
+  }
+  #body-review [data-act="close"] {
+    grid-area: title;
+    align-self: center;
+    justify-self: end;
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+  .review-message {
+    display: none;
+    grid-area: days;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding-right: 4.75rem;
+    min-height: 4.5rem;
+    color: var(--muted);
+  }
+  .review-message p {
+    flex: 0 1 auto;
+    max-width: 38rem;
+    margin: 0;
+  }
+  #body-review:not([data-state="ready"]) :is(.review-values, .review-timeline) {
+    display: none;
+  }
+  #body-review:not([data-state="ready"]) .review-message {
+    display: flex;
+  }
+  .review-values {
+    display: grid;
+    grid-area: values;
+    align-content: center;
+    justify-content: center;
+    gap: 14px 20px;
+    min-width: 0;
+  }
+  .review-value {
+    position: relative;
+    min-width: 0;
+  }
+  .review-figures {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 10px;
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+  .review-label {
+    display: flex;
+    flex: 1 0 100%;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+  }
+  .review-label .button-icon {
+    width: var(--icon-sm);
+    height: var(--icon-sm);
+  }
+  .review-figures b {
+    font-size: 1.5rem;
+    font-weight: 640;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .review-change {
+    font-variant-numeric: tabular-nums;
+  }
+  .review-source {
+    flex: 1 0 100%;
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+  .review-value[data-state="estimated"] :is(b, .review-source) {
+    color: var(--amber);
+  }
+  .review-value[data-state="carried"] .review-source::before {
+    content: "↳ ";
+  }
+  /* The launcher floats over the lower right corner; the days stay clear of it. */
+  .review-timeline {
+    grid-area: days;
+    min-width: 0;
+    padding: 10px 4.75rem 0 0;
+    border-top: 1px solid var(--line-soft);
+  }
+  .review-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .review-controls .button {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+  .review-controls .review-play {
+    width: 40px;
+    height: 40px;
+    padding: 8px;
+    border-radius: 50%;
+  }
+  .review-play[aria-disabled="true"] {
+    background: var(--disabled-fill);
+    border-color: var(--disabled-fill);
+    box-shadow: none;
+    color: var(--disabled-ink);
+  }
+  .review-play svg {
+    width: 22px;
+    height: 22px;
+    fill: currentColor;
+  }
+  .review-play:not([data-playing]) .review-pause-icon,
+  .review-play[data-playing] .review-play-icon {
+    display: none;
+  }
+  .review-day {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    line-height: 1.3;
+  }
+  .review-day strong {
+    display: block;
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .review-kind {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .review-kind::before {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    content: "";
+  }
+  .review-kind[data-kind="record"]::before {
+    background: currentColor;
+  }
+  .review-kind[data-kind="partial"]::before {
+    background: linear-gradient(to right, currentColor 50%, transparent 50%);
+  }
+  .review-kind[data-kind="estimate"] {
+    color: var(--amber);
+  }
+  .review-kind[data-kind="estimate"]::before {
+    border-style: dashed;
+  }
+  /* The thumb is 16 px wide, so its middle travels from 8 px to 8 px before the end; dots, labels
+     and the filled part of the track use the same span. */
+  .review-track {
+    --at: 1;
+    position: relative;
+    margin-top: 6px;
+  }
+  .review-track::before {
+    position: absolute;
+    top: calc(50% - 1.5px);
+    right: 8px;
+    left: 8px;
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(
+      to right,
+      var(--amber) calc(var(--at) * 100%),
+      var(--control-border) calc(var(--at) * 100%)
+    );
+    content: "";
+  }
+  .review-dots {
+    position: absolute;
+    inset: 0 8px;
+    pointer-events: none;
+  }
+  .review-dots i {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--at) * 100%);
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 0 2px var(--surface);
+    transform: translate(-50%, -50%);
+  }
+  /* 6 px wider than the track on both sides, so a thumb at the first or last day leaves the focus
+     ring free. */
+  .review-track input {
+    position: relative;
+    display: block;
+    width: calc(100% + 12px);
+    height: 28px;
+    min-height: 28px;
+    margin: 0 -6px;
+    padding: 0 6px;
+    border: 0;
+    background: none;
+    appearance: none;
+    cursor: ew-resize;
+    touch-action: pan-y;
+  }
+  .review-track input::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+    border: 3px solid var(--surface);
+    border-radius: 50%;
+    background: var(--text);
+    box-shadow: 0 0 0 2px var(--text);
+    appearance: none;
+  }
+  .review-track input::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    border: 3px solid var(--surface);
+    border-radius: 50%;
+    background: var(--text);
+    box-shadow: 0 0 0 2px var(--text);
+  }
+  .review-ticks {
+    position: relative;
+    height: 1.125rem;
+    margin: 0 8px;
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+  .review-ticks span {
+    position: absolute;
+    left: calc(var(--at) * 100%);
+    white-space: nowrap;
+    transform: translateX(-50%);
+  }
+  .review-ticks span:first-child {
+    transform: translateX(-8px);
+  }
+  .review-ticks span:last-child {
+    transform: translateX(calc(-100% + 8px));
+  }
+  #review-note {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.35;
+  }
+  /* Low laptops: the values in two columns, so the panel does not scroll. */
+  @media (min-width: bp(w901)) and (max-height: 40.5625em) {
+    #overview[data-review] .overview-grid .profile-panel {
+      gap: 6px 16px;
+      padding: 8px 14px;
+    }
+    .review-values {
+      grid-template-columns: repeat(2, auto);
+      gap: 8px 28px;
+    }
+    .review-figures b {
+      font-size: 1.25rem;
+    }
+  }
+  /* Narrow: the figure keeps the whole height beside the values, instead of a slice above them.
+     The days take the full width; only the note at the very bottom makes room for the launcher. */
+  @media (max-width: bp(w900)) {
+    #overview[data-review] .overview-grid .profile-panel {
+      grid-template:
+        "title title" auto
+        "figure values" minmax(min-content, 1fr)
+        "days days" auto / minmax(0, 1.1fr) minmax(9.25rem, 1fr);
+      gap: 6px 10px;
+      padding: 10px;
+    }
+    #review-title {
+      padding-right: 6.5rem;
+      font-size: 1rem;
+    }
+    .review-values {
+      justify-content: start;
+    }
+    .review-figures {
+      column-gap: 7px;
+    }
+    .review-figures b {
+      font-size: 1.25rem;
+    }
+    .review-timeline {
+      padding-right: 0;
+    }
+    .review-controls .button {
+      padding-inline: 9px;
+    }
+    .review-controls .review-play {
+      width: 44px;
+      height: 44px;
+    }
+    .review-track input {
+      height: 44px;
+    }
+    .review-track {
+      margin-top: 0;
+    }
+    #review-note {
+      min-height: 3.25rem;
+      padding-right: 3.75rem;
+    }
+  }
+  /* Leave room for the date and its label, including long month names on narrow phones. */
+  @media (max-width: bp(w540)) and (max-height: 43.75em), (max-width: bp(w360)) {
+    #overview[data-review] .overview-grid .profile-panel {
+      padding: 6px;
+    }
+    .review-controls {
+      gap: 4px;
+    }
+    .review-controls .button {
+      padding-inline: 5px;
+    }
+    .review-values {
+      gap: 4px;
+    }
+    .review-figures {
+      line-height: 1.2;
+    }
+    .review-figures b {
+      font-size: 1.125rem;
+      line-height: 1.2;
+    }
+  }
+  /* Short screens: the figure at full height on the left, everything else beside it. */
+  @media (max-height: 30em) and (min-width: bp(w568)) {
+    #overview[data-review] .overview-grid .profile-panel {
+      grid-template:
+        "figure title" auto
+        "figure values" minmax(min-content, 1fr)
+        "figure days" auto / minmax(6rem, 1fr) minmax(0, 3.6fr);
+      gap: 4px 10px;
+      padding: 6px 10px;
+    }
+    .review-values {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      justify-content: stretch;
+      gap: 4px 6px;
+    }
+    .review-figures {
+      line-height: 1.25;
+    }
+    .review-figures b {
+      font-size: 1.125rem;
+      line-height: 1.2;
+    }
+    .review-timeline {
+      padding: 4px 4rem 0 0;
+    }
+    #review-note {
+      min-height: 0;
+      margin-top: 0;
+      padding-right: 0;
+    }
+  }
+  /* Short and wide: the days move beside the values too. */
+  @media (max-height: 30em) and (min-width: bp(w901)) {
+    #overview[data-review] .overview-grid .profile-panel {
+      grid-template:
+        "figure title title" auto
+        "figure values days" minmax(min-content, 1fr)
+        / minmax(6rem, 1fr) minmax(17rem, 1.6fr) minmax(0, 2.6fr);
+    }
+    .review-values {
+      grid-template-columns: repeat(2, minmax(0, 11rem));
+      justify-content: center;
+    }
+    .review-timeline {
+      align-self: center;
+      border-top: 0;
+    }
+  }
+  /* Very narrow for its text (a large browser font on a phone): one column that scrolls. */
+  @media (max-width: bp(w319)) {
+    #overview[data-review] .overview-grid .profile-panel {
+      grid-template:
+        "title" auto
+        "figure" 9rem
+        "values" auto
+        "days" auto / minmax(0, 1fr);
+    }
+    #review-title {
+      padding-right: 4rem;
+    }
+    #body-review [data-act="close"] span:last-child {
+      display: none;
+    }
+    .review-controls {
+      flex-wrap: wrap;
+    }
+    .review-day {
+      flex-basis: calc(100% - 52px);
+    }
+    .review-ticks span:nth-child(even) {
+      display: none;
+    }
+  }
+}

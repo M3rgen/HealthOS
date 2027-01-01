@@ -1,0 +1,139 @@
+/* Pist (Sanzo Wada 340): motorsport instruments. Matt black, slanted headings and a vermilion timing
+   stripe behind the athlete. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #090a0b;
+    --surface: #161819;
+    --surface-2: #202223;
+    --inset: #0d0e0e;
+    --line: #383b3c;
+    --border: #2a2d2e;
+    --control-border: #83898b;
+    --text: #f9f9f6;
+    --muted: #b6bfc1;
+    --amber: #ff7849;
+    --success: #47d7bf;
+    --bad: #ff93a3;
+    --missing: #ffbf62;
+    --step-icon: #ff7849;
+    --sleep-icon: #47d7bf;
+    --heart-icon: #f1f0e2;
+    --step-chart: #ff6b39;
+    --heart-chart: #f1f0e2;
+    --sleep-light: #47d7bf;
+    --sleep-dark: #23897a;
+    --ongoing: #0d4a42;
+    --button-ink: #150c07;
+    --today: #3a2820;
+    --disabled-ink: #8a9092;
+    --disabled-fill: #303334;
+    --disabled-line: #45484a;
+    --edge: #b6bfc11f;
+    --edge-strong: #b6bfc140;
+    --halo: transparent;
+    --mist: transparent;
+    --radius-panel: 6px;
+    --radius-control: 4px;
+    --radius-pill: 4px;
+    /* The figure's colours: its lit side and its shadow, the floor, the stripes and the light on a region. */
+    --figure-model-light: #f6f7f5;
+    --figure-model-shadow: #514744;
+    --figure-floor: #ff5724;
+    --figure-contact: #040405;
+    --figure-streak-a: #ff6b39;
+    --figure-streak-b: #ff6b39;
+    --figure-streak-c: #47d7bf;
+    --figure-streak-d: #f1f0e2;
+    --figure-floor-width: narrow;
+    --figure-steps-ink: #ff6b39;
+    --figure-steps-core: #ae3819;
+    --figure-sleep-ink: #47d7bf;
+    --figure-sleep-core: #006d63;
+    --figure-heart-ink: #f1f0e2;
+    --figure-heart-core: #a85229;
+  }
+  /* Corners that do not come from the radius tokens. */
+  dialog,
+  #assistant-dialog,
+  #assistant-form,
+  .assistant-send,
+  .chat-message,
+  .assistant-typing,
+  #date-calendar,
+  .calendar-control,
+  .calendar-day,
+  .profile-sex-menu,
+  .profile-sex-options button,
+  #profile-sex,
+  .panel-tabs,
+  .panel-tab,
+  .metric-icon,
+  .measure-icon,
+  .preset-tile,
+  .table-scroll,
+  .metric-history-tabs,
+  .metric-history-tabs button,
+  #metric-history-pages button,
+  #metric-history-days li,
+  .device-kind,
+  .workout-detail-choice,
+  .sleep-day {
+    border-radius: var(--radius-control);
+  }
+  .brand-wordmark,
+  h2,
+  .metric-top strong,
+  .measurement button {
+    font-style: italic;
+    font-weight: 780;
+  }
+  .topbar {
+    border-bottom: 2px solid #f15a30;
+  }
+  #overview .profile-panel {
+    background:
+      repeating-linear-gradient(102deg, transparent 0 13px, #ffffff08 13px 15px),
+      linear-gradient(110deg, #16191b 12%, #292c2f 12% 27%, #111314 27%);
+  }
+  .metric-card {
+    background: linear-gradient(145deg, #27292b, #191a1c);
+    box-shadow: inset 0 2px currentColor;
+  }
+  #body-model[data-model-loaded]::before {
+    content: "";
+    box-sizing: border-box;
+    position: absolute;
+    top: var(--figure-y, 50%);
+    left: 50%;
+    width: min(100%, calc(var(--figure-h, 90%) * 0.64));
+    height: var(--guide-h, 97%);
+    transform: translate(-50%, -50%) skewX(-12deg);
+    background: linear-gradient(
+      90deg,
+      #f96526 0 3%,
+      transparent 3% 6%,
+      #cf4a15 6% 7.5%,
+      transparent 7.5% 10%,
+      #ff551b 10%,
+      #ff6d28 56%,
+      #f44910 90%,
+      transparent 90%
+    );
+    -webkit-mask-image: linear-gradient(transparent, black 16% 83%, transparent);
+    mask-image: linear-gradient(transparent, black 16% 83%, transparent);
+  }
+  #body-model canvas {
+    filter: contrast(1.13) drop-shadow(4px 2px 6px #0006);
+  }
+  #overview .history th,
+  .history.expanded th {
+    background: #292c2e;
+    color: #eff4f5;
+  }
+  #overview .history th:first-child {
+    background: var(--amber);
+    color: var(--button-ink);
+  }
+}

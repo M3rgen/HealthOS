@@ -1,0 +1,125 @@
+/* Kobalt (Sanzo Wada 295): a technical drawing. Grid paper, square corners, fixed-width figures and
+   a reticle centred on the athlete. */
+@layer base, components, theme, overrides;
+@layer theme {
+  :root {
+    color-scheme: dark;
+    --page: #071e52;
+    --surface: #0b3183;
+    --surface-2: #113b8c;
+    --inset: #07276b;
+    --line: #3a63ad;
+    --border: #2450a0;
+    --control-border: #8fb4ea;
+    --text: #f4fbff;
+    --muted: #bedbff;
+    --amber: #ffcf7e;
+    --success: #8ff0bd;
+    --bad: #ffc0b5;
+    --missing: #fff200;
+    --step-icon: #ffcf7e;
+    --sleep-icon: #8fe8ff;
+    --heart-icon: #ffb9a8;
+    --step-chart: #ffcf7e;
+    --heart-chart: #ffad98;
+    --sleep-light: #8fe8ff;
+    --sleep-dark: #4b9fd0;
+    --ongoing: #0d5560;
+    --button-ink: #102954;
+    --today: #2153ae;
+    --disabled-ink: #92afdf;
+    --disabled-fill: #17479c;
+    --disabled-line: #4d76bd;
+    --edge: #a0d4ff52;
+    --edge-strong: #a0d4ff8c;
+    --halo: #0b51a4;
+    --mist: #006eb83d;
+    --radius-panel: 1px;
+    --radius-control: 1px;
+    --radius-pill: 1px;
+    /* The figure's colours: its lit side and its shadow, the floor, the stripes and the light on a region. */
+    --figure-model-light: #e4faff;
+    --figure-model-shadow: #043388;
+    --figure-floor: #8edcfc;
+    --figure-contact: #040405;
+    --figure-streak-a: #ffcf7e;
+    --figure-streak-b: #ffcf7e;
+    --figure-streak-c: #8fe8ff;
+    --figure-streak-d: #ffad98;
+    --figure-floor-width: narrow;
+    --figure-steps-ink: #ffcf7e;
+    --figure-steps-core: #b66012;
+    --figure-sleep-ink: #8fe8ff;
+    --figure-sleep-core: #13718a;
+    --figure-heart-ink: #ffad98;
+    --figure-heart-core: #a85229;
+  }
+  /* Corners that do not come from the radius tokens. */
+  dialog,
+  #assistant-dialog,
+  #assistant-form,
+  .assistant-send,
+  .chat-message,
+  .assistant-typing,
+  #date-calendar,
+  .calendar-control,
+  .calendar-day,
+  .profile-sex-menu,
+  .profile-sex-options button,
+  #profile-sex,
+  .panel-tabs,
+  .panel-tab,
+  .metric-icon,
+  .measure-icon,
+  .preset-tile,
+  .table-scroll,
+  .metric-history-tabs,
+  .metric-history-tabs button,
+  #metric-history-pages button,
+  #metric-history-days li,
+  .device-kind,
+  .workout-detail-choice,
+  .sleep-day {
+    border-radius: var(--radius-control);
+  }
+  .overview-grid .panel {
+    background:
+      linear-gradient(#c0e0ff14 1px, transparent 1px) 0 0 / 19px 19px,
+      linear-gradient(90deg, #c0e0ff14 1px, transparent 1px) 0 0 / 19px 19px,
+      var(--surface);
+  }
+  #overview .profile-panel {
+    background:
+      linear-gradient(#c0e0ff14 1px, transparent 1px) 0 0 / 19px 19px,
+      linear-gradient(90deg, #c0e0ff14 1px, transparent 1px) 0 0 / 19px 19px,
+      radial-gradient(at 26% 32%, var(--halo), #0a2e82 70%);
+  }
+  /* Placed in the canvas's own coordinates, which the figure publishes. */
+  #body-model[data-model-loaded]::before {
+    content: "";
+    box-sizing: border-box;
+    position: absolute;
+    top: var(--figure-y, 50%);
+    left: 50%;
+    width: min(94%, calc(var(--figure-h, 90%) * 0.97));
+    height: var(--guide-h, 97%);
+    transform: translate(-50%, -50%);
+    border: 1px dashed #9ddfff88;
+    background:
+      linear-gradient(#c2edff66 0 0) 50% 50% / 1px 100% no-repeat,
+      linear-gradient(#c2edff66 0 0) 50% 50% / 100% 1px no-repeat;
+  }
+  #body-model canvas {
+    filter: drop-shadow(0 0 2px #bce4e5);
+  }
+  .metric-top strong,
+  .measurement button,
+  td {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: -0.065em;
+  }
+  #overview .history th,
+  .history.expanded th {
+    background: #062462;
+  }
+}

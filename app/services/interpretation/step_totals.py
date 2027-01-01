@@ -67,7 +67,8 @@ class StepTotals:
         totals = self.days.setdefault(day, defaultdict(Fraction))
         value, included, duration = term
         count = cast(Decimal, value)  # step_window without missing_bounds requires a count
-        share = Fraction(count) * included / duration
+        whole = Fraction(count)
+        share = whole if included == duration and duration > 0 else whole * included / duration
         totals[source] += share
         if platform is not None:
             # Keep the original spelling stable when two reports normalize alike.
@@ -78,7 +79,9 @@ class StepTotals:
                 self.buckets[source][local.hour] += share
             else:
                 for hour, micros in hours.items():
-                    self.buckets[source][hour] += Fraction(count) * micros / duration
+                    self.buckets[source][hour] += (
+                        share if micros == included else whole * micros / duration
+                    )
 
     def finish(self, before: int) -> Iterator[tuple[date, str, int | None]]:
         for day in sorted(self.days):

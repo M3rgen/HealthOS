@@ -55,6 +55,7 @@ async def prepare_readers(host, stack, tmp_path, owners, monkeypatch, observe, *
         monkeypatch.setattr(release.process, "request", spy)
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("case", ["two-readers", "checkout-timeout", "next-slot"])
 async def test_health_reader_readiness_uses_pool_credit(
     database_url, migrated, tmp_path, worker, monkeypatch, case

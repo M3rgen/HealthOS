@@ -92,6 +92,13 @@ test('resize and content observers update unchanged boxes, discover new content 
   dynamic.isConnected = false; blocks.pop();
   mutate(); paint();
   assert(!watched.has(dynamic), 'removed Markdown/transfer blocks do not retain resize observers');
+  const lent = new Scrollport(); lent.scrollHeight = 300; blocks.push(lent);
+  mutate(); paint();
+  assert.equal(lent.getAttribute('tabindex'), '0');
+  blocks.pop();
+  mutate(); paint();
+  assert.equal(lent.getAttribute('tabindex'), null, 'a panel that is no longer marked gives its Tab stop back');
+  assert(!watched.has(lent));
   assert(mutationOptions.childList && mutationOptions.characterData && mutationOptions.subtree);
   for (const attribute of ['hidden', 'open', 'class', 'style']) assert(mutationOptions.attributeFilter.includes(attribute));
   for (const attribute of ['tabindex', 'role', 'aria-label']) assert(!mutationOptions.attributeFilter.includes(attribute));

@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 from derived_records import T0, steps, store
-from support.g_zip_roundtrip import read_context_v1, with_manifest
+from support.g_zip_roundtrip import before_0064, before_weight_index, read_context_v1, with_manifest
 from support.pg_backend import BACKEND
 from test_package_export import capture_sql
 from test_package_export import export_settings as export_settings
@@ -135,9 +135,11 @@ DEV_ZIP_SHA256 = {
     True: "49e6968f1bf33d1d2c6708e6e775dab8a25545fe3505fd5a424ab271fb828575",
     False: "1ff4742005f030833970b7a65ef82f47584474251f1d9860ceca7c1a1471b2a5",
 }
-# The same archive exported by this revision (unit G part Hz, PostgreSQL 17.10). Every member
-# but MANIFEST.json is byte-identical to dev's, ZIP headers, order and compression included;
-# the manifest differs in exactly three fields, each with its cause:
+# The same archive exported before the index (measured again for migrations 0064 and 0065,
+# PostgreSQL 17.10). They move the head, and 0064 adds the empty archive_redactions to the
+# manifest and to schema/tables.json; before_0064 takes exactly that back. Every other member is
+# byte-identical to dev's, ZIP headers, order and compression included, and the manifest then
+# differs in exactly three fields, each with its cause:
 # - application.alembic_heads 0062 -> 20261213_0063_daily_validity: migration 0063;
 # - excluded gains google_summary_discordant_days (operational): F part B's sparse civil-day
 #   index of Google summaries, classified;
@@ -145,8 +147,8 @@ DEV_ZIP_SHA256 = {
 #   declares the validity programme's daily values.
 # Reversing the third alone gives the parent join's bytes.
 CURRENT_ZIP_SHA256 = {
-    True: "06dce3e61b34e4fa436c9aa82bc1abbf12d3a70f05280c4b0567e124db205b13",
-    False: "85671bdec6ebdf61f83841b3410d919af04a15115cb4b3666b54e602fba9c5e1",
+    True: "6c800a14fc8e5949e17aaba540fc3918d86a7d5441a956520cbea0c4141aa65d",
+    False: "348a1a1c9165e4e063bbfbec3d632e8c2183304dbcc4e022a6504b0e88226ab4",
 }
 
 
@@ -246,10 +248,10 @@ async def test_a_fixed_archive_exports_the_bytes_dev_exports(
                 export.ExportOptions(derived=derived),
                 daily_checks(Settings(_env_file=None), timezone="UTC"),
             )
-    written = path.read_bytes()
+    written = before_weight_index(path.read_bytes())
     assert hashlib.sha256(written).hexdigest() == CURRENT_ZIP_SHA256[derived]
     assert (
-        hashlib.sha256(with_manifest(written, _as_dev_wrote)).hexdigest()
+        hashlib.sha256(with_manifest(before_0064(written), _as_dev_wrote)).hexdigest()
         == (DEV_ZIP_SHA256[derived])
     )
 
@@ -304,7 +306,7 @@ async def test_previous_release_package_is_refused_before_any_target(
             export.ExportOptions(derived=derived),
             daily_checks(Settings(_env_file=None), timezone="UTC"),
         )
-    previous = with_manifest(current.getvalue(), _as_dev_wrote)
+    previous = with_manifest(before_0064(before_weight_index(current.getvalue())), _as_dev_wrote)
     assert hashlib.sha256(previous).hexdigest() == DEV_ZIP_SHA256[derived]
     with ZipFile(io.BytesIO(previous)) as archive:
         manifest_bytes = archive.read("MANIFEST.json")

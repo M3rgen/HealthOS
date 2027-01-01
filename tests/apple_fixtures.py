@@ -23,10 +23,6 @@ WATCH_DEVICE = (
     "<<HKDevice: 0x600000001>, name:Apple Watch, manufacturer:Apple Inc., model:Watch, "
     "hardware:Watch6,1, software:10.1>"
 )
-PHONE_DEVICE = (
-    "<<HKDevice: 0x600000002>, name:iPhone, manufacturer:Apple Inc., model:iPhone, "
-    "hardware:iPhone15,2, software:17.1>"
-)
 DOCTYPE = """<!DOCTYPE HealthData [
 <!-- HealthKit Export Version: 14 -->
 <!ELEMENT HealthData (ExportDate,Me,(Record|Correlation|Workout|ActivitySummary|ClinicalRecord|
@@ -124,28 +120,13 @@ def sleep_record(stage: str = "AsleepCore", **kwargs) -> str:
 
 def blood_pressure(systolic: int = 120, diastolic: int = 80, at: str = "2026-11-06 08:00:00 +0100"):
     common = {"sourceName": PHONE, "creationDate": at, "startDate": at, "endDate": at}
+    fields = dict(start=at, end=at, source=PHONE, device=None, unit="mmHg")
     return element(
         "Correlation",
         {"type": "HKCorrelationTypeIdentifierBloodPressure", **common},
         *metadata(HKWasUserEntered="1"),
-        record(
-            "HKQuantityTypeIdentifierBloodPressureSystolic",
-            systolic,
-            start=at,
-            end=at,
-            source=PHONE,
-            device=None,
-            unit="mmHg",
-        ),
-        record(
-            "HKQuantityTypeIdentifierBloodPressureDiastolic",
-            diastolic,
-            start=at,
-            end=at,
-            source=PHONE,
-            device=None,
-            unit="mmHg",
-        ),
+        record("HKQuantityTypeIdentifierBloodPressureSystolic", systolic, **fields),
+        record("HKQuantityTypeIdentifierBloodPressureDiastolic", diastolic, **fields),
     )
 
 

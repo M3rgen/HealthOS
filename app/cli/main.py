@@ -48,6 +48,7 @@ from app.cli.sync_commands import probe as probe
 from app.cli.sync_commands import reconcile as reconcile
 from app.cli.sync_commands import status as status
 from app.cli.sync_commands import sync as sync
+from app.cli.theme_commands import theme_app
 from app.cli.webhook_commands import webhook_readiness as webhook_readiness
 from app.cli.webhook_commands import webhook_replay_pending as webhook_replay_pending
 from app.cli.webhook_commands import webhook_status as webhook_status
@@ -110,6 +111,7 @@ for _command in (
     app.command()(_command)
 
 app.add_typer(plugin_app, name="plugin", callback=bind_commands)
+app.add_typer(theme_app, name="theme")
 
 
 if __name__ == "__main__":

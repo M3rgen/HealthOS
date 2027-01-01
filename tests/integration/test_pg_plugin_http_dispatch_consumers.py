@@ -96,6 +96,7 @@ async def test_worker_death_after_durable_effect_reads_owner_state(
     assert pg_sessions.kw["bind"].pool.checkedout() == 0
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("committed", [False, True])
 async def test_import_checkout_denial_keeps_a_durable_receipt(
     http_owners, pg_sessions, worker, tmp_path, committed
@@ -104,6 +105,7 @@ async def test_import_checkout_denial_keeps_a_durable_receipt(
     assert pg_sessions.kw["bind"].pool.checkedout() == 0
 
 
+@pytest.mark.checkout_limit
 async def test_webhook_projection_read_observes_one_credit(
     http_owners, pg_sessions, worker, tmp_path
 ):

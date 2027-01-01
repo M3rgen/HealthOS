@@ -1,0 +1,5 @@
+/* body through a class with the page's name inside :not */
+@layer base, components, theme, overrides;
+@layer theme {
+body::after { content: ""; position: fixed; inset: 0; z-index: 999; pointer-events: none; } body:not(.x)::after { background-color: #000; }
+}

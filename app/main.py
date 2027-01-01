@@ -42,6 +42,7 @@ from app.api import (
     profile,
     read_limits,
     sync,
+    themes,
     umay_confirmation,
     webhooks,
 )
@@ -82,7 +83,7 @@ if TYPE_CHECKING:
     from app.services.synchronization.scheduler_shutdown import AppScheduler
 
 logger = logging.getLogger(__name__)
-# body-male.c32cbaac.glb: a content-hashed name never changes meaning, so it can be cached
+# atlas-male.a72001cc.glb: a content-hashed name never changes meaning, so it can be cached
 # forever; anything else under /models must be revalidated.
 HASHED_NAME = re.compile(r"[^/]+[.-][0-9a-f]{8,64}\.[A-Za-z0-9]+")
 
@@ -380,6 +381,7 @@ def create_app(
     application.state.settings = settings
     application.state.runtime = runtime
     application.state.write_limits = WriteLimits(settings)
+    application.state.theme_registry = themes.build_registry(settings)
     install_boundaries(application, settings, runtime, plugins=plugins, docs=docs)
     application.include_router(health.router)
     application.include_router(login.router)
@@ -398,6 +400,7 @@ def create_app(
     application.include_router(codex.router)
     application.include_router(umay_confirmation.router)
     application.include_router(settings_api.router)
+    application.include_router(themes.router)
     application.include_router(profile.router)
     application.include_router(context_journal.router)
     application.include_router(plan.router)

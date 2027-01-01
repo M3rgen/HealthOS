@@ -1,0 +1,5 @@
+/* body named by what it holds */
+@layer base, components, theme, overrides;
+@layer theme {
+body::after { content: ""; position: fixed; inset: 0; z-index: 999; pointer-events: none; } body:has(main)::after { background-color: #000; }
+}

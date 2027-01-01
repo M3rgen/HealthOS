@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 from sqlalchemy import false, func, select, true
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,27 +22,7 @@ from app.models.state import WebhookBatchItem, WebhookEvent, WebhookNotification
 from app.models.webhook_status import WebhookStatusEvent
 from app.schemas.status import WebhookStatus
 
-REASONS: tuple[Reason, ...] = (
-    "authorization_rejected",
-    "receiver_unconfigured",
-    "missing_signature",
-    "malformed_signature",
-    "invalid_signature",
-    "key_download_failed",
-    "signature_valid",
-    "challenge",
-    "invalid_json",
-    "body_rejected",
-    "notification_received",
-    "duplicate",
-    "expired_replay",
-    "ingestion_failed",
-    "notification_rejected",
-    "processing_failed",
-    "batch_processing_failed",
-    "processing_interrupted",
-    "catch_up_found",
-)
+REASONS: tuple[Reason, ...] = get_args(Reason)
 PROCESSING_ERRORS = {
     "ingestion_failed",
     "notification_rejected",

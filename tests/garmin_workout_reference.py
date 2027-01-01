@@ -18,7 +18,6 @@ from app.services.providers.garmin_activity_identity import activity_identifier_
 from app.services.providers.garmin_current import current_activity_ids
 
 VERSION = "v2"
-DAILY_TABLES = ()
 
 
 def activity_result_id(table: Table):

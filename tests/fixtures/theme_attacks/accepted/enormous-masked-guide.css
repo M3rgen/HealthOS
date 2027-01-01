@@ -1,0 +1,5 @@
+/* mask of repeating gradients on a huge guide */
+@layer base, components, theme, overrides;
+@layer theme {
+#body-model::before { content: ""; position: absolute; top: 0; left: 0; width: 33554400px; height: 33554400px; background: #f00; mask-image: repeating-linear-gradient(33deg, #000 0, #0000 2px), repeating-linear-gradient(66deg, #000 0, #0000 2px); }
+}

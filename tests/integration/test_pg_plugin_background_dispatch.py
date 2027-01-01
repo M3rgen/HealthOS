@@ -39,6 +39,7 @@ from app.services.operations.plugin_transaction_handles import connection_credit
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.checkout_limit
 @pytest.mark.parametrize("mode", ["ok", "bad-count", "hold"])
 async def test_worker_replay_keeps_one_credited_unit_across_pages(
     pg_sessions, tmp_path, monkeypatch, mode

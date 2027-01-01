@@ -14,7 +14,7 @@ The Python packages of the server are not listed here: the Docker image installs
 `uv sync` into `/app/.venv`, and each keeps its licence files and metadata in its own
 `*.dist-info` directory there.
 
-HealthOS's own code and assets, including the body figures, are MIT licensed (`LICENSE`).
+HealthOS's own code and assets, including the body figure, are MIT licensed (`LICENSE`).
 
 ## Packages
 
@@ -33,6 +33,7 @@ HealthOS's own code and assets, including the body figures, are MIT licensed (`L
 | bidi-js | 1.1.0 | MIT |
 | dompurify | 3.5.0 | (MPL-2.0 OR Apache-2.0) |
 | earcut | 3.2.4 | ISC |
+| esm-env | 1.2.2 | MIT |
 | fflate | 0.8.3 | MIT |
 | gl-matrix | 3.4.4 | MIT |
 | json-stringify-pretty-compact | 4.0.0 | MIT |
@@ -41,6 +42,7 @@ HealthOS's own code and assets, including the body figures, are MIT licensed (`L
 | marked | 18.3.0 | MIT |
 | minimist | 1.2.8 | MIT |
 | murmurhash-js | 1.0.0 | MIT |
+| number-flow | 0.6.2 | MIT |
 | pbf | 5.1.2 | BSD-3-Clause |
 | pmtiles | 4.5.0 | BSD-3-Clause |
 | potpack | 2.1.0 | ISC |
@@ -1429,6 +1431,23 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ~~~~
 
+## esm-env 1.2.2
+
+- Licence: MIT
+- Copyright: Copyright 2022 Benjamin McCann
+
+Text (LICENSE):
+
+~~~~text
+Copyright 2022 Benjamin McCann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+~~~~
+
 ## fflate 0.8.3
 
 - Licence: MIT
@@ -1770,6 +1789,37 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+~~~~
+
+## number-flow 0.6.2
+
+- Licence: MIT
+- Copyright: Copyright (c) 2024 Maxwell Barvian
+
+Text (LICENSE.md):
+
+~~~~text
+MIT License
+
+Copyright (c) 2024 Maxwell Barvian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ~~~~
 
 ## pbf 5.1.2

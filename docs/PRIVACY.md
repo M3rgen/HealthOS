@@ -58,6 +58,8 @@ that concerns your health.
 | Google (webhook) | If you configure webhooks | Nothing: Google sends change notifications to your endpoint, and HealthOS answers with a status code and then reads the changed data as above. |
 | Garmin Connect Personal API | If `HEALTHOS_SOURCES` includes `garmin` | Your Personal API key (to exchange it for a short-lived token) and read requests by data kind and date. Nothing is written back. |
 | Approved plugin read source | When a plugin uses its separately approved HTTPS endpoint | A GET with the query values supplied by the plugin (for example, a date range) and the bearer credential added by HealthOS. |
+| Plugin and theme registry (`HEALTHOS_PLUGIN_REGISTRY`, by default `raw.githubusercontent.com`) | When you refresh the plugin list or open a plugin release to review it before installing; when the list of themes is opened or a theme installed. Never with `off`, a local directory or plugins disabled | A GET for `index.json` or `themes.json` without account, cookie or parameters. It does not name the theme or plugin you look at. Like any web request it shows your server's IP address to the host, GitHub by default. |
+| GitHub (`codeload.github.com`) | When you open a plugin release to review it before installing or updating | A GET for that plugin's archive, which names its repository and commit. Themes are inside the list and need no second request. |
 | OpenAI, through the Umay bridge | Only while you chat with Umay | See below. |
 
 HealthOS imports Apple Health files locally. If you enable phone delivery, the sender posts to

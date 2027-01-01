@@ -3,11 +3,11 @@ HealthOS installer for Windows 10/11 with Docker Desktop (WSL 2 backend).
 Windows PowerShell 5.1 and PowerShell 7. The Windows counterpart of install.sh: same options,
 same questions, same .env rules.
 
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1))) -Ref main
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.ps1))) -Ref main
   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-DryRun] [-Help]
 
-A bootstrap clones the release tag of this installer (v0.3.1 here); -Ref main follows main.
+A bootstrap clones the release tag of this installer (v0.3.1.1 here); -Ref main follows main.
 
 Safety: .env is never overwritten (a copy goes to %LOCALAPPDATA%\HealthOS\env-backups first,
 readable only by you, and existing secrets are never replaced), no volume, backup or file is
@@ -54,7 +54,7 @@ try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAc
 $HealthOSPreviousErrorAction = $ErrorActionPreference
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$HEALTHOS_INSTALLER_VERSION = "0.3.1"
+$HEALTHOS_INSTALLER_VERSION = "0.3.1.1"
 
 $HealthOSRepoUrl = 'https://github.com/M3rgen/HealthOS.git'
 $ReleaseSignerPublic = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKmKaWy+NMxAu8VHI8EqY6cKZnJ3Sbh+KcA6L1OO6Qrx'
@@ -158,7 +158,7 @@ function Show-Usage {
 HealthOS installer for Windows 10/11 (Docker Desktop, WSL 2 backend)
 
 Usage: .\install.ps1 [options]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.ps1 | iex
 
 Options (the same as install.sh):
   -Lang en|tr                  language (asked; English preselected)
@@ -206,7 +206,7 @@ Linux server is the recommended platform for an always-on install.
 Windows 10/11 i\u00e7in HealthOS kurulumu (Docker Desktop, WSL 2 altyap\u0131s\u0131)
 
 Kullan\u0131m: .\\install.ps1 [se\u00e7enekler]
-  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1/install.ps1 | iex
+  irm https://raw.githubusercontent.com/M3rgen/HealthOS/v0.3.1.1/install.ps1 | iex
 
 Se\u00e7enekler (install.sh ile ayn\u0131):
   -Lang en|tr                  dil (sorulur; \u0130ngilizce \u00f6nse\u00e7ili)
@@ -2356,6 +2356,10 @@ function Show-Summary {
     Say ''
     Say (M '  Next steps:' '  Sonraki ad\u0131mlar:')
     Say ((M '  - Open the URL and sign in with the UI token. Manage: cd "{0}"; docker compose ps; docker compose logs -f app' '  - Adresi a\u00e7\u0131p aray\u00fcz anahtar\u0131yla giri\u015f yap\u0131n. Y\u00f6netim: cd "{0}"; docker compose ps; docker compose logs -f app') -f $script:RepoDir)
+    $version = Get-CheckoutVersion $script:RepoDir
+    if ($version -match '^[0-9]{1,9}(\.[0-9]{1,9}){2,3}$' -and -not (Test-VersionOlder $version '0.3.1.1')) {
+        Say (M '  - Themes: HealthOS installs with the default theme, Nile. More themes are in the plugin store (System > Plugins > Themes).' '  - Temalar: HealthOS varsay\u0131lan Nil temas\u0131yla kurulur. Di\u011fer temalar\u0131 Sistem > Eklentiler > Temalar sekmesinde bulabilirsiniz.')
+    }
     if (Test-DetachedCheckout) {
         # A release tag checkout (the default since IP-8/1): `git pull` has no branch to follow.
         Say (M '  - Update later: git fetch --tags; git checkout <new release tag, e.g. vX.Y.Z>; docker compose up -d --build. Add a source: re-run with -Sources ...' '  - G\u00fcncelleme: git fetch --tags; git checkout <yeni s\u00fcr\u00fcm etiketi, \u00f6rn. vX.Y.Z>; docker compose up -d --build. Kaynak eklemek: -Sources ... ile yeniden \u00e7al\u0131\u015ft\u0131r\u0131n')

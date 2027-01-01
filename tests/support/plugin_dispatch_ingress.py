@@ -95,6 +95,21 @@ async def _body():
     yield BODY
 
 
+def _receiver(ingress):
+    async def secret(*args):
+        return FIXTURE_TOKEN
+
+    async def policy(*args):
+        return ReceiverPolicy()
+
+    service = PluginWebhooks(ingress, secret=secret, policy=policy)
+
+    async def receive():
+        return await service.receive(OWNER, "fixture-hook", ENVELOPE, _body())
+
+    return service, receive
+
+
 async def _stored(sessions):
     async with sessions() as session:
         rows = (
@@ -105,6 +120,16 @@ async def _stored(sessions):
         payloads = await session.scalar(select(func.count()).select_from(PluginPayload))
         records = await session.scalar(select(func.count()).select_from(PluginRecord))
         return rows, payloads, records
+
+
+async def _assert_delivered(sessions, payload_id):
+    [after], payloads, records = await _stored(sessions)
+    assert (after.status, after.payload_id, payloads, records) == (
+        "succeeded",
+        payload_id,
+        1,
+        1,
+    )
 
 
 async def exercise_delivery(sessions, capacity, tmp_path, worker):
@@ -128,16 +153,7 @@ async def _deliver(sessions, capacity, tmp_path, worker, peer, phase):
     settings = {"pause": True}
     ingress = ingress_host(worker, sessions, capacity(), settings=settings)
 
-    async def secret(*args):
-        return FIXTURE_TOKEN
-
-    async def policy(*args):
-        return ReceiverPolicy()
-
-    service = PluginWebhooks(ingress, secret=secret, policy=policy)
-
-    async def receive():
-        return await service.receive(OWNER, "fixture-hook", ENVELOPE, _body())
+    service, receive = _receiver(ingress)
 
     async def unexpected_body():
         pytest.fail("unauthenticated request pulled input")
@@ -180,10 +196,4 @@ async def _deliver(sessions, capacity, tmp_path, worker, peer, phase):
     worker.registry.publish(worker.loaded.registrations)
     received = await receive()
     assert received["records"] == 1
-    [after], payloads, records = await _stored(sessions)
-    assert (after.status, after.payload_id, payloads, records) == (
-        "succeeded",
-        row.payload_id,
-        1,
-        1,
-    )
+    await _assert_delivered(sessions, row.payload_id)

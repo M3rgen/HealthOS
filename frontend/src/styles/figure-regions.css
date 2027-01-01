@@ -1,0 +1,134 @@
+/* The figure's regions (figure-regions.js), loaded with it: a layer over the stage and the value
+   beside the lit region. --figure-y and --figure-h are the figure's centre and height in it. */
+@layer components {
+  .figure-regions {
+    --head: calc(var(--figure-y) - var(--figure-h) / 2);
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    container-type: inline-size;
+  }
+  /* Not there until figure-regions.js has measured the stage and placed it: as tall as the column,
+     its feet zone would lie over the buttons under a small figure. */
+  .figure-regions:not([style]) {
+    visibility: hidden;
+  }
+  /* Head, chest and feet as the Atlas 18 prototype cut them, never under 44 px: a small figure's
+     head zone grows upwards, its chest zone down and its feet zone up. */
+  .region-zone {
+    --wide: max(var(--figure-h) * 0.224, 44px);
+    position: absolute;
+    /* Not moved by a transform: its focus ring would be blurred over a fraction of a pixel. */
+    left: calc(50% - var(--wide) / 2);
+    width: var(--wide);
+    height: max(var(--figure-h) * 0.187, 44px);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-panel);
+    background: none;
+    pointer-events: auto;
+    touch-action: pan-y;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .region-zone[data-region="sleep"] {
+    top: calc(var(--head) + var(--figure-h) * 0.191 - max(var(--figure-h) * 0.187, 44px));
+  }
+  .region-zone[data-region="heart"] {
+    top: calc(var(--head) + var(--figure-h) * 0.191);
+  }
+  .region-zone[data-region="steps"] {
+    top: calc(var(--head) + var(--figure-h) + 4px - max(var(--figure-h) * 0.187, 44px));
+  }
+  /* The ring crosses the light figure and the dark panel, which no single colour stands out from:
+     a band of the page's colour runs on both sides of it. */
+  .region-zone:focus-visible {
+    border: 5px solid var(--page);
+  }
+  /* Without a model there is no light: the silhouette answers with a soft spot instead. */
+  #body-model:not([data-model-loaded]) + .figure-regions .region-zone:hover {
+    background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--text) 22%, transparent),
+      transparent
+    );
+  }
+  .region-tag {
+    --at: 0.08;
+    --reach: 0.14;
+    --tag: var(--step-icon);
+    position: absolute;
+    top: calc(var(--head) + var(--figure-h) * var(--at));
+    /* Its right edge is beside the figure, unless that would cut its first digits off on the left. */
+    left: calc(50% - var(--figure-h) * var(--reach));
+    transform: translate(max(-100%, var(--figure-h) * var(--reach) - 50cqw), -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 4px 9px;
+    border: 1px solid color-mix(in srgb, currentColor 44%, transparent);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    color: var(--tag);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .region-tag[hidden] {
+    display: none;
+  }
+  .region-tag[data-region="steps"] {
+    --at: 0.92;
+    --reach: 0.18;
+  }
+  .region-tag[data-region="sleep"] {
+    --tag: var(--sleep-icon);
+  }
+  .region-tag[data-region="heart"] {
+    --at: 0.28;
+    --reach: 0.19;
+    --tag: var(--heart-icon);
+  }
+  /* A focused button gets other corners (shell.css): this one's ring keeps to its pill. */
+  .region-tag:focus-visible {
+    border-radius: var(--radius-pill);
+  }
+  .region-tag svg {
+    width: 16px;
+    height: 16px;
+  }
+  .region-tag:not([data-locked]) svg {
+    display: none;
+  }
+  .region-tag[data-locked] {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    pointer-events: auto;
+  }
+  /* In a narrow column the pinned value starts at the edge, so its first digits stay visible. */
+  @container (max-width: 15em) {
+    .region-tag {
+      left: 0;
+      transform: translateY(-50%);
+    }
+    .region-tag:not([data-locked]) {
+      display: none;
+    }
+  }
+  /* At very narrow widths keep room to reach the figure's regions and the unpin button. */
+  @container (max-width: 12em) {
+    .region-tag span {
+      display: none;
+    }
+  }
+  .metric-card[data-linked] {
+    border-color: color-mix(in srgb, currentColor 55%, transparent);
+    box-shadow:
+      var(--shadow-2),
+      inset 0 -2px color-mix(in srgb, currentColor 80%, transparent);
+  }
+}

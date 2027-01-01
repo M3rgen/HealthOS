@@ -95,6 +95,8 @@ def github_api(local_sockets) -> Iterator[dict]:
                         {
                             "id": 7,
                             "head_sha": COMMIT,
+                            "event": "push",
+                            "head_branch": "main",
                             "status": "completed",
                             "conclusion": state["conclusion"],
                             "url": base,

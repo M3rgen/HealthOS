@@ -9,11 +9,13 @@ import re
 import stat
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
+from threading import Thread
+from time import monotonic, sleep
 from typing import BinaryIO
 
 from .recovery_drill_status import DrillAttempt, _validated_attempt
@@ -61,6 +63,10 @@ ROLES = (
 KINDS = ("container", "network", "volume")
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 COMMAND_SECONDS = 30
+# How long to look for a container whose creation outlived its Docker client.
+SETTLE_SECONDS = 120
+SETTLE_PAUSE = 2
+LINE_BYTES = 4096
 
 
 class RecoveryError(Exception):
@@ -71,6 +77,10 @@ class RecoveryError(Exception):
         self.reason = reason
 
 
+class ChildFailed(subprocess.CalledProcessError):
+    """The step's own program failed, not a Docker command before it."""
+
+
 def child_env(*names: str) -> dict[str, str]:
     return {
         "PATH": PATH,
@@ -79,8 +89,34 @@ def child_env(*names: str) -> dict[str, str]:
     }
 
 
-def _process(argv: list[str], env: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, env=env, stderr=subprocess.DEVNULL, check=True, **kwargs)
+def _process(
+    argv: list[str], env: dict[str, str], *, stderr: int = subprocess.DEVNULL, **kwargs
+) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, env=env, stderr=stderr, check=True, **kwargs)
+
+
+@contextmanager
+def line_sink(consume: Callable[[bytes], None]) -> Iterator[int]:
+    """A descriptor whose lines reach ``consume`` one by one and are stored nowhere."""
+    source, sink = os.pipe()
+
+    def read() -> None:
+        with os.fdopen(source, "rb") as stream:
+            continued = False
+            while piece := stream.readline(LINE_BYTES):
+                # A longer line counts once, by its start.
+                if not continued:
+                    consume(piece)
+                continued = not piece.endswith(b"\n")
+
+    reader = Thread(target=read, daemon=True)
+    try:
+        reader.start()
+        yield sink
+    finally:
+        os.close(sink)
+        # The child has exited; only a stray descendant could still hold the other end.
+        reader.join(timeout=10)
 
 
 @dataclass(frozen=True)
@@ -176,11 +212,19 @@ class Engine:
         stdin: BinaryIO | int = subprocess.DEVNULL,
         timeout: int = COMMAND_SECONDS,
         data: bytes | None = None,
+        errors: Callable[[bytes], None] | None = None,
     ) -> bytes:
+        """Return standard output. Standard error is dropped unless ``errors`` reads its lines."""
         source = {"stdin": stdin} if data is None else {"input": data}
-        return _process(
-            self.argv(*args), self.env, **source, stdout=subprocess.PIPE, timeout=timeout
-        ).stdout
+        source |= {"stdout": subprocess.PIPE, "timeout": timeout}
+        if errors is None:
+            return _process(self.argv(*args), self.env, **source).stdout
+        argv = self.argv(*args)
+        with line_sink(errors) as sink:
+            try:
+                return _process(argv, self.env, **source, stderr=sink).stdout
+            except subprocess.CalledProcessError as exc:
+                raise ChildFailed(exc.returncode, exc.cmd, exc.output) from None
 
     def inspect(self, kind: str, identifier: str) -> dict:
         return _one(self.run(kind, "inspect", "--", identifier))
@@ -488,6 +532,8 @@ class Attempt:
         self.outcome: DrillAttempt | None = None
         self.retained = False
         self.cleanup_requested_at: str | None = None
+        # Roles whose create outlived its client and has not been seen since (this process only).
+        self.unsettled: set[str] = set()
 
     @classmethod
     def from_document(cls, journals: Journals, data: dict) -> Attempt:
@@ -593,14 +639,25 @@ class Attempt:
         self.receipts[role] = None
         self.save()
 
-    def check(self, engine: Engine, role: str, identifier: str) -> Receipt:
+    def check(
+        self, engine: Engine, role: str, identifier: str, *, removal: bool = False
+    ) -> Receipt:
         if engine.id != self.plan.engine or not DOCKER_ID.fullmatch(identifier):
             raise RecoveryError("target_changed")
         obj = engine.inspect(self.plan.kind(role), identifier)
+        if removal and role == "postgres" and obj["State"]["Status"] == "created":
+            self._name_unstarted_network(obj)
         receipt = self._match(role, obj, identifier)
         if role in self.receipts and self.receipts[role] not in (None, receipt):
             raise RecoveryError("target_changed")
         return receipt
+
+    def _name_unstarted_network(self, obj: dict) -> None:
+        # Docker leaves NetworkID empty until the first start. A create that outlived its Compose
+        # client stays there; fill in the ID so that every ownership check still applies.
+        endpoint = (obj["NetworkSettings"]["Networks"] or {}).get(self.plan.name("network"))
+        if endpoint is not None and endpoint["NetworkID"] == "":
+            endpoint["NetworkID"] = self.get("network").id
 
     def _match(self, role: str, obj: dict, identifier: str) -> Receipt:
         network = role == "network"
@@ -701,7 +758,34 @@ class Attempt:
                 raise RecoveryError("cleanup_failed")
             return None
         info = engine.inspect(kind, name)
-        return self.check(engine, role, info["Id"])
+        return self.check(engine, role, info["Id"], removal=True)
+
+    def settle(self, engine: Engine, role: str) -> bool:
+        """Remove what a create produced after its client was stopped; False if nothing came.
+
+        Docker finishes a create it has started. Look by name and labels until it appears, then
+        remove it with the ordinary ownership checks. Until then cleanup() keeps the journal.
+        """
+        self.unsettled.add(role)
+        deadline = monotonic() + SETTLE_SECONDS
+        while True:
+            try:
+                receipt = self._find(engine, role)
+                if receipt is not None:
+                    self.receipts[role] = receipt
+                    self.save()
+                    self._remove(engine, role)
+                    self.unsettled.discard(role)
+                    return True
+            except RecoveryError as exc:
+                if exc.reason == "interrupted":
+                    raise
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                # A container still being made can fail its checks; look again.
+                pass
+            if monotonic() >= deadline:
+                return False
+            sleep(SETTLE_PAUSE)
 
     def cleanup(self, engine: Engine, *, transfer: bool = False) -> None:
         if engine.id != self.plan.engine:
@@ -720,6 +804,9 @@ class Attempt:
             if receipt is not None and self.receipts[role] is None:
                 self.receipts[role] = receipt
                 self.save()
+        if any(role in self.receipts and self.receipts[role] is None for role in self.unsettled):
+            # It may still appear: keep the journal, so that the next run looks once more.
+            raise RecoveryError("cleanup_failed")
         for role in order:
             if not transfer or role != "reservation":
                 self._remove(engine, role, transfer=transfer)

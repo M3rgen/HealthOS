@@ -2394,12 +2394,20 @@ def assert_same_books(native, replayed):
             )
 
 
+def _patch_decoders(monkeypatch, original, counted):
+    import sys
+
+    for module in list(sys.modules.values()):
+        if (getattr(module, "__name__", "") or "").startswith("app.") and (
+            getattr(module, "exact_json_loads", None) is original
+        ):
+            monkeypatch.setattr(module, "exact_json_loads", counted)
+
+
 class _BodyDecodes:
     """Count every raw body decode through each module's bound parser entry point."""
 
     def __init__(self, monkeypatch, marker):
-        import sys
-
         from app.core import daily_operands
 
         self.calls = []
@@ -2410,11 +2418,7 @@ class _BodyDecodes:
                 self.calls.append(kwargs)
             return original(text, **kwargs)
 
-        for module in list(sys.modules.values()):
-            if (getattr(module, "__name__", "") or "").startswith("app.") and (
-                getattr(module, "exact_json_loads", None) is original
-            ):
-                monkeypatch.setattr(module, "exact_json_loads", counted)
+        _patch_decoders(monkeypatch, original, counted)
 
 
 _NOT_A_BODY = re.compile(
@@ -2463,11 +2467,7 @@ async def check_fourteen_day_replay_decodes_once(sessions, monkeypatch):
             )
         ).all()
         native = await native_books(context, dates, "UTC")(session)
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     decodes = _BodyDecodes(monkeypatch, record["name"])
     event.listen(engine.sync_engine, "before_cursor_execute", observe)
@@ -2573,30 +2573,11 @@ async def _replay_google_scenario(sessions):
 
 
 async def _replay_five_day_scenario(sessions):
-    from apple_norm_records import quantity
-    from test_apple_readers import ingest
-    from test_daily_validity_consumers import add_garmin_rest
-
+    from support.daily_neutrality import _store_providers
     from support.daily_validity_sleep import apple_settings
 
     dates = tuple(DAY + timedelta(days=offset) for offset in range(-1, 4))
-    await store(
-        sessions,
-        REST,
-        *(
-            summary(REST, day.isoformat(), day=day, beatsPerMinute=61 if day == DAY else 0)
-            for day in dates
-        ),
-    )
-    await add_garmin_rest(sessions, dates[1], 56, primary=True)
-    await add_garmin_rest(sessions, dates[2], 57)
-    await ingest(
-        sessions,
-        *(
-            quantity("RestingHeartRate", 58, "count/min", T0 + (day - DAY) + timedelta(hours=8))
-            for day in dates[1:4]
-        ),
-    )
+    await _store_providers(sessions, dates)
     return apple_settings(), dates
 
 
@@ -2851,11 +2832,7 @@ async def check_default_reads_scopes_before_payload(sessions):
     context = selected_build_context()
     dates = (DAY - timedelta(days=1), DAY)
     await store(sessions, "steps", steps("kept", 20, T0, T0 + timedelta(hours=1)))
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     async def refusal(**kwargs):
         statements.clear()
@@ -2911,8 +2888,6 @@ class _NamedDecodes:
     """The step record names of every raw body decoded through any parser entry point."""
 
     def __init__(self, monkeypatch):
-        import sys
-
         from app.core import daily_operands
 
         self.names: list[str] = []
@@ -2923,11 +2898,7 @@ class _NamedDecodes:
                 self.names.append(found.group(1))
             return original(text, **kwargs)
 
-        for module in list(sys.modules.values()):
-            if (getattr(module, "__name__", "") or "").startswith("app.") and (
-                getattr(module, "exact_json_loads", None) is original
-            ):
-                monkeypatch.setattr(module, "exact_json_loads", counted)
+        _patch_decoders(monkeypatch, original, counted)
 
 
 class _PublicRead:
@@ -2942,14 +2913,9 @@ class _PublicRead:
 
         self.sessions = sessions
         self.builds: list[int] = []
-        self.statements: list[str] = []
+        engine, self.statements, observe = _observed(sessions)
         self.after_prepare = None
         original = codex_health.build_range
-
-        engine = sessions.kw["bind"]
-
-        def observe(_conn, _cursor, statement, _params, _context, _many):
-            self.statements.append(statement)
 
         async def prepared(*args, **kwargs):
             built = await original(*args, **kwargs)
@@ -3066,11 +3032,7 @@ async def check_default_reads_scopes_before_payload_public(sessions, monkeypatch
     assert read.builds == [0]
 
     # An explicit basis without selected context: refused before any statement.
-    engine = sessions.kw["bind"]
-    seen: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        seen.append(statement)
+    engine, seen, observe = _observed(sessions)
 
     explicit = ArchiveQuery.model_validate(
         {"action": "baseline", "basis": "streams", "timezone": "UTC", **query}
@@ -3216,11 +3178,7 @@ async def check_window_exact_credit_and_one_short(sessions, monkeypatch):
     assert len(costs) == 66
     print("Independent window cost", len(costs), "rows", total, "bytes")
     await replay.prepare_window(sessions, dates, "UTC", context=context)
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     async def window(rows, size):
         monkeypatch.setattr(replay, "MAX_INPUT_RECORDS", rows)
@@ -3333,11 +3291,7 @@ async def check_no_driver_json_or_extra_attachment_query(sessions, monkeypatch):
     settings, dates = await _replay_google_scenario(sessions)
     del settings
     await replay.prepare_window(sessions, dates, "UTC", context=context)
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     decodes = _BodyDecodes(monkeypatch, "synthetic/")
     event.listen(engine.sync_engine, "before_cursor_execute", observe)
@@ -3719,11 +3673,7 @@ async def check_wake_projection_event_spends_same_window_budget(sessions, monkey
         monkeypatch.setattr(selected_build, "latest_choice_events", _failing_choice_lookup)
     monkeypatch.setattr(daily_replay, "MAX_INPUT_RECORDS", int(rows))
     scope = "google.sleep_seconds"
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     decodes = _BodyDecodes(monkeypatch, "synthetic/")
     event.listen(engine.sync_engine, "before_cursor_execute", observe)
@@ -4016,12 +3966,8 @@ async def check_snapshot_fence_and_both_fingerprints(sessions, drift):
         session.add(measurement)
     context = selected_build_context()
     await build_range(sessions, DAY, DAY, "UTC", context=context, account_inputs=True)
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
+    engine, statements, observe = _observed(sessions)
     refused, outcome = SNAPSHOT_FENCES[drift]
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
 
     async with sessions() as session:
         plan = await daily_replay.plan_window(session, (DAY,), "UTC", context=context)
@@ -4097,11 +4043,7 @@ async def check_no_unbounded_replay_or_failed_scope_leak(sessions, monkeypatch):
     from app.services.readers import DailyInputBudget
 
     context = selected_build_context()
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     long = tuple(DAY + timedelta(days=offset) for offset in range(367))
     gap = (DAY, DAY + timedelta(days=2))
@@ -4469,11 +4411,7 @@ async def check_compact_window_spends_once_and_streams(sessions, monkeypatch, ca
         await build_range(
             sessions, dates[0], dates[-1], "UTC", context=context, account_inputs=True
         )
-    engine = sessions.kw["bind"]
-    statements: list[str] = []
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
+    engine, statements, observe = _observed(sessions)
 
     if case in {"mismatch", "unexpected"}:
         await _lagging_count_drift(sessions, case, dates)
@@ -4760,6 +4698,16 @@ def _drop_book(day, *, stream=False):
     return dropped
 
 
+async def _no_fallback_steps(sessions):
+    minute = timedelta(minutes=1)
+    await store(
+        sessions,
+        "steps",
+        *(steps(f"minute-{i:02}", 1, T0 + i * minute, T0 + (i + 1) * minute) for i in range(65)),
+        steps("rejected", -1, T0 + timedelta(hours=3), T0 + timedelta(hours=4)),
+    )
+
+
 async def check_no_wire_fallback_for_any_basis(sessions, monkeypatch):
     """A window whose promised book (or promised stream) is missing after a successful
     replay refuses the whole derived read on every basis: no summaries, no selected
@@ -4768,13 +4716,7 @@ async def check_no_wire_fallback_for_any_basis(sessions, monkeypatch):
     window answers, and a fresh request after the injection is undone answers again."""
     from app.services.interpretation import dashboard_baseline, interpretation_series
 
-    minute = timedelta(minutes=1)
-    await store(
-        sessions,
-        "steps",
-        *(steps(f"minute-{i:02}", 1, T0 + i * minute, T0 + (i + 1) * minute) for i in range(65)),
-        steps("rejected", -1, T0 + timedelta(hours=3), T0 + timedelta(hours=4)),
-    )
+    await _no_fallback_steps(sessions)
     bases = ({}, {"basis": "streams"}, {"basis": "selected"})
     for args in bases:
         intact = await call(sessions, "baseline", metric="steps", **args)
@@ -4863,13 +4805,7 @@ def _drop_slice(day, part, metric, target="replay_window"):
 async def _no_fallback_fixture(sessions):
     """65 adjacent valid one-minute 1s and a rejected −1 (steps), and one FITBIT night
     of 7200 s waking on D (sleep)."""
-    minute = timedelta(minutes=1)
-    await store(
-        sessions,
-        "steps",
-        *(steps(f"minute-{i:02}", 1, T0 + i * minute, T0 + (i + 1) * minute) for i in range(65)),
-        steps("rejected", -1, T0 + timedelta(hours=3), T0 + timedelta(hours=4)),
-    )
+    await _no_fallback_steps(sessions)
     await store(sessions, "sleep", sleep("night", T0 + timedelta(hours=4), T0 + timedelta(hours=6)))
 
 
@@ -5784,9 +5720,19 @@ SELECTED_PROOF_CASES = (
 )
 
 
-def _corrupt_selected_steps(case, cell, members):
+def _forged_evidence(members):
     from app.core.plugin_evidence_codec import evidence_for
 
+    proof = evidence_for(members)
+    return {
+        "ids": list(proof.ids),
+        "count": proof.count,
+        "digest": proof.digest,
+        "complete": proof.complete,
+    }
+
+
+def _corrupt_selected_steps(case, cell, members):
     evidence = cell["evidence"]
     if case == "count":
         evidence["count"] += 1
@@ -5809,13 +5755,7 @@ def _corrupt_selected_steps(case, cell, members):
         evidence["ids"][0] = identifier + "." + "f" * 64
     elif case == "subset":
         # A complete but proper subset with its own valid digest.
-        proof = evidence_for(members[:64])
-        cell["evidence"] = {
-            "ids": list(proof.ids),
-            "count": proof.count,
-            "digest": proof.digest,
-            "complete": proof.complete,
-        }
+        cell["evidence"] = _forged_evidence(members[:64])
         cell["value"] = 64
 
 
@@ -5917,17 +5857,9 @@ SLEEP_RECOVERY_CASES = (
 
 
 def _corrupt_sleep(case, sleep, skipped):
-    from app.core.plugin_evidence_codec import evidence_for
-
     rows = sleep["sessions"]
     if case == "swap-proof":
-        proof = evidence_for([skipped])
-        rows[0]["evidence"] = {
-            "ids": list(proof.ids),
-            "count": proof.count,
-            "digest": proof.digest,
-            "complete": proof.complete,
-        }
+        rows[0]["evidence"] = _forged_evidence([skipped])
     elif case == "duplicate":
         rows.insert(1, dict(rows[1]))
     elif case == "remove":
@@ -6013,12 +5945,7 @@ async def check_selected_sleep_recovers_projected_subset_at_65(sessions, case):
 
     await _forge_cached_result(sessions, corrupt)
     [after] = (await read(action="sleep", basis="selected"))["summaries"]
-    assert after == {
-        "kind": "selected_sleep_issue",
-        "date": str(DAY),
-        "state": "uncertain",
-        "reason": "selected_evidence_unavailable",
-    }, (case, after)
+    assert after == _WITHDRAWN, (case, after)
 
 
 async def _selected_sleep(sessions, settings):
@@ -6127,17 +6054,9 @@ async def _sleep_correction_and_savepoint(sessions, case):
     assert corrected["total_evidence"] != listed["total_evidence"]
 
     def stale_version(result):
-        from app.core.plugin_evidence_codec import evidence_for
-
         for row in result["sleep"]["sessions"]:
             if new in row["evidence"]["ids"]:
-                proof = evidence_for([old])
-                row["evidence"] = {
-                    "ids": list(proof.ids),
-                    "count": proof.count,
-                    "digest": proof.digest,
-                    "complete": proof.complete,
-                }
+                row["evidence"] = _forged_evidence([old])
 
     await _forge_cached_result(sessions, stale_version)
     assert await _selected_sleep(sessions, settings) == _WITHDRAWN

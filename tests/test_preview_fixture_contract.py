@@ -49,6 +49,7 @@ from app.models.garmin import GarminRawRecord
 from app.models.manual import ManualMeasurement, ManualWorkout
 from app.models.state import JobStatus, RawHealthData, SyncState
 from app.runtime import build_runtime
+from app.schemas.dashboard import BodyMeasurements
 from app.schemas.plugin_extensions import ProgressView, ReceiverSnapshot
 from app.schemas.plugins import DevelopmentStatus, PluginOperationStatus, PluginSettingsResponse
 from app.services.dashboard_views.dashboard_workouts import place_workouts
@@ -67,6 +68,10 @@ ROUTES = {
     "dashboard": (
         "/api/dashboard?end_date=2026-09-29&days=3",
         {"days": "3", "end_date": "2026-09-29"},
+    ),
+    "body": (
+        "/api/dashboard/body?end_date=2026-09-29&days=61",
+        {"days": "61", "end_date": "2026-09-29"},
     ),
     "baseline": (
         "/api/dashboard/baseline?end_date=2026-09-29&timezone=UTC",
@@ -115,8 +120,6 @@ NOT_IN_FIXTURE: dict[str, set[str]] = {
         ".watchdog",
     },
     "dashboard": {
-        ".profile.*.uncertainties",
-        ".profile.*.uncertainties[]",
         ".days[].sleep_assumptions",
         ".days[].sleep_assumptions[]",
         ".sleep_method",
@@ -320,6 +323,16 @@ async def real_responses(sessions, monkeypatch, tmp_path) -> dict[str, list]:
             conflict = await client.get(ROUTES["dashboard"][0])
             assert conflict.status_code == 200, conflict.text
             real["dashboard"].append(conflict.json())
+            # Everything above lies in the 61 days; `before` needs an older entry.
+            async with sessions.begin() as session:
+                session.add(
+                    ManualMeasurement(
+                        metric="height", value=175, measured_at=AT - timedelta(days=90)
+                    )
+                )
+            older = await client.get(ROUTES["body"][0])
+            assert older.status_code == 200, older.text
+            real["body"].append(older.json())
             assert conflict.json()["profile"]["weight"]["value"] is None
             assert conflict.json()["profile"]["weight"]["uncertainties"] == ["conflicting_values"]
             flag = await client.post(
@@ -355,6 +368,7 @@ def expected_drift(name: str, samples: list, fixture_value) -> list[str]:
 async def test_each_fixture_has_the_shape_of_its_real_response(sessions, monkeypatch, tmp_path):
     real = await real_responses(sessions, monkeypatch, tmp_path)
     fixture = read_fixtures()
+    TypeAdapter(BodyMeasurements).validate_json(json.dumps(fixture["body"]), strict=True)
     assert {
         name: expected_drift(name, real[name], fixture[name]) for name in ROUTES
     } == dict.fromkeys(ROUTES, [])
@@ -600,3 +614,12 @@ def test_a_new_field_in_a_real_response_fails_until_someone_decides():
     fixture = {"days": [{"date": "2026-09-29", "steps": 1}]}
     changed = {"days": [{"date": "2026-09-29", "steps": 1, "steps_v2": 1}]}
     assert "fixture lacks .days[].steps_v2" in drift(shape(changed), shape(fixture))
+
+
+def test_body_fixture_contract_rejects_a_misspelled_metric():
+    body = read_fixtures()["body"]
+    broken = body | {"metrics": dict(body["metrics"])}
+    broken["metrics"]["muscles"] = broken["metrics"].pop("muscle")
+    assert {"fixture lacks .metrics.muscle", "fixture invents .metrics.muscles"} <= set(
+        expected_drift("body", [body], broken)
+    )

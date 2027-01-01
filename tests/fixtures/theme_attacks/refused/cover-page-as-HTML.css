@@ -1,0 +1,5 @@
+/* HTML in capitals */
+@layer base, components, theme, overrides;
+@layer theme {
+HTML::before { content: none; background-color: #000; }
+}

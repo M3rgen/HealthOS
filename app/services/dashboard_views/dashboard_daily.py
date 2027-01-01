@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Collection, Mapping, Set
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import plugin_types as sdk
 from app.core.daily_operands import wire_operand
 from app.core.daily_validity import eligible_daily
+from app.core.normalization import civil_bounds
 from app.core.providers import APPLE, GARMIN, GOOGLE
 from app.schemas.dashboard import DashboardDay
 from app.services import identities
@@ -404,9 +405,7 @@ def plugin_daily_window(window: DashboardWindow, calendar: CalendarRead) -> sdk.
 
 
 def heart_window(day: date, zone: ZoneInfo) -> sdk.ReadWindow:
-    start = datetime.combine(day, time.min, zone).astimezone(UTC)
-    stop = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(UTC)
-    return sdk.ReadWindow(start, stop, zone.key)
+    return sdk.ReadWindow(*civil_bounds(day, zone), zone.key)
 
 
 async def prefetch_dashboard(

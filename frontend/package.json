@@ -1,7 +1,7 @@
 {
   "name": "healthos-ui",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.1+1",
   "type": "module",
   "scripts": {
     "build": "vite build",
@@ -19,6 +19,7 @@
     "dompurify": "3.5.0",
     "maplibre-gl": "6.18.0",
     "marked": "18.3.0",
+    "number-flow": "0.6.2",
     "pmtiles": "4.5.0",
     "three": "0.186.1"
   },

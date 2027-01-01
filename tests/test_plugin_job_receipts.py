@@ -10,6 +10,7 @@ from functools import partial
 
 import pytest
 from sqlalchemy import select
+from support.loop_clock import advance_loop_clock, stopped_loop_clock
 from support.plugin_dispatch_background import (
     JOB,
     OWNER,
@@ -34,20 +35,23 @@ from app.services.synchronization.plugin_runtime import PluginRuntimeError
 
 @pytest.mark.parametrize("remote", [False, True])
 async def test_ready_time_is_charged_only_to_worker(sessions, tmp_path, remote):
-    # Readiness outlasts the whole budget, while the callback's own share leaves room for
-    # PostgreSQL round trips on a busy machine.
+    # Readiness outlasts the whole budget. Nothing else spends it: a pause of the machine in the
+    # callback's own share would end the local job too.
     async with background(sessions, tmp_path, remote=remote, seconds=0.5) as (host, _, _):
         jobs = host.contexts.jobs
         key = await jobs.enqueue(OWNER, JOB, dedupe_key="readiness-fixture")
         published = host.runtime.snapshot()[OWNER]
 
         async def slow_ready(owner):
-            await asyncio.sleep(1)
+            advance_loop_clock(1)
+            if remote:
+                await asyncio.Event().wait()  # Only the worker's spent budget ends this.
             return published
 
         host.runtime.ready = slow_ready
         status = "pending" if remote else "complete"
-        assert await jobs.dispatch_one(OWNER, JOB) == status
+        with stopped_loop_clock():
+            assert await jobs.dispatch_one(OWNER, JOB) == status
         row = await job_row(host, key)
         assert (row.status, row.lease_owner) == (status, None)
         assert len(await marker_keys(host)) == (0 if remote else 1)
@@ -149,6 +153,7 @@ async def test_cancellation_before_call_leaves_receipt_retryable(sessions, tmp_p
         assert len(await marker_keys(host)) == 1
 
 
+@pytest.mark.checkout_limit
 async def test_job_defers_when_first_sdk_checkout_is_refused(sessions, tmp_path):
     async with background(sessions, tmp_path) as (host, _, _):
         jobs = host.contexts.jobs
@@ -236,6 +241,7 @@ async def test_local_event_builds_context_before_readiness_check(sessions, tmp_p
         assert (row.status, row.error_code, row.attempts) == ("pending", "callback_failed", 1)
 
 
+@pytest.mark.checkout_limit
 async def test_job_does_not_retry_checkout_refusal_after_commit(sessions, tmp_path, monkeypatch):
     async with background(sessions, tmp_path, mode="two-writes") as (host, _, _):
         jobs = host.contexts.jobs

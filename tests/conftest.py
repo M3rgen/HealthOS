@@ -475,6 +475,27 @@ def local_unix_sockets() -> None:
         require_local_bind(family=socket.AF_UNIX, address=os.path.join(directory, "s"))
 
 
+@pytest.fixture(autouse=True)
+def unhurried_plugin_checkout(request) -> Iterator[None]:
+    """Let a plugin call wait for its database connection until the call's own deadline.
+
+    Production refuses a checkout that takes over 250 ms (``transaction_busy``, or HTTP 503
+    ``runtime_capacity``) and the caller retries. The limit is wall time: with every slot free, a
+    slow first connection or a pause of the test worker uses it up, and a test about something
+    else reports the refusal. Tests of the refusal itself keep the production limit with
+    ``@pytest.mark.checkout_limit``. The slot count and the call's deadline are never changed.
+    """
+    if request.node.get_closest_marker("checkout_limit") is not None:
+        yield
+        return
+    from app.db import plugin_connection_credits
+
+    # Not the `monkeypatch` fixture: requested here, it would be undone last in every test.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plugin_connection_credits, "CHECKOUT_SECONDS", 60.0)
+        yield
+
+
 @pytest.fixture
 def expiring_streams(monkeypatch):
     """Google response streams run their budgets out when they stall (support/loop_clock.py).

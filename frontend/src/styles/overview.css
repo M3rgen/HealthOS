@@ -186,9 +186,7 @@ body:has(#overview:not([hidden])) main {
     gap: 8px;
   }
 
-  .overview-grid {
-    gap: 8px;
-  }
+  .overview-grid,
   .right-column {
     gap: 8px;
   }
@@ -257,6 +255,12 @@ body:has(#overview:not([hidden])) main {
   #overview {
     grid-template-rows: minmax(0, 1fr) minmax(0, min(48dvh, calc(64px + 7rem)));
     gap: 8px;
+  }
+  /* A notice takes its height from the history here too, or at a large font the card above has none
+     left. At the normal font (16 px) the card has room, so the history keeps its 176 px and its
+     table; above it the share falls at once to the heading. */
+  main:has(> #notice:not([hidden])) #overview {
+    grid-template-rows: minmax(0, 1fr) minmax(0, clamp(5.5rem, 1616px - 90rem, 11rem));
   }
   #overview .history:not(.expanded) .history-heading {
     flex-wrap: nowrap;
